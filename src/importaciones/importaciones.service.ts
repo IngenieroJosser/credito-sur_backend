@@ -1360,8 +1360,8 @@ export class ImportacionesService {
         dinero: filas['Créditos de dinero']?.totalFilas ?? 0,
         articulos: filas['Créditos de artículo']?.totalFilas ?? 0,
       },
-      totalErrores: errores.length, errores: errores.slice(0, 20),
-      totalAdvertencias: advertencias.length, advertencias: advertencias.slice(0, 20),
+      totalErrores: errores.length, errores,
+      totalAdvertencias: advertencias.length, advertencias,
       impactoCaja: impacto,
       filasPorResolver: 0, cuadre: true,
     };

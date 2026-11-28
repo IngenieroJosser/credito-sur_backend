@@ -351,9 +351,9 @@ export class ImportacionesController {
               articulos: articulos.length,
             },
             totalErrores: errores.length,
-            errores: errores.slice(0, 20),
+            errores,
             totalAdvertencias: advertencias.length,
-            advertencias: advertencias.slice(0, 20),
+            advertencias,
             filasPorResolver,
             cuadre,
             ...(puedeConfirmar && {
