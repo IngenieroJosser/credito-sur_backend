@@ -27,7 +27,10 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { PermisosGuard } from '../auth/guards/permisos.guard';
 import { Permisos } from '../auth/decorators/permisos.decorator';
 import { RolUsuario } from '@prisma/client';
-import { FileFieldsInterceptor, FileInterceptor } from '@nestjs/platform-express';
+import {
+  FileFieldsInterceptor,
+  FileInterceptor,
+} from '@nestjs/platform-express';
 import { Response } from 'express';
 import { ApiTags, ApiBearerAuth, ApiConsumes, ApiBody } from '@nestjs/swagger';
 import { SWAGGER_JWT_AUTH } from '../auth/constants/swagger-auth.constants';
@@ -36,7 +39,10 @@ import { RequestConUsuario } from '../common/types';
 import { prepararHistoricos } from './preparacion/preparar-historicos';
 import { generarConsolidadoHistorico } from './preparacion/consolidado-historico';
 import { ExpedienteHistoricoService } from './preparacion/expediente-historico.service';
-import { CargaExpedienteHistoricoService, type ConfirmacionPruebaHistorica } from './preparacion/carga-expediente-historico.service';
+import {
+  CargaExpedienteHistoricoService,
+  type ConfirmacionPruebaHistorica,
+} from './preparacion/carga-expediente-historico.service';
 import { presentarRevisionHistorica } from './preparacion/presentar-revision-historica';
 import { esEntornoHistoricoAislado } from '../common/entorno-historico-aislado';
 import { leerModoHistorico } from './parsers/control-historico-xlsx';
@@ -148,7 +154,11 @@ export class ImportacionesController {
   @UseGuards(RolesGuard)
   @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.ADMIN)
   @ApiConsumes('multipart/form-data')
-  @UseInterceptors(FileInterceptor('integral', { limits: { fileSize: 8 * 1024 * 1024, fields: 0 } }))
+  @UseInterceptors(
+    FileInterceptor('integral', {
+      limits: { fileSize: 8 * 1024 * 1024, fields: 0 },
+    }),
+  )
   async validarIntegral(
     @UploadedFile() file: Express.Multer.File,
     @Res() res: Response,
@@ -157,9 +167,22 @@ export class ImportacionesController {
     this.assertXlsxFile(file);
     const workbook = await this.importacionesService.leerLibroIntegral(file);
     if (leerModoHistorico(workbook)) {
-      return this.prepararCarteraHistorica({ integral: [file] }, res, req, 'revisar', workbook);
+      return this.prepararCarteraHistorica(
+        { integral: [file] },
+        res,
+        req,
+        'revisar',
+        workbook,
+      );
     }
-    const { stock, cartera, ...vistaIntegral } = await this.importacionesService.validarIntegralOperativa(workbook, file);
+    const {
+      stock: _stock,
+      cartera: _cartera,
+      ...vistaIntegral
+    } = await this.importacionesService.validarIntegralOperativa(
+      workbook,
+      file,
+    );
     res.setHeader('Cache-Control', 'no-store');
     res.json({ operativa: vistaIntegral });
   }
@@ -169,11 +192,21 @@ export class ImportacionesController {
   @UseGuards(RolesGuard)
   @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.ADMIN)
   @ApiConsumes('multipart/form-data')
-  @UseInterceptors(FileInterceptor('integral', { limits: { fileSize: 8 * 1024 * 1024, fields: 0 } }))
-  async confirmarIntegral(@UploadedFile() file: Express.Multer.File, @Req() req: RequestConUsuario) {
+  @UseInterceptors(
+    FileInterceptor('integral', {
+      limits: { fileSize: 8 * 1024 * 1024, fields: 0 },
+    }),
+  )
+  async confirmarIntegral(
+    @UploadedFile() file: Express.Multer.File,
+    @Req() req: RequestConUsuario,
+  ) {
     this.assertXlsxFile(file);
     if (!req.user?.id) throw new UnauthorizedException();
-    return this.importacionesService.confirmarIntegralOperativa(file, req.user.id);
+    return this.importacionesService.confirmarIntegralOperativa(
+      file,
+      req.user.id,
+    );
   }
 
   @Post('historicos/preparar')
@@ -181,14 +214,25 @@ export class ImportacionesController {
   @UseGuards(RolesGuard)
   @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.ADMIN)
   @ApiConsumes('multipart/form-data')
-  @UseInterceptors(FileFieldsInterceptor([
-    { name: 'cartera', maxCount: 1 },
-    { name: 'inventario', maxCount: 1 },
-    { name: 'decisiones', maxCount: 1 },
-    { name: 'integral', maxCount: 1 },
-  ], { limits: { files: 3, fileSize: 8 * 1024 * 1024, fields: 0 } }))
+  @UseInterceptors(
+    FileFieldsInterceptor(
+      [
+        { name: 'cartera', maxCount: 1 },
+        { name: 'inventario', maxCount: 1 },
+        { name: 'decisiones', maxCount: 1 },
+        { name: 'integral', maxCount: 1 },
+      ],
+      { limits: { files: 3, fileSize: 8 * 1024 * 1024, fields: 0 } },
+    ),
+  )
   async prepararCarteraHistorica(
-    @UploadedFiles() archivos: Partial<Record<'cartera' | 'inventario' | 'decisiones' | 'integral', Express.Multer.File[]>>,
+    @UploadedFiles()
+    archivos: Partial<
+      Record<
+        'cartera' | 'inventario' | 'decisiones' | 'integral',
+        Express.Multer.File[]
+      >
+    >,
     @Res() res: Response,
     @Req() req: RequestConUsuario,
     @Query('modo') modo?: string,
@@ -198,25 +242,45 @@ export class ImportacionesController {
       throw new BadRequestException('Modo de preparación no válido.');
     }
     const integral = archivos?.integral?.[0];
-    if (integral && (modo !== 'revisar' || archivos.cartera || archivos.inventario || archivos.decisiones)) {
-      throw new BadRequestException('Revise el libro integral solo, sin otros archivos.');
+    if (
+      integral &&
+      (modo !== 'revisar' ||
+        archivos.cartera ||
+        archivos.inventario ||
+        archivos.decisiones)
+    ) {
+      throw new BadRequestException(
+        'Revise el libro integral solo, sin otros archivos.',
+      );
     }
     const cartera = integral ?? archivos?.cartera?.[0];
     const inventario = integral ?? archivos?.inventario?.[0];
-    if (!cartera || !inventario) throw new BadRequestException('Adjunte los archivos de cartera e inventario.');
+    if (!cartera || !inventario)
+      throw new BadRequestException(
+        'Adjunte los archivos de cartera e inventario.',
+      );
     this.assertXlsxFile(cartera);
     this.assertXlsxFile(inventario);
 
     const archivoDecisiones = archivos.decisiones?.[0];
     let decisiones: unknown;
     if (archivoDecisiones) {
-      if (!archivoDecisiones.originalname.toLowerCase().endsWith('.json') || archivoDecisiones.size > 2 * 1024 * 1024) {
-        throw new BadRequestException('Las decisiones deben ser un archivo JSON de hasta 2 MB.');
+      if (
+        !archivoDecisiones.originalname.toLowerCase().endsWith('.json') ||
+        archivoDecisiones.size > 2 * 1024 * 1024
+      ) {
+        throw new BadRequestException(
+          'Las decisiones deben ser un archivo JSON de hasta 2 MB.',
+        );
       }
       try {
-        decisiones = JSON.parse(archivoDecisiones.buffer.toString('utf8').replace(/^\uFEFF/, ''));
+        decisiones = JSON.parse(
+          archivoDecisiones.buffer.toString('utf8').replace(/^\uFEFF/, ''),
+        );
       } catch {
-        throw new BadRequestException('El archivo de decisiones no es un JSON válido.');
+        throw new BadRequestException(
+          'El archivo de decisiones no es un JSON válido.',
+        );
       }
     }
     let preparacion: Awaited<ReturnType<typeof prepararHistoricos>>;
@@ -227,10 +291,16 @@ export class ImportacionesController {
         modo === 'revisar' ? undefined : decisiones,
       );
     } catch (error) {
-      throw new BadRequestException(error instanceof Error ? error.message : 'No se pudo preparar la cartera.');
+      throw new BadRequestException(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo preparar la cartera.',
+      );
     }
     if (integral && !preparacion.modoIntegral) {
-      throw new BadRequestException('Seleccione un libro integral histórico preparado por el sistema.');
+      throw new BadRequestException(
+        'Seleccione un libro integral histórico preparado por el sistema.',
+      );
     }
     res.setHeader('Cache-Control', 'no-store');
     if (modo === 'revisar') {
@@ -240,41 +310,77 @@ export class ImportacionesController {
       const revision = presentarRevisionHistorica(guardado.preparacion);
       if (integral && guardado.expediente.estado === 'EN_REVISION') {
         const workbookIntegral =
-          workbookPreleido ?? (await this.importacionesService.leerLibroIntegral(integral));
-        const { stock, creditos } = await this.importacionesService.validarHojasDesdeWorkbook(
-          workbookIntegral,
-          integral,
-        );
+          workbookPreleido ??
+          (await this.importacionesService.leerLibroIntegral(integral));
+        const { stock, creditos } =
+          await this.importacionesService.validarHojasDesdeWorkbook(
+            workbookIntegral,
+            integral,
+          );
         const filas = guardado.preparacion.filas;
-        const refs = (tipo: (typeof filas)[number]['tipo']) => filas.filter(f => f.tipo === tipo).map(f => f.referencia);
+        const refs = (tipo: (typeof filas)[number]['tipo']) =>
+          filas.filter((f) => f.tipo === tipo).map((f) => f.referencia);
         const inventario = refs('ARTICULO');
         const clientes = refs('CLIENTE');
         const dinero = refs('DINERO');
         const articulos = refs('CREDITO_ARTICULO');
         const errores = [...stock.errores, ...creditos.errores];
         const advertencias = [...stock.advertencias, ...creditos.advertencias];
-        const filasPorResolver = filas.filter(f => f.estado !== 'PARA_VALIDAR').length;
-        const cuadre = stock.resumen.totalFilas + creditos.resumen.totalFilas === filas.length;
-        const puedeConfirmar = preparacion.modoIntegral === 'HISTORICO_PRUEBA' &&
-          req.user.rol === RolUsuario.SUPER_ADMINISTRADOR && esEntornoHistoricoAislado() &&
-          errores.length === 0 && filasPorResolver === 0 && cuadre && clientes.length + dinero.length + articulos.length > 0;
-        res.json({ expediente: guardado.expediente, ...revision, vistaIntegral: {
-          conteos: { inventario: inventario.length, clientes: clientes.length, dinero: dinero.length, articulos: articulos.length },
-          totalErrores: errores.length, errores: errores.slice(0, 20),
-          totalAdvertencias: advertencias.length, advertencias: advertencias.slice(0, 20), filasPorResolver, cuadre,
-          ...(puedeConfirmar && { seleccion: { inventario, clientes, referencias: [...dinero, ...articulos] } }),
-        } });
+        const filasPorResolver = filas.filter(
+          (f) => f.estado !== 'PARA_VALIDAR',
+        ).length;
+        const cuadre =
+          stock.resumen.totalFilas + creditos.resumen.totalFilas ===
+          filas.length;
+        const puedeConfirmar =
+          preparacion.modoIntegral === 'HISTORICO_PRUEBA' &&
+          req.user.rol === RolUsuario.SUPER_ADMINISTRADOR &&
+          esEntornoHistoricoAislado() &&
+          errores.length === 0 &&
+          filasPorResolver === 0 &&
+          cuadre &&
+          clientes.length + dinero.length + articulos.length > 0;
+        res.json({
+          expediente: guardado.expediente,
+          ...revision,
+          vistaIntegral: {
+            conteos: {
+              inventario: inventario.length,
+              clientes: clientes.length,
+              dinero: dinero.length,
+              articulos: articulos.length,
+            },
+            totalErrores: errores.length,
+            errores: errores.slice(0, 20),
+            totalAdvertencias: advertencias.length,
+            advertencias: advertencias.slice(0, 20),
+            filasPorResolver,
+            cuadre,
+            ...(puedeConfirmar && {
+              seleccion: {
+                inventario,
+                clientes,
+                referencias: [...dinero, ...articulos],
+              },
+            }),
+          },
+        });
         return;
       }
       res.json({ expediente: guardado.expediente, ...revision });
       return;
     }
     const data = await generarConsolidadoHistorico(preparacion);
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', 'attachment; filename="consolidado-historico-revision.xlsx"');
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="consolidado-historico-revision.xlsx"',
+    );
     res.send(data);
   }
-
 
   @Get('historicos/expedientes')
   @Header('Cache-Control', 'no-store')
@@ -290,7 +396,10 @@ export class ImportacionesController {
   @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.ADMIN)
   async obtenerExpedienteHistorico(@Param('id', ParseUUIDPipe) id: string) {
     const guardado = await this.expedientes.obtener(id);
-    return { expediente: guardado.expediente, ...presentarRevisionHistorica(guardado.preparacion) };
+    return {
+      expediente: guardado.expediente,
+      ...presentarRevisionHistorica(guardado.preparacion),
+    };
   }
 
   @Get('historicos/expedientes/:id/revisiones')
@@ -312,23 +421,39 @@ export class ImportacionesController {
     @Req() req: RequestConUsuario,
   ) {
     if (!req.user?.id) throw new UnauthorizedException();
-    const guardado = await this.expedientes.guardar(id, body?.revision, body?.decisiones, req.user.id);
-    return { expediente: guardado.expediente, ...presentarRevisionHistorica(guardado.preparacion) };
+    const guardado = await this.expedientes.guardar(
+      id,
+      body?.revision,
+      body?.decisiones,
+      req.user.id,
+    );
+    return {
+      expediente: guardado.expediente,
+      ...presentarRevisionHistorica(guardado.preparacion),
+    };
   }
 
   @Get('historicos/expedientes/:id/consolidado')
   @Header('Cache-Control', 'no-store')
   @UseGuards(RolesGuard)
   @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.ADMIN)
-  async descargarExpedienteHistorico(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
+  async descargarExpedienteHistorico(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
     const { preparacion, expediente } = await this.expedientes.obtener(id);
     const prueba = await this.expedientes.evidenciaCarga(id, expediente.estado);
     const data = await generarConsolidadoHistorico(preparacion, prueba);
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', 'attachment; filename="consolidado-historico-revision.xlsx"');
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="consolidado-historico-revision.xlsx"',
+    );
     res.send(data);
   }
-
 
   @Post('historicos/expedientes/:id/confirmar-prueba')
   @HttpCode(200)
@@ -368,7 +493,10 @@ export class ImportacionesController {
   @HttpCode(200)
   @UseGuards(RolesGuard)
   @Roles(RolUsuario.SUPER_ADMINISTRADOR)
-  revertirExpedienteDePrueba(@Param('id', ParseUUIDPipe) id: string, @Req() req: RequestConUsuario) {
+  revertirExpedienteDePrueba(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() req: RequestConUsuario,
+  ) {
     if (!req.user?.id) throw new UnauthorizedException();
     return this.cargaHistorica.revertirPrueba(id, req.user.id);
   }

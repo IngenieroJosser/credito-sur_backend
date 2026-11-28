@@ -192,7 +192,12 @@ const COLUMNAS_CLIENTES: ColumnaPlantilla[] = [
     automatica: true,
   },
   { header: 'Tipo de cliente', key: 'tipo_cliente', width: 18 },
-  { header: 'Referencia de importación', key: 'referencia_catalogo', width: 28, numFmt: '@' },
+  {
+    header: 'Referencia de importación',
+    key: 'referencia_catalogo',
+    width: 28,
+    numFmt: '@',
+  },
 ];
 
 const COLUMNAS_CREDITOS_DINERO: ColumnaPlantilla[] = [
@@ -309,7 +314,12 @@ const COLUMNAS_CREDITOS_DINERO: ColumnaPlantilla[] = [
     width: 26,
     automatica: true,
   },
-  { header: 'Saldo informado por cartera', key: 'saldo_informado', width: 23, numFmt: FORMATO_MONEDA },
+  {
+    header: 'Saldo informado por cartera',
+    key: 'saldo_informado',
+    width: 23,
+    numFmt: FORMATO_MONEDA,
+  },
   { header: 'Número de crédito manual', key: 'numero_manual', width: 24 },
 ];
 
@@ -354,7 +364,12 @@ const COLUMNAS_CREDITOS_ARTICULO: ColumnaPlantilla[] = [
     width: 17,
     numFmt: FORMATO_FECHA,
   },
-  { header: 'Total financiado', key: 'monto', width: 17, numFmt: FORMATO_MONEDA },
+  {
+    header: 'Total financiado',
+    key: 'monto',
+    width: 17,
+    numFmt: FORMATO_MONEDA,
+  },
   { header: 'Notas', key: 'notas', width: 26 },
   // Automáticas, al final
   {
@@ -429,15 +444,45 @@ const COLUMNAS_CREDITOS_ARTICULO: ColumnaPlantilla[] = [
     numFmt: FORMATO_MONEDA,
   },
   {
-    header: 'Número de crédito', key: 'numero_prestamo', width: 26, automatica: true,
+    header: 'Número de crédito',
+    key: 'numero_prestamo',
+    width: 26,
+    automatica: true,
   },
-  { header: 'Precio total pactado', key: 'precio_pactado', width: 20, numFmt: FORMATO_MONEDA },
-  { header: 'Saldo informado por cartera', key: 'saldo_informado', width: 23, numFmt: FORMATO_MONEDA },
+  {
+    header: 'Precio total pactado',
+    key: 'precio_pactado',
+    width: 20,
+    numFmt: FORMATO_MONEDA,
+  },
+  {
+    header: 'Saldo informado por cartera',
+    key: 'saldo_informado',
+    width: 23,
+    numFmt: FORMATO_MONEDA,
+  },
   { header: 'Cuotas pactadas', key: 'cuotas_pactadas', width: 17 },
-  { header: 'Valor de cuota pactado', key: 'valor_cuota_pactado', width: 21, numFmt: FORMATO_MONEDA },
+  {
+    header: 'Valor de cuota pactado',
+    key: 'valor_cuota_pactado',
+    width: 21,
+    numFmt: FORMATO_MONEDA,
+  },
   { header: 'Número de crédito manual', key: 'numero_manual', width: 24 },
-  { header: 'Cuota aplicada (automático)', key: 'cuota_aplicada', width: 21, automatica: true, numFmt: FORMATO_MONEDA },
-  { header: 'Diferencia de cuota (automático)', key: 'diferencia_cuota', width: 23, automatica: true, numFmt: FORMATO_MONEDA },
+  {
+    header: 'Cuota aplicada (automático)',
+    key: 'cuota_aplicada',
+    width: 21,
+    automatica: true,
+    numFmt: FORMATO_MONEDA,
+  },
+  {
+    header: 'Diferencia de cuota (automático)',
+    key: 'diferencia_cuota',
+    width: 23,
+    automatica: true,
+    numFmt: FORMATO_MONEDA,
+  },
 ];
 
 function ref(columna: number): string {
@@ -599,17 +644,29 @@ function formulaMovimientoArticulo(
   );
 }
 
-function abonoHistoricoDesconocido(colCarga: number, colAbonado: number): string {
+function abonoHistoricoDesconocido(
+  colCarga: number,
+  colAbonado: number,
+): string {
   return `AND(${ref(colCarga)}="HISTORICA",${ref(colAbonado)}="")`;
 }
 
-function formulaSaldo(colTotal: number, colAbonado: number, colCarga: number): string {
+function formulaSaldo(
+  colTotal: number,
+  colAbonado: number,
+  colCarga: number,
+): string {
   const total = ref(colTotal);
   const abonado = `IF(${ref(colAbonado)}="",0,${ref(colAbonado)})`;
   return `IF(OR(${abonoHistoricoDesconocido(colCarga, colAbonado)},NOT(ISNUMBER(${total})),NOT(ISNUMBER(${abonado}))),"",${total}-${abonado})`;
 }
 
-function revisionCartera(colCarga: number, colAbonado: number, colSaldo: number, colInformado: number): TramoRevision[] {
+function revisionCartera(
+  colCarga: number,
+  colAbonado: number,
+  colSaldo: number,
+  colInformado: number,
+): TramoRevision[] {
   const saldo = ref(colSaldo);
   const informado = ref(colInformado);
   return [
@@ -813,132 +870,142 @@ export async function generarPlantillaClientesCreditos(
   workbook.creator = 'Créditos del Sur';
   forzarRecalculo(workbook);
 
-  const wsInicio = hojaInicio(workbook, opciones.integral ? 'PLANTILLA DE IMPORTACIÓN CREDISUR' : 'MÓDULO DE IMPORTACIÓN DE CLIENTES Y CRÉDITOS', opciones.integral ? [
-    '# Diligencie desde la fila 7',
-    'Artículos: registre el costo, el precio de contado, las existencias y los plazos que ofrece.',
-    'Clientes: registre cédula, nombre, teléfono y ruta. No repita clientes que ya están en el sistema.',
-    'Créditos de dinero: seleccione el cliente y registre el monto, la tasa, la frecuencia y el número de cuotas.',
-    'Créditos de artículo: seleccione el cliente y el artículo; indique el plazo y la inicial pactada.',
-    '',
-    '# Antes de confirmar',
-    'Verifique el resultado de la validación del Excel en el Centro de Importación. La validación no mueve dinero ni mercancía.',
-    'Use OPERATIVA para créditos nuevos. La cartera histórica recuperada se revisa aparte y no queda habilitada para cobranza.',
-    'Las notas son para observaciones del negocio. El número de crédito se genera automáticamente.',
-  ] : [
-    '# Cómo diligenciar esta plantilla',
-    '1. Registre los clientes NUEVOS en la hoja "Clientes".',
-    '2. Registre sus créditos en la hoja que corresponda al tipo:',
-    '   • "Créditos de dinero" para los préstamos en efectivo.',
-    '   • "Créditos de artículo" para los créditos de electrodomésticos.',
-    'Son dos hojas porque los datos no son los mismos: en un préstamo usted fija el monto y la tasa; en un crédito de artículo el precio del plazo ya trae el financiamiento adentro.',
-    '3. Escriba los datos desde la fila 7 hacia abajo.',
-    '',
-    '# Qué es obligatorio',
-    'Los campos obligatorios dependen de si la carga es histórica u operativa.',
-    'Clientes operativos: CC, nombres, apellidos, teléfono y ruta.',
-    'Clientes de cartera antigua: elija HISTORICO si desconoce su cédula, apellido o teléfono. Sin cédula, utilice una Referencia de importación (por ejemplo HIST-001) para elegir el cliente en Créditos. Sin ruta puede conservar el cliente, pero no cobrar en ruta.',
-    'Créditos de dinero: cliente seleccionado, monto, tasa de interés, frecuencia, cantidad de cuotas, fecha del crédito y tipo de carga.',
-    'Créditos de artículo: cliente seleccionado, código del artículo, plazo, frecuencia, fecha del crédito, tipo de carga y cuota inicial. Para históricos, indique las condiciones pactadas.',
-    '',
-    '# Para qué sirve el "Número de crédito"',
-    'Es el identificador del crédito. No hay que escribirlo: la columna ya viene con el número que le va a quedar, calculado con la cédula y un consecutivo.',
-    'Use Número de crédito manual si quiere conservar una numeración anterior o actualizar un crédito. No edite la columna calculada.',
-    '',
-    '# Clientes que ya están en el sistema',
-    'No los repita en la hoja "Clientes": basta con escribir su cédula en la hoja de créditos.',
-    'La columna "Revisión de cédula (automático)" avisa en rojo si la cédula ya está registrada, antes de subir el archivo.',
-    '',
-    '# Corregir algo que ya está en el sistema',
-    'Escriba ACTUALIZAR en la columna Acción para corregir un registro existente, en vez de crearlo de nuevo. Vacío equivale a CREAR.',
-    'En Clientes se busca por cédula; en las hojas de crédito, por número de crédito. Las columnas que deje vacías conservan lo que ya tenía el registro.',
-    'Un crédito que ya tenga pagos registrados no se puede actualizar por importación: hay que corregirlo desde su ficha.',
-    '',
-    '# Diferencias entre los dos tipos de crédito',
-    'Préstamo en efectivo: usted escribe el monto, la tasa y cuántas cuotas. El plazo en meses se deduce de las cuotas y la frecuencia.',
-    'Crédito de artículo OPERATIVA: el precio sale del plazo vigente, menos la cuota inicial.',
-    'Crédito de artículo HISTORICA: indique el Total financiado, o el Precio total pactado y la inicial. No se usa el precio vigente. Escriba 0 en la inicial solo si sabe que no hubo inicial.',
-    '',
-    '# Los dos métodos de interés (solo créditos de dinero)',
-    '• Interés simple: la tasa se aplica por cada mes de plazo. $500.000 al 10% a 2 meses = $100.000 de interés.',
-    '• Amortización: la tasa se aplica una sola vez sobre el capital. $500.000 al 10% a 2 meses = $50.000 de interés.',
-    'Coinciden cuando el plazo es de un mes, que es lo habitual en los créditos diarios. Si deja la columna vacía se asume Interés simple.',
-    '',
-    '# Tipo de carga: HISTORICA u OPERATIVA',
-    'Es lo único que decide si el crédito mueve la caja HOY o no. No es "activo vs archivado": en ambos casos el crédito queda vivo y cobrable en la ruta.',
-    '• OPERATIVA: el dinero sale hoy de la caja (se registra el desembolso con fecha de hoy). Es para créditos que usted entrega ahora, por eso no puede traer nada abonado.',
-    '• HISTORICA: el dinero ya salió antes de usar el sistema, así que NO toca la caja de hoy. Es la opción para cargar créditos que ya llevan tiempo, con sus cuotas pagadas y abonos.',
-    'Regla simple: si el crédito ya tiene pagos o lleva tiempo cobrándose, va como HISTORICA. Si lo está entregando hoy, OPERATIVA.',
-    '',
-    '# Créditos ya existentes y avanzados',
-    'Las dos hojas admiten créditos que ya llevan tiempo cobrándose:',
-    '• Total abonado: pagos recibidos después de la inicial. En históricos, escriba 0 solo si verificó que no hubo abonos.',
-    '• Saldo informado por cartera: saldo independiente del cálculo, tomado al mismo corte que el total abonado. Si no coincide, revise la obligación antes de confirmar.',
-    '   La columna gris "Cuotas pagadas" le dice sola cuántas cuotas cubre esa plata: esas quedan como PAGADAS y la siguiente como PARCIAL con lo que sobre.',
-    '   Se escribe la plata y no el número de cuotas a propósito: antes eran dos casillas que se sumaban, y quien anotaba una cuota y un abono de 150.000 veía bajar el saldo 325.000 sin entender por qué.',
-    '   De cada peso se cobra primero el interés de la cuota y después su capital, igual que en un pago de mostrador.',
-    '• Fecha último pago: fecha del último abono recibido (opcional).',
-    'Solo aplica con Tipo carga = HISTORICA. No se generan movimientos de caja: ese dinero se recibió antes de usar el sistema.',
-    '',
-    '# Lo que el sistema completa solo',
-    'Acción: se asume CREAR.',
-    'Número de crédito: viene calculado con la cédula y un consecutivo. Se muestra en gris para que lo vea antes de subir el archivo.',
-    'Tipo de interés: se asume Interés simple.',
-    'Plazo en meses: sale de las cuotas y la frecuencia (créditos de dinero) o del plan del artículo.',
-    'Si descuenta o no de caja: se deduce del tipo de carga (HISTORICA no mueve caja, OPERATIVA sí).',
-    'Fecha primer cobro: se asume igual a la fecha del crédito.',
-    'Si quiere usar sus propios números o fechas, escríbalos y el sistema respeta lo que usted puso.',
-    '',
-    '# Columnas automáticas (gris)',
-    'Las de verificación van justo después de lo obligatorio, para avisar de inmediato si algo no cuadra. Las de cálculo van al final, para no estorbar al escribir.',
-    'Son de solo lectura y el sistema no las lee al importar: se calculan para que usted vea lo que va a quedar guardado antes de subir el archivo.',
-    'La única gris que sí se puede escribir es "Número de crédito": viene resuelta, y solo hay que corregirla para ACTUALIZAR o para conservar una numeración anterior.',
-    '',
-    '# Limpieza automática de los datos',
-    'Los nombres en MAYÚSCULAS se guardan con formato normal, se quitan espacios de más, los teléfonos quedan solo con dígitos y los correos en minúsculas.',
-    'También se avisa si dos filas tienen el mismo nombre con cédulas distintas, por si fue un error al escribir la cédula.',
-    '',
-    '# Ruta',
-    'Si escribe el código de una ruta activa, el cliente queda asignado a esa ruta con su cobrador. Un cliente solo puede estar en una ruta a la vez.',
-    '',
-    '# Cuándo se mueve la plata (léalo antes de confirmar)',
-    'Nada se mueve por subir el archivo. Revisar la plantilla es seguro: la caja y el inventario solo se tocan cuando usted le da CONFIRMAR.',
-    '',
-    'Y lo decide una sola columna: Tipo carga. No hay nada más que escribir.',
-    '',
-    'HISTORICA → no se mueve nada.',
-    '   Es un crédito que ya venía cobrándose. Esa plata se entregó antes de',
-    '   usar el sistema, así que registrar hoy la salida inventaría un egreso',
-    '   que nunca ocurrió y le descuadraría la caja. Solo se crea el crédito',
-    '   con sus cuotas y lo que ya se le abonó.',
-    '',
-    'OPERATIVA en un crédito de dinero → sale efectivo de la Caja de Oficina.',
-    '   Es un crédito que usted entrega hoy. Al confirmar se registra el egreso',
-    '   y su asiento contable, igual que si lo hubiera hecho desde la pantalla',
-    '   de crear crédito.',
-    '',
-    'OPERATIVA en un crédito de artículo → sale mercancía, no efectivo.',
-    '   Se descuenta una unidad del inventario y se registra la venta. Si el',
-    '   cliente dio cuota inicial, esa plata sí entra como ingreso a la Caja',
-    '   de Oficina.',
-    '',
-    '# Antes de mover un peso, el sistema revisa',
-    'Suma lo que va a desembolsar por todos los créditos OPERATIVA del archivo y lo compara contra el saldo de la Caja de Oficina. Si no alcanza, no importa nada: le avisa cuánto hay y cuánto hacía falta. Así diez créditos de un millón no pasan contra una caja que tiene tres.',
-    'Con los artículos hace lo mismo con el inventario: si a uno no le queda stock, esa fila detiene la importación en vez de dejar el stock en negativo.',
-    '',
-    '# Si algo no cuadra, no se importa a medias',
-    'Todo el archivo entra o no entra nada. Si una fila hace fallar la confirmación, se deshace lo ya hecho y la caja queda como estaba: no se quedan cinco créditos cargados y cinco afuera.',
-    '',
-    '# El riesgo no se importa',
-    'No hay columna de nivel de riesgo: el sistema lo calcula solo con los días de mora, y lo actualiza en cada pago. Cualquier valor que se pusiera aquí quedaría pisado.',
-  ]);
+  const wsInicio = hojaInicio(
+    workbook,
+    opciones.integral
+      ? 'PLANTILLA DE IMPORTACIÓN CREDISUR'
+      : 'MÓDULO DE IMPORTACIÓN DE CLIENTES Y CRÉDITOS',
+    opciones.integral
+      ? [
+          '# Diligencie desde la fila 7',
+          'Artículos: registre el costo, el precio de contado, las existencias y los plazos que ofrece.',
+          'Clientes: registre cédula, nombre, teléfono y ruta. No repita clientes que ya están en el sistema.',
+          'Créditos de dinero: seleccione el cliente y registre el monto, la tasa, la frecuencia y el número de cuotas.',
+          'Créditos de artículo: seleccione el cliente y el artículo; indique el plazo y la inicial pactada.',
+          '',
+          '# Antes de confirmar',
+          'Verifique el resultado de la validación del Excel en el Centro de Importación. La validación no mueve dinero ni mercancía.',
+          'Use OPERATIVA para créditos nuevos. La cartera histórica recuperada se revisa aparte y no queda habilitada para cobranza.',
+          'Las notas son para observaciones del negocio. El número de crédito se genera automáticamente.',
+        ]
+      : [
+          '# Cómo diligenciar esta plantilla',
+          '1. Registre los clientes NUEVOS en la hoja "Clientes".',
+          '2. Registre sus créditos en la hoja que corresponda al tipo:',
+          '   • "Créditos de dinero" para los préstamos en efectivo.',
+          '   • "Créditos de artículo" para los créditos de electrodomésticos.',
+          'Son dos hojas porque los datos no son los mismos: en un préstamo usted fija el monto y la tasa; en un crédito de artículo el precio del plazo ya trae el financiamiento adentro.',
+          '3. Escriba los datos desde la fila 7 hacia abajo.',
+          '',
+          '# Qué es obligatorio',
+          'Los campos obligatorios dependen de si la carga es histórica u operativa.',
+          'Clientes operativos: CC, nombres, apellidos, teléfono y ruta.',
+          'Clientes de cartera antigua: elija HISTORICO si desconoce su cédula, apellido o teléfono. Sin cédula, utilice una Referencia de importación (por ejemplo HIST-001) para elegir el cliente en Créditos. Sin ruta puede conservar el cliente, pero no cobrar en ruta.',
+          'Créditos de dinero: cliente seleccionado, monto, tasa de interés, frecuencia, cantidad de cuotas, fecha del crédito y tipo de carga.',
+          'Créditos de artículo: cliente seleccionado, código del artículo, plazo, frecuencia, fecha del crédito, tipo de carga y cuota inicial. Para históricos, indique las condiciones pactadas.',
+          '',
+          '# Para qué sirve el "Número de crédito"',
+          'Es el identificador del crédito. No hay que escribirlo: la columna ya viene con el número que le va a quedar, calculado con la cédula y un consecutivo.',
+          'Use Número de crédito manual si quiere conservar una numeración anterior o actualizar un crédito. No edite la columna calculada.',
+          '',
+          '# Clientes que ya están en el sistema',
+          'No los repita en la hoja "Clientes": basta con escribir su cédula en la hoja de créditos.',
+          'La columna "Revisión de cédula (automático)" avisa en rojo si la cédula ya está registrada, antes de subir el archivo.',
+          '',
+          '# Corregir algo que ya está en el sistema',
+          'Escriba ACTUALIZAR en la columna Acción para corregir un registro existente, en vez de crearlo de nuevo. Vacío equivale a CREAR.',
+          'En Clientes se busca por cédula; en las hojas de crédito, por número de crédito. Las columnas que deje vacías conservan lo que ya tenía el registro.',
+          'Un crédito que ya tenga pagos registrados no se puede actualizar por importación: hay que corregirlo desde su ficha.',
+          '',
+          '# Diferencias entre los dos tipos de crédito',
+          'Préstamo en efectivo: usted escribe el monto, la tasa y cuántas cuotas. El plazo en meses se deduce de las cuotas y la frecuencia.',
+          'Crédito de artículo OPERATIVA: el precio sale del plazo vigente, menos la cuota inicial.',
+          'Crédito de artículo HISTORICA: indique el Total financiado, o el Precio total pactado y la inicial. No se usa el precio vigente. Escriba 0 en la inicial solo si sabe que no hubo inicial.',
+          '',
+          '# Los dos métodos de interés (solo créditos de dinero)',
+          '• Interés simple: la tasa se aplica por cada mes de plazo. $500.000 al 10% a 2 meses = $100.000 de interés.',
+          '• Amortización: la tasa se aplica una sola vez sobre el capital. $500.000 al 10% a 2 meses = $50.000 de interés.',
+          'Coinciden cuando el plazo es de un mes, que es lo habitual en los créditos diarios. Si deja la columna vacía se asume Interés simple.',
+          '',
+          '# Tipo de carga: HISTORICA u OPERATIVA',
+          'Es lo único que decide si el crédito mueve la caja HOY o no. No es "activo vs archivado": en ambos casos el crédito queda vivo y cobrable en la ruta.',
+          '• OPERATIVA: el dinero sale hoy de la caja (se registra el desembolso con fecha de hoy). Es para créditos que usted entrega ahora, por eso no puede traer nada abonado.',
+          '• HISTORICA: el dinero ya salió antes de usar el sistema, así que NO toca la caja de hoy. Es la opción para cargar créditos que ya llevan tiempo, con sus cuotas pagadas y abonos.',
+          'Regla simple: si el crédito ya tiene pagos o lleva tiempo cobrándose, va como HISTORICA. Si lo está entregando hoy, OPERATIVA.',
+          '',
+          '# Créditos ya existentes y avanzados',
+          'Las dos hojas admiten créditos que ya llevan tiempo cobrándose:',
+          '• Total abonado: pagos recibidos después de la inicial. En históricos, escriba 0 solo si verificó que no hubo abonos.',
+          '• Saldo informado por cartera: saldo independiente del cálculo, tomado al mismo corte que el total abonado. Si no coincide, revise la obligación antes de confirmar.',
+          '   La columna gris "Cuotas pagadas" le dice sola cuántas cuotas cubre esa plata: esas quedan como PAGADAS y la siguiente como PARCIAL con lo que sobre.',
+          '   Se escribe la plata y no el número de cuotas a propósito: antes eran dos casillas que se sumaban, y quien anotaba una cuota y un abono de 150.000 veía bajar el saldo 325.000 sin entender por qué.',
+          '   De cada peso se cobra primero el interés de la cuota y después su capital, igual que en un pago de mostrador.',
+          '• Fecha último pago: fecha del último abono recibido (opcional).',
+          'Solo aplica con Tipo carga = HISTORICA. No se generan movimientos de caja: ese dinero se recibió antes de usar el sistema.',
+          '',
+          '# Lo que el sistema completa solo',
+          'Acción: se asume CREAR.',
+          'Número de crédito: viene calculado con la cédula y un consecutivo. Se muestra en gris para que lo vea antes de subir el archivo.',
+          'Tipo de interés: se asume Interés simple.',
+          'Plazo en meses: sale de las cuotas y la frecuencia (créditos de dinero) o del plan del artículo.',
+          'Si descuenta o no de caja: se deduce del tipo de carga (HISTORICA no mueve caja, OPERATIVA sí).',
+          'Fecha primer cobro: se asume igual a la fecha del crédito.',
+          'Si quiere usar sus propios números o fechas, escríbalos y el sistema respeta lo que usted puso.',
+          '',
+          '# Columnas automáticas (gris)',
+          'Las de verificación van justo después de lo obligatorio, para avisar de inmediato si algo no cuadra. Las de cálculo van al final, para no estorbar al escribir.',
+          'Son de solo lectura y el sistema no las lee al importar: se calculan para que usted vea lo que va a quedar guardado antes de subir el archivo.',
+          'La única gris que sí se puede escribir es "Número de crédito": viene resuelta, y solo hay que corregirla para ACTUALIZAR o para conservar una numeración anterior.',
+          '',
+          '# Limpieza automática de los datos',
+          'Los nombres en MAYÚSCULAS se guardan con formato normal, se quitan espacios de más, los teléfonos quedan solo con dígitos y los correos en minúsculas.',
+          'También se avisa si dos filas tienen el mismo nombre con cédulas distintas, por si fue un error al escribir la cédula.',
+          '',
+          '# Ruta',
+          'Si escribe el código de una ruta activa, el cliente queda asignado a esa ruta con su cobrador. Un cliente solo puede estar en una ruta a la vez.',
+          '',
+          '# Cuándo se mueve la plata (léalo antes de confirmar)',
+          'Nada se mueve por subir el archivo. Revisar la plantilla es seguro: la caja y el inventario solo se tocan cuando usted le da CONFIRMAR.',
+          '',
+          'Y lo decide una sola columna: Tipo carga. No hay nada más que escribir.',
+          '',
+          'HISTORICA → no se mueve nada.',
+          '   Es un crédito que ya venía cobrándose. Esa plata se entregó antes de',
+          '   usar el sistema, así que registrar hoy la salida inventaría un egreso',
+          '   que nunca ocurrió y le descuadraría la caja. Solo se crea el crédito',
+          '   con sus cuotas y lo que ya se le abonó.',
+          '',
+          'OPERATIVA en un crédito de dinero → sale efectivo de la Caja de Oficina.',
+          '   Es un crédito que usted entrega hoy. Al confirmar se registra el egreso',
+          '   y su asiento contable, igual que si lo hubiera hecho desde la pantalla',
+          '   de crear crédito.',
+          '',
+          'OPERATIVA en un crédito de artículo → sale mercancía, no efectivo.',
+          '   Se descuenta una unidad del inventario y se registra la venta. Si el',
+          '   cliente dio cuota inicial, esa plata sí entra como ingreso a la Caja',
+          '   de Oficina.',
+          '',
+          '# Antes de mover un peso, el sistema revisa',
+          'Suma lo que va a desembolsar por todos los créditos OPERATIVA del archivo y lo compara contra el saldo de la Caja de Oficina. Si no alcanza, no importa nada: le avisa cuánto hay y cuánto hacía falta. Así diez créditos de un millón no pasan contra una caja que tiene tres.',
+          'Con los artículos hace lo mismo con el inventario: si a uno no le queda stock, esa fila detiene la importación en vez de dejar el stock en negativo.',
+          '',
+          '# Si algo no cuadra, no se importa a medias',
+          'Todo el archivo entra o no entra nada. Si una fila hace fallar la confirmación, se deshace lo ya hecho y la caja queda como estaba: no se quedan cinco créditos cargados y cinco afuera.',
+          '',
+          '# El riesgo no se importa',
+          'No hay columna de nivel de riesgo: el sistema lo calcula solo con los días de mora, y lo actualiza en cada pago. Cualquier valor que se pusiera aquí quedaría pisado.',
+        ],
+  );
 
   // ── Hoja Clientes ─────────────────────────────────────────────────────────
   const inventarioIntegral = opciones.integral
     ? await construirHojaArticulos(workbook, {
-      filas: FILAS_PREPARADAS,
-      subtitulo: 'Artículos nuevos o por actualizar. Los créditos históricos conservan su precio pactado.',
-      instruccion: 'Capture desde la fila 7 y conserve los códigos con sus ceros iniciales.',
-    })
+        filas: FILAS_PREPARADAS,
+        subtitulo:
+          'Artículos nuevos o por actualizar. Los créditos históricos conservan su precio pactado.',
+        instruccion:
+          'Capture desde la fila 7 y conserve los códigos con sus ceros iniciales.',
+      })
     : undefined;
   const wsClientes = workbook.addWorksheet('Clientes');
   declararColumnas(wsClientes, COLUMNAS_CLIENTES);
@@ -1062,7 +1129,12 @@ export async function generarPlantillaClientesCreditos(
   formulaEnColumna(
     wsDinero,
     DIN.cuotasPagadasAuto,
-    formulaCuotasPagadas(DIN.totalAbonado, DIN.valorCuota, DIN.cantidadCuotas, DIN.tipoCarga),
+    formulaCuotasPagadas(
+      DIN.totalAbonado,
+      DIN.valorCuota,
+      DIN.cantidadCuotas,
+      DIN.tipoCarga,
+    ),
   );
   formulaEnColumna(
     wsDinero,
@@ -1072,11 +1144,19 @@ export async function generarPlantillaClientesCreditos(
   formulaEnColumna(
     wsDinero,
     DIN.debeCuotaAuto,
-    formulaDebeCuota(DIN.valorCuota, DIN.totalAbonado, DIN.totalPagar, DIN.tipoCarga),
+    formulaDebeCuota(
+      DIN.valorCuota,
+      DIN.totalAbonado,
+      DIN.totalPagar,
+      DIN.tipoCarga,
+    ),
   );
 
-  formulaEnColumna(wsDinero, DIN.numeroCredito,
-    `IF(${ref(DIN.numeroManual)}<>"",${ref(DIN.numeroManual)},${formulaNumeroCredito(DIN.cc)})`);
+  formulaEnColumna(
+    wsDinero,
+    DIN.numeroCredito,
+    `IF(${ref(DIN.numeroManual)}<>"",${ref(DIN.numeroManual)},${formulaNumeroCredito(DIN.cc)})`,
+  );
 
   formulaEnColumna(
     wsDinero,
@@ -1100,9 +1180,15 @@ export async function generarPlantillaClientesCreditos(
         },
         {
           condicion: `OR(${ref(DIN.tipoCarga)}="",${ref(DIN.cantidadCuotas)}="",${ref(DIN.frecuencia)}="",${ref(DIN.fechaCredito)}="")`,
-          mensaje: '"⚠ Faltan tipo de carga, fecha, frecuencia o cantidad de cuotas"',
+          mensaje:
+            '"⚠ Faltan tipo de carga, fecha, frecuencia o cantidad de cuotas"',
         },
-        ...revisionCartera(DIN.tipoCarga, DIN.totalAbonado, DIN.saldoPendiente, DIN.saldoInformado),
+        ...revisionCartera(
+          DIN.tipoCarga,
+          DIN.totalAbonado,
+          DIN.saldoPendiente,
+          DIN.saldoInformado,
+        ),
         creditoYaExiste(DIN.numeroCredito),
         operativaConAbonos(DIN.tipoCarga, DIN.totalAbonado),
         abonoSuperaTotal(DIN.totalAbonado, DIN.totalPagar),
@@ -1186,7 +1272,8 @@ export async function generarPlantillaClientesCreditos(
   );
 
   formulaEnColumna(
-    wsArticulo, ART.articulo,
+    wsArticulo,
+    ART.articulo,
     `IF(${codigoArticulo}="","",${tomarArticulo(
       deArticuloLocal(COLUMNAS_ARTICULOS.nombre),
       `IFERROR(VLOOKUP(${codigoArticulo},'BD Artículos'!$B:$C,2,FALSE),"⚠ Artículo no existe")`,
@@ -1195,13 +1282,14 @@ export async function generarPlantillaClientesCreditos(
   );
 
   formulaEnColumna(
-    wsArticulo, ART.precioPlazo,
+    wsArticulo,
+    ART.precioPlazo,
     `IF(${ref(ART.tipoCarga)}="HISTORICA",IF(ISNUMBER(${ref(ART.precioPactado)}),${ref(ART.precioPactado)},"Precio histórico no informado"),` +
-    `IF(OR(${codigoArticulo}="",${ref(ART.plazoMeses)}=""),"",${tomarArticulo(
-      precioLocal,
-      `IFERROR(VLOOKUP(${codigoArticulo}&"|"&${ref(ART.plazoMeses)},'BD Artículos'!$A:$E,5,FALSE),${sinPrecio})`,
-      '"⚠ Código duplicado en Artículos"',
-    )}))`,
+      `IF(OR(${codigoArticulo}="",${ref(ART.plazoMeses)}=""),"",${tomarArticulo(
+        precioLocal,
+        `IFERROR(VLOOKUP(${codigoArticulo}&"|"&${ref(ART.plazoMeses)},'BD Artículos'!$A:$E,5,FALSE),${sinPrecio})`,
+        '"⚠ Código duplicado en Artículos"',
+      )}))`,
   );
 
   // En artículo manda el plan: el plazo define cuántas cuotas salen.
@@ -1242,10 +1330,16 @@ export async function generarPlantillaClientesCreditos(
   );
   const sugerida = ref(ART.valorCuota);
   const pactada = ref(ART.valorCuotaPactado);
-  formulaEnColumna(wsArticulo, ART.cuotaAplicada,
-    `IF(NOT(ISNUMBER(${sugerida})),"",IF(${pactada}="",${sugerida},IF(${pactada}=${sugerida},${sugerida},"")))`);
-  formulaEnColumna(wsArticulo, ART.diferenciaCuota,
-    `IF(AND(ISNUMBER(${pactada}),ISNUMBER(${sugerida})),${pactada}-${sugerida},"")`);
+  formulaEnColumna(
+    wsArticulo,
+    ART.cuotaAplicada,
+    `IF(NOT(ISNUMBER(${sugerida})),"",IF(${pactada}="",${sugerida},IF(${pactada}=${sugerida},${sugerida},"")))`,
+  );
+  formulaEnColumna(
+    wsArticulo,
+    ART.diferenciaCuota,
+    `IF(AND(ISNUMBER(${pactada}),ISNUMBER(${sugerida})),${pactada}-${sugerida},"")`,
+  );
   formulaEnColumna(
     wsArticulo,
     ART.cuotasPagadasAuto,
@@ -1264,7 +1358,12 @@ export async function generarPlantillaClientesCreditos(
   formulaEnColumna(
     wsArticulo,
     ART.debeCuotaAuto,
-    formulaDebeCuota(ART.valorCuota, ART.totalAbonado, ART.totalPagar, ART.tipoCarga),
+    formulaDebeCuota(
+      ART.valorCuota,
+      ART.totalAbonado,
+      ART.totalPagar,
+      ART.tipoCarga,
+    ),
   );
 
   // El consecutivo cuenta también los créditos de dinero del archivo, que se
@@ -1317,8 +1416,7 @@ export async function generarPlantillaClientesCreditos(
         // saberlo aquí y no después de subir el archivo.
         {
           condicion:
-            `AND(${ref(ART.tipoCarga)}="OPERATIVA",` +
-            `${stockArticulo}<1)`,
+            `AND(${ref(ART.tipoCarga)}="OPERATIVA",` + `${stockArticulo}<1)`,
           mensaje:
             '"⚠ No queda stock de este artículo: la importación se detendría"',
         },
@@ -1328,13 +1426,20 @@ export async function generarPlantillaClientesCreditos(
         },
         {
           condicion: `AND(${ref(ART.tipoCarga)}="HISTORICA",ISNUMBER(${ref(ART.monto)}),ISNUMBER(${ref(ART.precioPactado)}),${ref(ART.monto)}<>${ref(ART.precioPactado)}-${ref(ART.cuotaInicial)})`,
-          mensaje: '"⚠ El total financiado no coincide con el precio pactado menos la inicial"',
+          mensaje:
+            '"⚠ El total financiado no coincide con el precio pactado menos la inicial"',
         },
         {
           condicion: `AND(${pactada}<>"",OR(${ref(ART.tipoCarga)}<>"HISTORICA",NOT(ISNUMBER(${pactada})),AND(ISNUMBER(${sugerida}),${pactada}<>${sugerida})))`,
-          mensaje: '"⚠ La primera cuota pactada no coincide con el plan. Revise la diferencia antes de importar; la última cuota puede absorber el residuo."',
+          mensaje:
+            '"⚠ La primera cuota pactada no coincide con el plan. Revise la diferencia antes de importar; la última cuota puede absorber el residuo."',
         },
-        ...revisionCartera(ART.tipoCarga, ART.totalAbonado, ART.saldoPendiente, ART.saldoInformado),
+        ...revisionCartera(
+          ART.tipoCarga,
+          ART.totalAbonado,
+          ART.saldoPendiente,
+          ART.saldoInformado,
+        ),
         creditoYaExiste(ART.numeroCredito),
         operativaConAbonos(ART.tipoCarga, ART.totalAbonado),
         abonoSuperaTotal(ART.totalAbonado, ART.totalPagar),
@@ -1353,24 +1458,42 @@ export async function generarPlantillaClientesCreditos(
   const valores = hojaValores(workbook, datos);
   hojasDeReferencia(workbook, datos);
   valores.getCell('K1').value = 'Clientes existentes y del libro';
-  const clientesCatalogo = [...new Set(datos.clientes.map(({ dni }) => dni))].slice(0, MAX_FILAS_REFERENCIA);
-  clientesCatalogo.forEach((dni, i) => { valores.getCell(i + 2, 11).value = dni; });
+  const clientesCatalogo = [
+    ...new Set(datos.clientes.map(({ dni }) => dni)),
+  ].slice(0, MAX_FILAS_REFERENCIA);
+  clientesCatalogo.forEach((dni, i) => {
+    valores.getCell(i + 2, 11).value = dni;
+  });
   for (let fila = FILA_INICIO_DATOS; fila <= ULTIMA_FILA_DATOS; fila++) {
     const cc = `'Clientes'!$${colLetra(CLI.cc)}${fila}`;
     const tecnica = `'Clientes'!$${colLetra(CLI.referenciaImportacion)}${fila}`;
-    valores.getCell(fila - FILA_INICIO_DATOS + clientesCatalogo.length + 2, 11).value = {
+    valores.getCell(
+      fila - FILA_INICIO_DATOS + clientesCatalogo.length + 2,
+      11,
+    ).value = {
       formula: `IF(${cc}<>"",${cc},IF(${tecnica}<>"",${tecnica},""))`,
     };
   }
   const rangoClientes = `Valores!$K$2:$K$${clientesCatalogo.length + FILAS_PREPARADAS + 1}`;
   listaDesplegable(wsDinero, DIN.cc, rangoClientes, false);
   listaDesplegable(wsArticulo, ART.cc, rangoClientes, false);
-  const codigosExistentes = Math.min(datos.codigosArticulo.length, MAX_FILAS_REFERENCIA);
+  const codigosExistentes = Math.min(
+    datos.codigosArticulo.length,
+    MAX_FILAS_REFERENCIA,
+  );
   if (inventarioIntegral) {
-    agregarValoresInventario(workbook, inventarioIntegral, FILAS_PREPARADAS, valores);
+    agregarValoresInventario(
+      workbook,
+      inventarioIntegral,
+      FILAS_PREPARADAS,
+      valores,
+    );
     for (let fila = FILA_INICIO_DATOS; fila <= ULTIMA_FILA_DATOS; fila++) {
       const codigo = `'Artículos'!$${colLetra(COLUMNAS_ARTICULOS.codigo)}${fila}`;
-      valores.getCell(fila - FILA_INICIO_DATOS + codigosExistentes + 2, 8).value = {
+      valores.getCell(
+        fila - FILA_INICIO_DATOS + codigosExistentes + 2,
+        8,
+      ).value = {
         formula: `IF(${codigo}="","",${codigo})`,
       };
     }
@@ -1384,14 +1507,35 @@ export async function generarPlantillaClientesCreditos(
     const reglas = workbook.addWorksheet('Reglas comerciales', {
       state: 'veryHidden',
     });
-    reglas.columns = [{ header: 'Concepto', width: 27 }, { header: 'Regla', width: 95 }];
+    reglas.columns = [
+      { header: 'Concepto', width: 27 },
+      { header: 'Regla', width: 95 },
+    ];
     reglas.addRows([
-      ['Precio de contado', 'Costo dividido por el divisor comercial autorizado. Ejemplo: $178.123 / 0,65 = $274.035,38 antes del redondeo.'],
-      ['Precio financiado', 'Precio de contado × (1 + recargo autorizado para el plazo).'],
-      ['Financiado histórico', 'Precio total pactado − cuota inicial. No se usa el precio vigente.'],
-      ['Cuotas históricas', 'Las cuotas pactadas sustituyen la sugerencia del plazo. Si se captura el valor pactado, se coteja con la primera cuota.'],
-      ['Capacidad', 'Hasta 1.000 filas por hoja, de la 7 a la 1006. Para cargar más, divida los datos en lotes compatibles.'],
-      ['Conciliación', 'Saldo calculado = total en cuotas − abonos. Compare con el saldo de cartera al mismo corte.'],
+      [
+        'Precio de contado',
+        'Costo dividido por el divisor comercial autorizado. Ejemplo: $178.123 / 0,65 = $274.035,38 antes del redondeo.',
+      ],
+      [
+        'Precio financiado',
+        'Precio de contado × (1 + recargo autorizado para el plazo).',
+      ],
+      [
+        'Financiado histórico',
+        'Precio total pactado − cuota inicial. No se usa el precio vigente.',
+      ],
+      [
+        'Cuotas históricas',
+        'Las cuotas pactadas sustituyen la sugerencia del plazo. Si se captura el valor pactado, se coteja con la primera cuota.',
+      ],
+      [
+        'Capacidad',
+        'Hasta 1.000 filas por hoja, de la 7 a la 1006. Para cargar más, divida los datos en lotes compatibles.',
+      ],
+      [
+        'Conciliación',
+        'Saldo calculado = total en cuotas − abonos. Compare con el saldo de cartera al mismo corte.',
+      ],
     ]);
   }
 
@@ -1442,102 +1586,141 @@ export async function generarPlantillaClientesCreditos(
   if (datos.rutas.length === 0) {
     wsInicio.getCell(`A${filaAviso}`).value =
       'ANTES DE LLENAR ESTO: cree sus rutas en el sistema';
-    wsInicio.getCell(`A${filaAviso}`).font = { bold: true, size: 12, color: { argb: 'FFB91C1C' } };
+    wsInicio.getCell(`A${filaAviso}`).font = {
+      bold: true,
+      size: 12,
+      color: { argb: 'FFB91C1C' },
+    };
     wsInicio.getCell(`B${filaAviso}`).value =
       'Todavía no hay ninguna ruta creada. Los clientes operativos necesitan una ruta. ' +
       'En revisión histórica, deje en blanco la ruta si no hay evidencia. ' +
       'Para operar, cree las rutas con sus cobradores y ' +
       'vuelva a descargar esta plantilla: la columna traerá el desplegable con sus ' +
       'códigos.';
-    wsInicio.getCell(`B${filaAviso}`).alignment = { wrapText: true, vertical: 'top' };
+    wsInicio.getCell(`B${filaAviso}`).alignment = {
+      wrapText: true,
+      vertical: 'top',
+    };
     wsInicio.getRow(filaAviso).height = 72;
   }
 
   // Cada ejemplo nombra las columnas tal como salen en la hoja. Antes esta
   // guía hablaba de columnas que ya no existen —código de importación, nivel
   // de riesgo, tipo de crédito, plazo— y mandaba a llenar cosas que no están.
-  const bloques: Array<[string, string]> = opciones.integral ? [
-    ['Ejemplos', ''],
-    ['Artículo', 'Costo $ 210.000 con margen sobre venta del 30%: contado sugerido $ 300.000. Puede escribir el precio pactado.'],
-    ['Cliente', 'Ingrese la cédula sin puntos. En el libro histórico, seleccione la referencia numérica si no hay cédula.'],
-    ['Crédito de dinero', 'Capital $ 500.000, 10%, 30 cuotas diarias. El plazo se calcula con las cuotas y la frecuencia.'],
-    ['Crédito de artículo', 'Precio pactado $ 500.000, inicial $ 100.000: se financian $ 400.000.'],
-  ] : [
-    ['HOJA "Clientes" — un cliente operativo nuevo', ''],
-    ['CC cliente', '12345678'],
-    ['Nombres* / Apellidos*', 'Juan Carlos / Pérez Gómez'],
-    ['Teléfono*', '3001234567'],
-    [
-      'Ruta código*',
-      'El código de la ruta donde se le va a cobrar. Es obligatorio: sin ruta nadie sale a cobrarle.',
-    ],
-    ['El resto', 'Opcional: correo, dirección, referencias'],
-    ['HOJA "Clientes" — revisión histórica', 'Si no conoce el documento, teléfono, apellidos o ruta, no los invente.'],
-    ['Cliente / Referencia', 'Escriba la cédula si la tiene; si no, el código provisional del cliente. No es una cédula.'],
-    ['', ''],
+  const bloques: Array<[string, string]> = opciones.integral
+    ? [
+        ['Ejemplos', ''],
+        [
+          'Artículo',
+          'Costo $ 210.000 con margen sobre venta del 30%: contado sugerido $ 300.000. Puede escribir el precio pactado.',
+        ],
+        [
+          'Cliente',
+          'Ingrese la cédula sin puntos. En el libro histórico, seleccione la referencia numérica si no hay cédula.',
+        ],
+        [
+          'Crédito de dinero',
+          'Capital $ 500.000, 10%, 30 cuotas diarias. El plazo se calcula con las cuotas y la frecuencia.',
+        ],
+        [
+          'Crédito de artículo',
+          'Precio pactado $ 500.000, inicial $ 100.000: se financian $ 400.000.',
+        ],
+      ]
+    : [
+        ['HOJA "Clientes" — un cliente operativo nuevo', ''],
+        ['CC cliente', '12345678'],
+        ['Nombres* / Apellidos*', 'Juan Carlos / Pérez Gómez'],
+        ['Teléfono*', '3001234567'],
+        [
+          'Ruta código*',
+          'El código de la ruta donde se le va a cobrar. Es obligatorio: sin ruta nadie sale a cobrarle.',
+        ],
+        ['El resto', 'Opcional: correo, dirección, referencias'],
+        [
+          'HOJA "Clientes" — revisión histórica',
+          'Si no conoce el documento, teléfono, apellidos o ruta, no los invente.',
+        ],
+        [
+          'Cliente / Referencia',
+          'Escriba la cédula si la tiene; si no, el código provisional del cliente. No es una cédula.',
+        ],
+        ['', ''],
 
-    ['HOJA "Créditos de dinero" — crédito nuevo que se entrega hoy', ''],
-    ['Cliente / Referencia*', '12345678'],
-    ['Monto* / Tasa interés*', '500.000 / 10'],
-    ['Frecuencia pago* / Cantidad cuotas*', 'DIARIO / 30'],
-    ['Fecha crédito* / Tipo carga*', '2026-05-01 / OPERATIVA'],
-    ['Total abonado', 'Vacío: un crédito que se entrega hoy no trae abonos'],
-    [
-      'Lo que aparece solo',
-      'Plazo 1 mes · Interés 50.000 · Total 550.000 · Cuota 18.333',
-    ],
-    ['', ''],
+        ['HOJA "Créditos de dinero" — crédito nuevo que se entrega hoy', ''],
+        ['Cliente / Referencia*', '12345678'],
+        ['Monto* / Tasa interés*', '500.000 / 10'],
+        ['Frecuencia pago* / Cantidad cuotas*', 'DIARIO / 30'],
+        ['Fecha crédito* / Tipo carga*', '2026-05-01 / OPERATIVA'],
+        [
+          'Total abonado',
+          'Vacío: un crédito que se entrega hoy no trae abonos',
+        ],
+        [
+          'Lo que aparece solo',
+          'Plazo 1 mes · Interés 50.000 · Total 550.000 · Cuota 18.333',
+        ],
+        ['', ''],
 
-    ['HOJA "Créditos de dinero" — crédito que ya venía cobrándose', ''],
-    ['Cliente / Referencia*', '12345678 o el código provisional del cliente'],
-    ['Abono desconocido', 'Deje la celda vacía. Escriba 0 solo si está confirmado que no hubo abonos.'],
-    ['Monto* / Tasa interés*', '600.000 / 10'],
-    ['Frecuencia pago* / Cantidad cuotas*', 'DIARIO / 30'],
-    ['Fecha crédito* / Tipo carga*', '2026-06-01 / HISTORICA'],
-    [
-      'Total abonado',
-      '274.000  → la plata que el cliente lleva pagada, en una sola cifra',
-    ],
-    [
-      'Cuotas pagadas (gris)',
-      'Sale sola: 12 cuotas de 22.000 quedan PAGADAS y la 13 PARCIAL con 10.000',
-    ],
-    ['Fecha último pago', '2026-07-10'],
-    ['', ''],
+        ['HOJA "Créditos de dinero" — crédito que ya venía cobrándose', ''],
+        [
+          'Cliente / Referencia*',
+          '12345678 o el código provisional del cliente',
+        ],
+        [
+          'Abono desconocido',
+          'Deje la celda vacía. Escriba 0 solo si está confirmado que no hubo abonos.',
+        ],
+        ['Monto* / Tasa interés*', '600.000 / 10'],
+        ['Frecuencia pago* / Cantidad cuotas*', 'DIARIO / 30'],
+        ['Fecha crédito* / Tipo carga*', '2026-06-01 / HISTORICA'],
+        [
+          'Total abonado',
+          '274.000  → la plata que el cliente lleva pagada, en una sola cifra',
+        ],
+        [
+          'Cuotas pagadas (gris)',
+          'Sale sola: 12 cuotas de 22.000 quedan PAGADAS y la 13 PARCIAL con 10.000',
+        ],
+        ['Fecha último pago', '2026-07-10'],
+        ['', ''],
 
-    ['HOJA "Créditos de artículo" — carga operativa', ''],
-    ['Carga histórica', 'Informe el precio pactado y las cuotas solo si los conoce. Un precio del catálogo no prueba la venta anterior.'],
-    ['Cliente / Referencia*', '12345678'],
-    [
-      'Código del artículo*',
-      'CEL-A15  (el mismo código que tiene en el inventario)',
-    ],
-    ['Plazo meses*', '6  (debe ser un plazo con precio en ese artículo)'],
-    ['Frecuencia pago* / Fecha crédito*', 'SEMANAL / 2026-08-01'],
-    ['Tipo carga*', 'OPERATIVA'],
-    [
-      'Cuota inicial*',
-      '150.000  → lo que el cliente entregó al llevarse el artículo. Obligatoria: se resta del precio y el resto es lo que se financia',
-    ],
-    [
-      'Aquí no se escribe',
-      'Ni monto ni tasa: salen del precio del plazo, que ya trae el financiamiento',
-    ],
-    ['', ''],
+        ['HOJA "Créditos de artículo" — carga operativa', ''],
+        [
+          'Carga histórica',
+          'Informe el precio pactado y las cuotas solo si los conoce. Un precio del catálogo no prueba la venta anterior.',
+        ],
+        ['Cliente / Referencia*', '12345678'],
+        [
+          'Código del artículo*',
+          'CEL-A15  (el mismo código que tiene en el inventario)',
+        ],
+        ['Plazo meses*', '6  (debe ser un plazo con precio en ese artículo)'],
+        ['Frecuencia pago* / Fecha crédito*', 'SEMANAL / 2026-08-01'],
+        ['Tipo carga*', 'OPERATIVA'],
+        [
+          'Cuota inicial*',
+          '150.000  → lo que el cliente entregó al llevarse el artículo. Obligatoria: se resta del precio y el resto es lo que se financia',
+        ],
+        [
+          'Aquí no se escribe',
+          'Ni monto ni tasa: salen del precio del plazo, que ya trae el financiamiento',
+        ],
+        ['', ''],
 
-    ['¿Y el descuento de caja?', ''],
-    [
-      'No hay que escribirlo',
-      'Sale del tipo de carga: OPERATIVA entrega la plata hoy y descuenta de la caja; HISTORICA es un crédito que ya venía andando y no la toca.',
-    ],
-    ['', ''],
+        ['¿Y el descuento de caja?', ''],
+        [
+          'No hay que escribirlo',
+          'Sale del tipo de carga: OPERATIVA entrega la plata hoy y descuenta de la caja; HISTORICA es un crédito que ya venía andando y no la toca.',
+        ],
+        ['', ''],
 
-    ['¿Y el número de crédito?', ''],
-    [
-      'Puede dejarlo vacío',
-      'El sistema lo genera solo. La columna «Número de crédito» ya viene con el que le va a quedar.',
-    ],
-  ];
+        ['¿Y el número de crédito?', ''],
+        [
+          'Puede dejarlo vacío',
+          'El sistema lo genera solo. La columna «Número de crédito» ya viene con el que le va a quedar.',
+        ],
+      ];
 
   bloques.forEach(([campo, valor], indice) => {
     const fila = filaAviso + indice + 1;
@@ -1545,7 +1728,10 @@ export async function generarPlantillaClientesCreditos(
     wsInicio.getCell(`A${fila}`).font = { bold: !valor };
     wsInicio.getCell(`B${fila}`).value = valor;
     if (opciones.integral) {
-      wsInicio.getCell(`B${fila}`).alignment = { wrapText: true, vertical: 'middle' };
+      wsInicio.getCell(`B${fila}`).alignment = {
+        wrapText: true,
+        vertical: 'middle',
+      };
       if (valor) wsInicio.getRow(fila).height = 28;
     }
   });
@@ -1554,5 +1740,10 @@ export async function generarPlantillaClientesCreditos(
   const buffer = await workbook.xlsx.writeBuffer({
     zip: { compression: 'DEFLATE', compressionOptions: { level: 1 } },
   });
-  return comoBuffer(buffer, opciones.integral ? 'plantilla-integral-credisur.xlsx' : 'plantilla-clientes-creditos.xlsx');
+  return comoBuffer(
+    buffer,
+    opciones.integral
+      ? 'plantilla-integral-credisur.xlsx'
+      : 'plantilla-clientes-creditos.xlsx',
+  );
 }

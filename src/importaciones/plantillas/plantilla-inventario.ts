@@ -2,7 +2,10 @@ import { BadRequestException } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
 import { declararCapacidad } from '../parsers/header-map.util';
 import { MAX_OPCIONES_PLAZO } from '../parsers/inventario.parser';
-import { formulaMargenSobreVenta, formulaPrecioDelPlazoRespaldado } from '../precios-articulo';
+import {
+  formulaMargenSobreVenta,
+  formulaPrecioDelPlazoRespaldado,
+} from '../precios-articulo';
 import {
   activarFiltro,
   colLetra,
@@ -87,7 +90,9 @@ export function columnasDeOpcion(numeroOpcion: number) {
 
 const COL_UTILIDAD_CONTADO_VALOR = PRIMERA_COLUMNA_CALCULADA;
 const COL_UTILIDAD_CONTADO_PCT = PRIMERA_COLUMNA_CALCULADA + 1;
-const PRECIO_CONTADO_MANUAL = PRIMERA_COLUMNA_CALCULADA + 2 +
+const PRECIO_CONTADO_MANUAL =
+  PRIMERA_COLUMNA_CALCULADA +
+  2 +
   MAX_OPCIONES_PLAZO * COLUMNAS_CALCULADAS_POR_OPCION;
 const ULTIMA_COLUMNA = PRECIO_CONTADO_MANUAL + MAX_OPCIONES_PLAZO + 1;
 
@@ -195,11 +200,29 @@ function construirColumnas(): ColumnaPlantilla[] {
   // Precios pactados conservados: van en columnas ocultas y mandan sobre el
   // cálculo. Son la fórmula de respaldo que completa el precio cuando existe un
   // valor acordado, sin ofrecer un segundo campo visible del mismo precio.
-  columnas.push({ header: 'Precio contado manual', key: 'contado_manual', width: 19, numFmt: FORMATO_MONEDA, oculta: true });
+  columnas.push({
+    header: 'Precio contado manual',
+    key: 'contado_manual',
+    width: 19,
+    numFmt: FORMATO_MONEDA,
+    oculta: true,
+  });
   for (let i = 1; i <= MAX_OPCIONES_PLAZO; i++) {
-    columnas.push({ header: `Precio manual opción ${i}`, key: `precio_manual_${i}`, width: 19, numFmt: FORMATO_MONEDA, oculta: true });
+    columnas.push({
+      header: `Precio manual opción ${i}`,
+      key: `precio_manual_${i}`,
+      width: 19,
+      numFmt: FORMATO_MONEDA,
+      oculta: true,
+    });
   }
-  columnas.push({ header: 'Divisor del precio', key: 'divisor_tecnico', width: 16, oculta: true, automatica: true });
+  columnas.push({
+    header: 'Divisor del precio',
+    key: 'divisor_tecnico',
+    width: 16,
+    oculta: true,
+    automatica: true,
+  });
   return columnas;
 }
 
@@ -377,9 +400,12 @@ export async function construirHojaArticulos(
 
   const margen = ref(COL.divisorDelPrecio);
   const sugerido = formulaMargenSobreVenta(ref(COL.categoria));
-  formulaEnColumna(ws, ULTIMA_COLUMNA,
+  formulaEnColumna(
+    ws,
+    ULTIMA_COLUMNA,
     `IF(${margen}<>"",IF(AND(ISNUMBER(${margen}),${margen}>=0,${margen}<1),1-${margen},""),IF(ISNUMBER(${sugerido}),1-(${sugerido}),""))`,
-    filas);
+    filas,
+  );
   formulaPrecioContado(ws, filas);
   formulasPrecioCredito(ws, filas);
   formulasUtilidadContado(ws, filas);
@@ -414,7 +440,9 @@ export function agregarValoresInventario(
   filas: number,
   valoresCompartidos?: ExcelJS.Worksheet,
 ) {
-  const ws = valoresCompartidos ?? workbook.addWorksheet('Valores', { state: 'veryHidden' });
+  const ws =
+    valoresCompartidos ??
+    workbook.addWorksheet('Valores', { state: 'veryHidden' });
   const activo = valoresCompartidos ? 'J' : 'B';
   ws.getCell('A1').value = 'Acción';
   ws.getCell('A2').value = 'CREAR';
@@ -427,7 +455,13 @@ export function agregarValoresInventario(
   ws.getRow(1).font = { bold: true };
 
   listaDesplegable(wsArticulos, COL.accion, 'Valores!$A$2:$A$3', true, filas);
-  listaDesplegable(wsArticulos, COL.activo, `Valores!$${activo}$2:$${activo}$3`, true, filas);
+  listaDesplegable(
+    wsArticulos,
+    COL.activo,
+    `Valores!$${activo}$2:$${activo}$3`,
+    true,
+    filas,
+  );
 
   const columnaDivisor = colLetra(COL.divisorDelPrecio);
   // `dataValidations` existe en ExcelJS en ejecucion pero no esta en sus tipos (por eso
@@ -437,19 +471,16 @@ export function agregarValoresInventario(
     wsArticulos as ExcelJS.Worksheet & {
       dataValidations: { add: (rango: string, regla: unknown) => void };
     }
-  ).dataValidations.add(
-    `${columnaDivisor}7:${columnaDivisor}${filas + 6}`,
-    {
-      type: 'decimal',
-      operator: 'between',
-      allowBlank: true,
-      formulae: [0, 0.9999],
-      showErrorMessage: true,
-      errorTitle: 'Rentabilidad no válida',
-      error:
-        'Escriba un porcentaje menor a 100%, por ejemplo 35%. Es el margen sobre el precio de venta.',
-    },
-  );
+  ).dataValidations.add(`${columnaDivisor}7:${columnaDivisor}${filas + 6}`, {
+    type: 'decimal',
+    operator: 'between',
+    allowBlank: true,
+    formulae: [0, 0.9999],
+    showErrorMessage: true,
+    errorTitle: 'Rentabilidad no válida',
+    error:
+      'Escriba un porcentaje menor a 100%, por ejemplo 35%. Es el margen sobre el precio de venta.',
+  });
 
   return ws;
 }
@@ -494,7 +525,11 @@ export function escribirFilaArticulo(
   fila.getCell(COL.modelo).value = articulo.modelo || '';
   fila.getCell(COL.costo).value = articulo.costo;
   if (articulo.precioContado !== null && articulo.precioContado !== undefined) {
-    if (articulo.precioContado > 0 && articulo.costo > 0 && articulo.costo <= articulo.precioContado) {
+    if (
+      articulo.precioContado > 0 &&
+      articulo.costo > 0 &&
+      articulo.costo <= articulo.precioContado
+    ) {
       fila.getCell(COL.divisorDelPrecio).value =
         1 - articulo.costo / articulo.precioContado;
     }
@@ -574,7 +609,8 @@ export async function generarPlantillaInventario(): Promise<{
   ]);
 
   const ws = await construirHojaArticulos(workbook, {
-    subtitulo: 'Una fila por artículo. El precio sale solo del costo y la rentabilidad; si hay un precio pactado, escríbalo encima.',
+    subtitulo:
+      'Una fila por artículo. El precio sale solo del costo y la rentabilidad; si hay un precio pactado, escríbalo encima.',
     instruccion:
       '📝 Escriba los datos desde la fila 7 hacia abajo. Las columnas grises las calcula Excel; el precio viene calculado pero se puede cambiar escribiendo encima.',
     filas: FILAS_PREPARADAS,
@@ -603,7 +639,10 @@ export async function generarPlantillaInventario(): Promise<{
       'Escriba 30% en Rentabilidad deseada, no un divisor.',
     ],
     ['Marca / Modelo', 'Samsung / A15  (opcional)'],
-    ['Precio contado', '$885.571, calculado sobre el costo y el margen de venta'],
+    [
+      'Precio contado',
+      '$885.571, calculado sobre el costo y el margen de venta',
+    ],
     [
       'Si lo quiere redondeado',
       'Escriba el valor encima del que sale solo. Los plazos de 3, 5 y 8 meses se recalculan sobre ese precio.',
@@ -623,7 +662,10 @@ export async function generarPlantillaInventario(): Promise<{
     wsInicio.getCell(`A${fila}`).value = campo;
     wsInicio.getCell(`A${fila}`).font = { bold: !valor };
     wsInicio.getCell(`B${fila}`).value = valor;
-    wsInicio.getCell(`B${fila}`).alignment = { wrapText: true, vertical: 'top' };
+    wsInicio.getCell(`B${fila}`).alignment = {
+      wrapText: true,
+      vertical: 'top',
+    };
   });
 
   const buffer = await workbook.xlsx.writeBuffer({
