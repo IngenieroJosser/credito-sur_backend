@@ -168,6 +168,6 @@ export const dependenciaSinUsar = <T>(): T => ({}) as unknown as T;
  * plantillas. El cast vive aqui, con el motivo escrito, y no repartido por seis archivos.
  */
 export const bufferDeExcel = (
-  datos: Buffer,
+  datos: Buffer | ArrayBuffer,
 ): Parameters<import('exceljs').Xlsx['load']>[0] =>
   datos as unknown as Parameters<import('exceljs').Xlsx['load']>[0];
