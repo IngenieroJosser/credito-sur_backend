@@ -1309,6 +1309,18 @@ export class ImportacionesService {
     }
   }
 
+  /**
+   * Valida inventario y cartera sobre un Workbook ya cargado en memoria,
+   * evitando volver a descomprimir y parsear el mismo .xlsx dos veces.
+   */
+  async validarHojasDesdeWorkbook(workbook: Workbook, file: Express.Multer.File) {
+    const [stock, creditos] = await Promise.all([
+      this.inventarioParser.validarLibro(workbook, file.originalname),
+      this.clientesCreditosParser.validarLibro(workbook, file.buffer, file.originalname),
+    ]);
+    return { stock, creditos };
+  }
+
   async validarIntegralOperativa(workbook: Workbook, file: Express.Multer.File, tx?: TransaccionPrisma) {
     if (leerModoHistorico(workbook)) {
       throw new BadRequestException('El libro histórico solo puede confirmarse en su expediente de prueba.');

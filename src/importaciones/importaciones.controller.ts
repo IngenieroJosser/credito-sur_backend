@@ -157,7 +157,7 @@ export class ImportacionesController {
     this.assertXlsxFile(file);
     const workbook = await this.importacionesService.leerLibroIntegral(file);
     if (leerModoHistorico(workbook)) {
-      return this.prepararCarteraHistorica({ integral: [file] }, res, req, 'revisar');
+      return this.prepararCarteraHistorica({ integral: [file] }, res, req, 'revisar', workbook);
     }
     const { stock, cartera, ...vistaIntegral } = await this.importacionesService.validarIntegralOperativa(workbook, file);
     res.setHeader('Cache-Control', 'no-store');
@@ -192,6 +192,7 @@ export class ImportacionesController {
     @Res() res: Response,
     @Req() req: RequestConUsuario,
     @Query('modo') modo?: string,
+    workbookPreleido?: import('exceljs').Workbook,
   ) {
     if (modo !== undefined && modo !== 'revisar') {
       throw new BadRequestException('Modo de preparación no válido.');
@@ -238,10 +239,12 @@ export class ImportacionesController {
       const guardado = await this.expedientes.abrir(preparacion, id);
       const revision = presentarRevisionHistorica(guardado.preparacion);
       if (integral && guardado.expediente.estado === 'EN_REVISION') {
-        const [stock, creditos] = await Promise.all([
-          this.importacionesService.validarInventario(integral),
-          this.importacionesService.validarClientesCreditos(integral),
-        ]);
+        const workbookIntegral =
+          workbookPreleido ?? (await this.importacionesService.leerLibroIntegral(integral));
+        const { stock, creditos } = await this.importacionesService.validarHojasDesdeWorkbook(
+          workbookIntegral,
+          integral,
+        );
         const filas = guardado.preparacion.filas;
         const refs = (tipo: (typeof filas)[number]['tipo']) => filas.filter(f => f.tipo === tipo).map(f => f.referencia);
         const inventario = refs('ARTICULO');
