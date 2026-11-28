@@ -2724,3 +2724,106 @@ describe('Un archivo descargado antes, con las dos columnas de captura', () => {
     expect(credito.saldoPendiente).toBe(386000);
   });
 });
+
+describe('Créditos de artículo: sin exigencia ni asunción de tipo de amortización ni interés adicional', () => {
+  it('no emite advertencias de tipo_amortizacion ni aplica interés adicional en 94 créditos de artículos', async () => {
+    const plantilla = await plantillaClientesCacheada();
+    const archivo = await editarLibro(plantilla.data, (workbook) => {
+      const hoja = workbook.getWorksheet('Créditos de artículo')!;
+      for (let i = 0; i < 94; i++) {
+        escribirFila(hoja, FILA_DATOS + i, {
+          'CC cliente': '12345678',
+          'Código del artículo': 'CEL-A15',
+          'Plazo meses': 3,
+          'Cuota inicial': 90000,
+          'Frecuencia pago': 'MENSUAL',
+          'Fecha crédito': '2026-06-01',
+          'Tipo carga': 'OPERATIVA',
+        });
+      }
+    });
+
+    const resultado = await new ClientesCreditosParser(
+      prismaMock({
+        clientes: [clienteEnBd],
+        productos: [
+          {
+            codigo: 'CEL-A15',
+            nombre: 'Samsung Galaxy A15',
+            precios: [
+              { meses: 0, precio: 540000 },
+              { meses: 3, precio: 690000 },
+            ],
+          },
+        ],
+      }),
+    ).parseAndValidate(archivo, 'clientes.xlsx');
+
+    expect(resultado.errores).toHaveLength(0);
+    expect(resultado.creditos).toHaveLength(94);
+    expect(
+      resultado.advertencias.filter((a) => a.campo === 'tipo_amortizacion'),
+    ).toHaveLength(0);
+
+    for (const c of resultado.creditos ?? []) {
+      expect(c.monto).toBe(600000);
+      expect(c.tasaInteres).toBe(0);
+      expect(c.interesTotal).toBe(0);
+      expect(c.totalCredito).toBe(600000);
+      expect(c.cantidadCuotas).toBe(3);
+      expect(c.valorCuota).toBe(200000);
+    }
+  });
+
+  it('en créditos de artículo históricos ignora tasa o método si vienen y conserva sus importes y cuotas', async () => {
+    const plantilla = await plantillaClientesCacheada();
+    const archivo = await editarLibro(plantilla.data, (workbook) => {
+      const hoja = workbook.getWorksheet('Créditos de artículo')!;
+      // Simular una plantilla antigua con columnas extra de tasa y método en
+      // posiciones que no pisen los encabezados existentes (la última columna
+      // real de artículos es la 32, así que usamos 33 y 34).
+      hoja.getCell(6, 33).value = 'Tasa interés extra';
+      hoja.getCell(6, 34).value = 'Tipo de interés extra';
+      escribirFila(hoja, FILA_DATOS, {
+        'CC cliente': '12345678',
+        'Código del artículo': 'CEL-A15',
+        'Plazo meses': 3,
+        'Precio total pactado': 690000,
+        'Cuota inicial': 90000,
+        'Total abonado': 0,
+        'Frecuencia pago': 'MENSUAL',
+        'Fecha crédito': '2026-06-01',
+        'Tipo carga': 'HISTORICA',
+        'Tasa interés extra': 10,
+        'Tipo de interés extra': 'Cualquiera',
+      });
+    });
+
+    const resultado = await new ClientesCreditosParser(
+      prismaMock({
+        clientes: [clienteEnBd],
+        productos: [
+          {
+            codigo: 'CEL-A15',
+            nombre: 'Samsung Galaxy A15',
+            precios: [
+              { meses: 0, precio: 540000 },
+              { meses: 3, precio: 690000 },
+            ],
+          },
+        ],
+      }),
+    ).parseAndValidate(archivo, 'clientes.xlsx');
+
+    expect(resultado.errores).toHaveLength(0);
+    expect(
+      resultado.advertencias.filter((a) => a.campo === 'tipo_amortizacion'),
+    ).toHaveLength(0);
+    const credito = exigir(resultado.creditos?.[0], 'el crédito de artículo');
+    expect(credito.monto).toBe(600000);
+    expect(credito.tasaInteres).toBe(0);
+    expect(credito.interesTotal).toBe(0);
+    expect(credito.totalCredito).toBe(600000);
+    expect(credito.valorCuota).toBe(200000);
+  });
+});

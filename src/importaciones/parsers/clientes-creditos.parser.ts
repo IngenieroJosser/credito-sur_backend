@@ -962,14 +962,16 @@ export class ClientesCreditosParser {
 
         // Valores que el sistema puede deducir para que no haya que escribirlos:
 
-        // Interés simple y Amortización calculan distinto: la primera aplica la
-        // tasa por cada mes de plazo y la segunda una sola vez sobre el capital.
-        const tipoAmortizacionInformado = Boolean(
-          leerTexto(tipoAmortizacionRaw),
-        );
-        const tipoAmortizacion = tipoAmortizacionInformado
-          ? mapTipoAmortizacionExcel(tipoAmortizacionRaw)
-          : TIPO_AMORTIZACION_POR_DEFECTO;
+        // Interés simple y Amortización aplican solo a créditos de dinero.
+        // Los créditos de artículo ya traen su recargo dentro del precio del
+        // plazo, así que no exigen ni asumen un tipo de amortización.
+        const tipoAmortizacionInformado =
+          !esArticulo && Boolean(leerTexto(tipoAmortizacionRaw));
+        const tipoAmortizacion = esArticulo
+          ? TIPO_AMORTIZACION_POR_DEFECTO
+          : tipoAmortizacionInformado
+            ? mapTipoAmortizacionExcel(tipoAmortizacionRaw)
+            : TIPO_AMORTIZACION_POR_DEFECTO;
 
         // Un crédito histórico no mueve caja; uno operativo se desembolsa hoy.
         const descontarCaja =
@@ -1435,18 +1437,20 @@ export class ClientesCreditosParser {
           );
         }
 
-        if (!tipoAmortizacion) {
-          addError(
-            'tipo_amortizacion',
-            'Debe ser "Interés simple" o "Amortización" (o dejarse vacío)',
-            tipoAmortizacionRaw,
-          );
-        } else if (!tipoAmortizacionInformado) {
-          addAdver(
-            'tipo_amortizacion',
-            'No se indicó el método, se asumió Interés simple (la tasa se aplica por cada mes de plazo).',
-            '',
-          );
+        if (!esArticulo) {
+          if (!tipoAmortizacion) {
+            addError(
+              'tipo_amortizacion',
+              'Debe ser "Interés simple" o "Amortización" (o dejarse vacío)',
+              tipoAmortizacionRaw,
+            );
+          } else if (!tipoAmortizacionInformado) {
+            addAdver(
+              'tipo_amortizacion',
+              'No se indicó el método, se asumió Interés simple (la tasa se aplica por cada mes de plazo).',
+              '',
+            );
+          }
         }
 
         if (!fechaCredito) {
@@ -1666,12 +1670,15 @@ export class ClientesCreditosParser {
         // castear el `| null` en las dos llamadas de abajo.
         if (!tipoAmortizacion) return;
 
-        const interesTotal = calcularInteresTotal(
-          tipoAmortizacion,
-          montoEfectivo as number,
-          tasaInteres as number,
-          plazoMesesEfectivo as number,
-        );
+        const tasaInteresEfectiva = esArticulo ? 0 : (tasaInteres ?? 0);
+        const interesTotal = esArticulo
+          ? 0
+          : calcularInteresTotal(
+              tipoAmortizacion,
+              montoEfectivo as number,
+              tasaInteresEfectiva,
+              plazoMesesEfectivo as number,
+            );
         const totalCredito = pesos((montoEfectivo as number) + interesTotal);
 
         // El reparto sale de `construirTablaCuotas`, que es la misma que arma
@@ -1739,7 +1746,7 @@ export class ClientesCreditosParser {
           productoCodigo,
           monto: montoEfectivo,
           cuotaInicial: cuotaInicial ?? undefined,
-          tasaInteres,
+          tasaInteres: tasaInteresEfectiva,
           tasaInteresMora: tasaInteresMora ?? undefined,
           frecuenciaPago,
           cantidadCuotas,

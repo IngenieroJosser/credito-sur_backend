@@ -2514,17 +2514,21 @@ export class ImportacionesService {
         const plazoMesesGuardado = Number(
           cred.plazoMesesPersistir ?? plazoMesesPersistido(plazoMeses),
         );
-        const tasaInteres = Number(cred.tasaInteres);
+        const esArticulo = cred.tipoPrestamo === 'ARTICULO';
+        const tasaInteres = esArticulo ? 0 : Number(cred.tasaInteres || 0);
         const cantidadCuotas = Number(cred.cantidadCuotas);
 
         // El interés depende del método elegido: Interés simple aplica la tasa
         // por cada mes de plazo, y Amortización una sola vez sobre el capital.
-        const interesTotal = calcularInteresTotal(
-          cred.tipoAmortizacion || TIPO_AMORTIZACION_POR_DEFECTO,
-          monto,
-          tasaInteres,
-          plazoMeses,
-        );
+        // En créditos de artículo el recargo ya viene dentro del precio financiado.
+        const interesTotal = esArticulo
+          ? 0
+          : calcularInteresTotal(
+              cred.tipoAmortizacion || TIPO_AMORTIZACION_POR_DEFECTO,
+              monto,
+              tasaInteres,
+              plazoMeses,
+            );
         const totalPrestamo = roundMoney(monto + interesTotal);
 
         // Pre-calcular fechas de cuotas
