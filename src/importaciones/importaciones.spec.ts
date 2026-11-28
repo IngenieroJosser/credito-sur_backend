@@ -246,8 +246,11 @@ function escribirFila(
 
   Object.entries(valores).forEach(([encabezado, valor]) => {
     const clave = normalizarEncabezado(encabezado);
-    const columna = columnas.get(clave) ?? (clave === normalizarEncabezado('CC cliente')
-      ? columnas.get(normalizarEncabezado('Cliente / Referencia')) : undefined);
+    const columna =
+      columnas.get(clave) ??
+      (clave === normalizarEncabezado('CC cliente')
+        ? columnas.get(normalizarEncabezado('Cliente / Referencia'))
+        : undefined);
     if (!columna) {
       throw new Error(
         `La hoja "${hoja.name}" no tiene la columna "${encabezado}"`,
@@ -1526,7 +1529,8 @@ describe('Diferencias entre crédito de artículo y préstamo en efectivo', () =
     // El primer dia, mismo caso que la ruta: el desplegable de esa columna
     // solo se pone si hay articulos, asi que «es requerido» le senala una
     // celda cuando lo que falta es el paso anterior.
-    const { 'Código del artículo': _sinCodigo, ...resto } = creditoArticuloMinimo;
+    const { 'Código del artículo': _sinCodigo, ...resto } =
+      creditoArticuloMinimo;
     const resultado = await validarCreditoArticulo(resto, {
       clientes: [clienteEnBd],
       productos: [],
@@ -1582,10 +1586,17 @@ describe('Filas más allá del rango preparado', () => {
       prismaMock(),
     ).parseAndValidate(archivo, 'clientes.xlsx');
 
-    expect(resultado.errores).toEqual([expect.objectContaining({
-      campo: 'GLOBAL', fila: filaFueraDeRango, mensaje: expect.stringContaining('más allá de la fila'),
-    })]);
-    expect(resultado.resumen).toMatchObject({ filasValidas: 1, filasConError: 1 });
+    expect(resultado.errores).toEqual([
+      expect.objectContaining({
+        campo: 'GLOBAL',
+        fila: filaFueraDeRango,
+        mensaje: expect.stringContaining('más allá de la fila'),
+      }),
+    ]);
+    expect(resultado.resumen).toMatchObject({
+      filasValidas: 1,
+      filasConError: 1,
+    });
   });
 
   it('no avisa cuando todas las filas están dentro del rango', async () => {
@@ -1600,7 +1611,10 @@ describe('Filas más allá del rango preparado', () => {
 describe('Cuota inicial en créditos de artículo', () => {
   it('financia el precio del plazo menos la cuota inicial, como el sistema', async () => {
     const { 'Total financiado': _sinMonto, ...resto } = creditoArticuloMinimo;
-    const resultado = await validarCreditoArticulo({ ...resto, 'Tipo carga': 'OPERATIVA' });
+    const resultado = await validarCreditoArticulo({
+      ...resto,
+      'Tipo carga': 'OPERATIVA',
+    });
 
     expect(resultado.errores).toHaveLength(0);
     // Precio del plazo de 3 meses: 690.000 · inicial 190.000 → se financian 500.000
@@ -1662,7 +1676,11 @@ describe('Clientes históricos incompletos', () => {
     const archivo = await editarLibro(plantilla.data, (wb) => {
       const hoja = wb.getWorksheet('Clientes')!;
       escribirFila(hoja, FILA_DATOS, clienteHistorico);
-      escribirFila(hoja, FILA_DATOS + 1, { ...clienteHistorico, 'CC cliente': '1', Nombres: 'Otra persona ficticia' });
+      escribirFila(hoja, FILA_DATOS + 1, {
+        ...clienteHistorico,
+        'CC cliente': '1',
+        Nombres: 'Otra persona ficticia',
+      });
     });
     const parser = new ClientesCreditosParser(prismaMock());
     const a = await parser.parseAndValidate(archivo, 'cartera.xlsx');
@@ -1678,17 +1696,31 @@ describe('Clientes históricos incompletos', () => {
   it('enlaza por amarre solo en un crédito histórico y deja bloqueado al operativo', async () => {
     const plantilla = await plantillaClientesCacheada();
     const archivo = await editarLibro(plantilla.data, (wb) => {
-      escribirFila(wb.getWorksheet('Clientes')!, FILA_DATOS, { ...clienteHistorico, 'CC cliente': '1' });
+      escribirFila(wb.getWorksheet('Clientes')!, FILA_DATOS, {
+        ...clienteHistorico,
+        'CC cliente': '1',
+      });
       const hoja = wb.getWorksheet('Créditos de dinero')!;
       const { 'Número de crédito manual': _numero, ...resto } = creditoMinimo;
       escribirFila(hoja, FILA_DATOS, { ...resto, 'CC cliente': '1' });
-      escribirFila(hoja, FILA_DATOS + 1, { ...resto, 'Tipo carga': 'OPERATIVA', 'CC cliente': '1' });
+      escribirFila(hoja, FILA_DATOS + 1, {
+        ...resto,
+        'Tipo carga': 'OPERATIVA',
+        'CC cliente': '1',
+      });
     });
-    const resultado = await new ClientesCreditosParser(prismaMock()).parseAndValidate(archivo, 'cartera.xlsx');
+    const resultado = await new ClientesCreditosParser(
+      prismaMock(),
+    ).parseAndValidate(archivo, 'cartera.xlsx');
 
     expect(resultado.creditos).toHaveLength(1);
-    expect(resultado.creditos?.[0]).toMatchObject({ ccCliente: '1', numeroPrestamo: expect.stringMatching(/^IMP-H-[a-f0-9]{10}-1-1$/) });
-    expect(resultado.errores).toEqual([expect.objectContaining({ fila: FILA_DATOS + 1, campo: 'cc_cliente' })]);
+    expect(resultado.creditos?.[0]).toMatchObject({
+      ccCliente: '1',
+      numeroPrestamo: expect.stringMatching(/^IMP-H-[a-f0-9]{10}-1-1$/),
+    });
+    expect(resultado.errores).toEqual([
+      expect.objectContaining({ fila: FILA_DATOS + 1, campo: 'cc_cliente' }),
+    ]);
   });
 });
 
@@ -1697,36 +1729,53 @@ describe('Conciliación de cartera histórica', () => {
     const { 'Total abonado': _sinAbono, ...resto } = creditoMinimo;
     const resultado = await validarCredito(resto);
     expect(resultado.creditos).toHaveLength(0);
-    expect(resultado.errores).toEqual([expect.objectContaining({ campo: 'total_abonado', valor: null })]);
+    expect(resultado.errores).toEqual([
+      expect.objectContaining({ campo: 'total_abonado', valor: null }),
+    ]);
   });
 
   it('no financia un histórico con el precio de catálogo aunque exista un plan', async () => {
     const { 'Total financiado': _sinMonto, ...resto } = creditoArticuloMinimo;
     const resultado = await validarCreditoArticulo(resto);
     expect(resultado.creditos).toHaveLength(0);
-    expect(resultado.errores).toEqual([expect.objectContaining({ campo: 'precio_total_pactado' })]);
+    expect(resultado.errores).toEqual([
+      expect.objectContaining({ campo: 'precio_total_pactado' }),
+    ]);
   });
 
   it('deduce lo financiado del precio pactado, conserva los ceros y no prevé movimientos', async () => {
     const { 'Total financiado': _sinMonto, ...resto } = creditoArticuloMinimo;
     const resultado = await validarCreditoArticulo({
-      ...resto, 'Cuota inicial': 0, 'Precio total pactado': 450000, 'Saldo informado por cartera': 450000,
+      ...resto,
+      'Cuota inicial': 0,
+      'Precio total pactado': 450000,
+      'Saldo informado por cartera': 450000,
     });
     expect(resultado.errores).toHaveLength(0);
     expect(resultado.creditos?.[0]).toMatchObject({
-      monto: 450000, cuotaInicial: 0, totalAbonado: 0, saldoPendiente: 450000, saldoInformado: 450000,
+      monto: 450000,
+      cuotaInicial: 0,
+      totalAbonado: 0,
+      saldoPendiente: 450000,
+      saldoInformado: 450000,
     });
     expect(resultado.impactoCaja?.movimientos).toHaveLength(0);
   });
 
   it('bloquea un saldo incompatible, sin ajustar los abonos', async () => {
     const resultado = await validarCredito({
-      ...creditoMinimo, 'Total abonado': 50000, 'Saldo informado por cartera': 499999,
+      ...creditoMinimo,
+      'Total abonado': 50000,
+      'Saldo informado por cartera': 499999,
     });
     expect(resultado.creditos).toHaveLength(0);
-    expect(resultado.errores).toEqual([expect.objectContaining({
-      campo: 'saldo_informado', valor: 499999, mensaje: expect.stringContaining('Diferencia: 1.'),
-    })]);
+    expect(resultado.errores).toEqual([
+      expect.objectContaining({
+        campo: 'saldo_informado',
+        valor: 499999,
+        mensaje: expect.stringContaining('Diferencia: 1.'),
+      }),
+    ]);
   });
 
   it('no interpreta el monto ambiguo de una plantilla anterior como valor financiado', async () => {
@@ -1739,10 +1788,21 @@ describe('Conciliación de cartera histórica', () => {
       const { 'Total financiado': monto, ...resto } = creditoArticuloMinimo;
       escribirFila(hoja, FILA_DATOS, { ...resto, Monto: monto });
     });
-    const db = prismaMock({ clientes: [clienteEnBd], productos: [{ codigo: 'CEL-A15', nombre: 'Artículo', precios: [] }] });
-    const resultado = await new ClientesCreditosParser(db).parseAndValidate(archivo, 'anterior.xlsx');
+    const db = prismaMock({
+      clientes: [clienteEnBd],
+      productos: [{ codigo: 'CEL-A15', nombre: 'Artículo', precios: [] }],
+    });
+    const resultado = await new ClientesCreditosParser(db).parseAndValidate(
+      archivo,
+      'anterior.xlsx',
+    );
     expect(resultado.creditos).toHaveLength(0);
-    expect(resultado.errores).toEqual([expect.objectContaining({ campo: 'monto', mensaje: expect.stringContaining('plantilla anterior') })]);
+    expect(resultado.errores).toEqual([
+      expect.objectContaining({
+        campo: 'monto',
+        mensaje: expect.stringContaining('plantilla anterior'),
+      }),
+    ]);
   });
 });
 
@@ -2178,7 +2238,8 @@ describe('Las columnas automáticas no se pueden escribir', () => {
       );
       if (hoja.getCell(7, columna).formula) {
         expect(hoja.getCell(7, columna).protection.hidden).toBe(true);
-        const sugerenciaEditable = hoja.name === 'Artículos' &&
+        const sugerenciaEditable =
+          hoja.name === 'Artículos' &&
           /^(PRECIO CONTADO|PRECIO TOTAL OPCION [1-3])$/.test(encabezado);
         if (sugerenciaEditable) expect(bloqueada).toBe(false);
         else if (!bloqueada) automaticas.push(encabezado);
