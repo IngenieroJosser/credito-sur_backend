@@ -33,7 +33,12 @@ import {
 } from './interes-credito';
 import { pesos } from '../common/dinero.util';
 import { randomUUID } from 'crypto';
-import { claveClienteParaImportar, esMarcadorDeCedula, esReferenciaClienteRegistrado, esReferenciaHistoricaCliente } from './cedula-provisional';
+import {
+  claveClienteParaImportar,
+  esMarcadorDeCedula,
+  esReferenciaClienteRegistrado,
+  esReferenciaHistoricaCliente,
+} from './cedula-provisional';
 
 /**
  * El producto que las dos funciones de snapshot leen.
@@ -150,7 +155,10 @@ export interface ContextoPersistenciaHistorica {
   tx: TransaccionPrisma;
   expedienteId: string;
   documentos: ReadonlyMap<string, string | null>;
-  articulos: ReadonlyMap<string, { productoId?: string; articuloHistoricoId?: string }>;
+  articulos: ReadonlyMap<
+    string,
+    { productoId?: string; articuloHistoricoId?: string }
+  >;
 }
 
 @Injectable()
@@ -220,7 +228,14 @@ export class ImportacionesService {
       apertura?: boolean;
     },
   ) {
-    const { codigo, unidades, costoUnitario, usuarioId, referenceId, apertura = false } = params;
+    const {
+      codigo,
+      unidades,
+      costoUnitario,
+      usuarioId,
+      referenceId,
+      apertura = false,
+    } = params;
     // El libro solo admite pesos enteros: se redondea aquí, no allá.
     const valor = Math.round(Math.abs(unidades) * Number(costoUnitario || 0));
     if (valor <= 0 || !usuarioId) return;
@@ -673,8 +688,9 @@ export class ImportacionesService {
         : null,
     };
     // PostgreSQL jsonb no conserva el orden de las claves.
-    return (Object.keys(actual) as (keyof ProductoImportadoSnapshot)[])
-      .every(campo => actual[campo] === esperado[campo]);
+    return (Object.keys(actual) as (keyof ProductoImportadoSnapshot)[]).every(
+      (campo) => actual[campo] === esperado[campo],
+    );
   }
 
   /**
@@ -932,7 +948,9 @@ export class ImportacionesService {
       {}) as CreadoPorImportacion;
 
     if (objetoDeJson(lote.resumen).expedienteHistoricoId && !txHistorico) {
-      throw new BadRequestException('La carga histórica se revierte desde su expediente.');
+      throw new BadRequestException(
+        'La carga histórica se revierte desde su expediente.',
+      );
     }
     const evaluacion = this.evaluarSiSePuedeDeshacer(lote, creado);
     if (!evaluacion.sePuede) {
@@ -947,7 +965,12 @@ export class ImportacionesService {
           'Una importación de inventario se deshace completa; no recibe créditos seleccionados.',
         );
       }
-      return this.revertirLoteInventario(lote, creado, opciones.usuarioId, txHistorico);
+      return this.revertirLoteInventario(
+        lote,
+        creado,
+        opciones.usuarioId,
+        txHistorico,
+      );
     }
 
     const prestamosDelLote = creado.prestamos ?? [];
@@ -996,143 +1019,153 @@ export class ImportacionesService {
     let stockDevuelto = 0;
 
     const ejecutarReversion = async (tx: TransaccionPrisma) => {
-        // 1. La plata vuelve antes de borrar nada.
-        //
-        // Se escribe la reversa de cada asiento de desembolso o de venta de
-        // artículo: el original queda y la reversa también, que es como se
-        // deshace en contabilidad. La caja se recompone sola, porque cada línea
-        // de la reversa lleva el `cajaDelta` con el signo contrario.
-        const reversas = await this.ledgerService.reversarAsientos(tx, {
-          referenceIds: idsPrestamos,
-          referenceTypes: ['DESEMBOLSO', 'VENTA_ARTICULO'],
-          createdBy: opciones.usuarioId,
-          motivo: `Importación deshecha (lote ${loteId})`,
+      // 1. La plata vuelve antes de borrar nada.
+      //
+      // Se escribe la reversa de cada asiento de desembolso o de venta de
+      // artículo: el original queda y la reversa también, que es como se
+      // deshace en contabilidad. La caja se recompone sola, porque cada línea
+      // de la reversa lleva el `cajaDelta` con el signo contrario.
+      const reversas = await this.ledgerService.reversarAsientos(tx, {
+        referenceIds: idsPrestamos,
+        referenceTypes: ['DESEMBOLSO', 'VENTA_ARTICULO'],
+        createdBy: opciones.usuarioId,
+        motivo: `Importación deshecha (lote ${loteId})`,
+      });
+      asientosReversados = reversas.length;
+
+      // 2. Las transacciones de caja llevan su contraria, para que el
+      //    movimiento se vea en el detalle de la caja y no solo en el libro.
+      const transaccionesOriginales = await tx.transaccion.findMany({
+        where: {
+          tipoReferencia: 'PRESTAMO',
+          referenciaId: { in: idsPrestamos },
+        },
+      });
+
+      for (const original of transaccionesOriginales) {
+        const idempotencyKey = `IMP-REVERSA-${original.id}`;
+        const yaRevertida = await tx.transaccion.findFirst({
+          where: { idempotencyKey },
+          select: { id: true },
         });
-        asientosReversados = reversas.length;
+        if (yaRevertida?.id) continue;
 
-        // 2. Las transacciones de caja llevan su contraria, para que el
-        //    movimiento se vea en el detalle de la caja y no solo en el libro.
-        const transaccionesOriginales = await tx.transaccion.findMany({
-          where: {
-            tipoReferencia: 'PRESTAMO',
-            referenciaId: { in: idsPrestamos },
-          },
-        });
-
-        for (const original of transaccionesOriginales) {
-          const idempotencyKey = `IMP-REVERSA-${original.id}`;
-          const yaRevertida = await tx.transaccion.findFirst({
-            where: { idempotencyKey },
-            select: { id: true },
-          });
-          if (yaRevertida?.id) continue;
-
-          await tx.transaccion.create({
-            data: {
-              numeroTransaccion: `IMP-REV-${original.id.slice(0, 24)}`,
-              idempotencyKey,
-              cajaId: original.cajaId,
-              clienteId: original.clienteId,
-              tipo: original.tipo === 'EGRESO' ? 'INGRESO' : 'EGRESO',
-              monto: original.monto,
-              descripcion: `Reversa de: ${original.descripcion}`,
-              creadoPorId: opciones.usuarioId,
-              tipoReferencia: 'PRESTAMO',
-              referenciaId: original.referenciaId,
-            },
-          });
-          transaccionesReversadas++;
-        }
-
-        // Tener producto no demuestra que el lote descontó existencias.
-        // La venta registrada también cubre lotes anteriores a cargaHistoricaEn.
-        const ventas = await tx.journalEntry.findMany({
-          where: { referenceType: 'VENTA_ARTICULO', referenceId: { in: idsPrestamos } },
-          select: { referenceId: true },
-          distinct: ['referenceId'],
-        });
-        const creditosDeArticulo = ventas.length > 0 ? await tx.prestamo.findMany({
-          where: {
-            id: { in: ventas.map((venta) => venta.referenceId) },
-            productoId: { not: null },
-            cargaHistoricaEn: null,
-          },
-          select: { productoId: true },
-        }) : [];
-
-        for (const credito of creditosDeArticulo) {
-          if (!credito.productoId) continue;
-          await tx.producto.update({
-            where: { id: credito.productoId },
-            data: { stock: { increment: 1 } },
-          });
-          stockDevuelto++;
-        }
-
-        const cuotas = await tx.cuota.deleteMany({
-          where: { prestamoId: { in: idsPrestamos } },
-        });
-        cuotasEliminadas = cuotas.count;
-
-        const prestamos = await tx.prestamo.deleteMany({
-          where: { id: { in: idsPrestamos } },
-        });
-        prestamosEliminados = prestamos.count;
-
-        // Los clientes que quedaron con créditos de otras importaciones se conservan.
-        // En una reversión parcial no se borra ninguno: el cliente sigue
-        // teniendo los créditos del lote que no se deshicieron.
-        const clientesConOtrosCreditos = await tx.prestamo.findMany({
-          where: { clienteId: { in: parcial ? [] : idsClientes } },
-          select: { clienteId: true },
-          distinct: ['clienteId'],
-        });
-        const conservar = new Set(
-          clientesConOtrosCreditos.map((p) => p.clienteId),
-        );
-        const eliminables = parcial
-          ? []
-          : idsClientes.filter((id) => !conservar.has(id));
-
-        if (conservar.size > 0) {
-          mensajes.push(
-            `${conservar.size} cliente(s) se conservaron porque tienen créditos de otras importaciones.`,
-          );
-        }
-
-        await tx.asignacionRuta.deleteMany({
-          where: { clienteId: { in: eliminables } },
-        });
-
-        const clientes = await tx.cliente.deleteMany({
-          where: { id: { in: eliminables } },
-        });
-        clientesEliminados = clientes.count;
-
-        // Un lote deshecho a medias sigue confirmado: lo que no se revirtió
-        // sigue vivo. Se anota qué créditos quedaron fuera para que un segundo
-        // intento no vuelva a tocarlos.
-        const quedanVivos = prestamosDelLote.filter(
-          (id) => !idsPrestamos.includes(id),
-        );
-
-        await tx.importacionLote.update({
-          where: { id: loteId },
+        await tx.transaccion.create({
           data: {
-            estado: parcial ? 'CONFIRMADO' : 'CANCELADO',
-            resumen: {
-              ...objetoDeJson(lote.resumen),
-              creado: {
-                ...creado,
-                prestamos: quedanVivos,
-                clientes: parcial ? idsClientes : [],
-              },
-            },
+            numeroTransaccion: `IMP-REV-${original.id.slice(0, 24)}`,
+            idempotencyKey,
+            cajaId: original.cajaId,
+            clienteId: original.clienteId,
+            tipo: original.tipo === 'EGRESO' ? 'INGRESO' : 'EGRESO',
+            monto: original.monto,
+            descripcion: `Reversa de: ${original.descripcion}`,
+            creadoPorId: opciones.usuarioId,
+            tipoReferencia: 'PRESTAMO',
+            referenciaId: original.referenciaId,
           },
         });
+        transaccionesReversadas++;
+      }
+
+      // Tener producto no demuestra que el lote descontó existencias.
+      // La venta registrada también cubre lotes anteriores a cargaHistoricaEn.
+      const ventas = await tx.journalEntry.findMany({
+        where: {
+          referenceType: 'VENTA_ARTICULO',
+          referenceId: { in: idsPrestamos },
+        },
+        select: { referenceId: true },
+        distinct: ['referenceId'],
+      });
+      const creditosDeArticulo =
+        ventas.length > 0
+          ? await tx.prestamo.findMany({
+              where: {
+                id: { in: ventas.map((venta) => venta.referenceId) },
+                productoId: { not: null },
+                cargaHistoricaEn: null,
+              },
+              select: { productoId: true },
+            })
+          : [];
+
+      for (const credito of creditosDeArticulo) {
+        if (!credito.productoId) continue;
+        await tx.producto.update({
+          where: { id: credito.productoId },
+          data: { stock: { increment: 1 } },
+        });
+        stockDevuelto++;
+      }
+
+      const cuotas = await tx.cuota.deleteMany({
+        where: { prestamoId: { in: idsPrestamos } },
+      });
+      cuotasEliminadas = cuotas.count;
+
+      const prestamos = await tx.prestamo.deleteMany({
+        where: { id: { in: idsPrestamos } },
+      });
+      prestamosEliminados = prestamos.count;
+
+      // Los clientes que quedaron con créditos de otras importaciones se conservan.
+      // En una reversión parcial no se borra ninguno: el cliente sigue
+      // teniendo los créditos del lote que no se deshicieron.
+      const clientesConOtrosCreditos = await tx.prestamo.findMany({
+        where: { clienteId: { in: parcial ? [] : idsClientes } },
+        select: { clienteId: true },
+        distinct: ['clienteId'],
+      });
+      const conservar = new Set(
+        clientesConOtrosCreditos.map((p) => p.clienteId),
+      );
+      const eliminables = parcial
+        ? []
+        : idsClientes.filter((id) => !conservar.has(id));
+
+      if (conservar.size > 0) {
+        mensajes.push(
+          `${conservar.size} cliente(s) se conservaron porque tienen créditos de otras importaciones.`,
+        );
+      }
+
+      await tx.asignacionRuta.deleteMany({
+        where: { clienteId: { in: eliminables } },
+      });
+
+      const clientes = await tx.cliente.deleteMany({
+        where: { id: { in: eliminables } },
+      });
+      clientesEliminados = clientes.count;
+
+      // Un lote deshecho a medias sigue confirmado: lo que no se revirtió
+      // sigue vivo. Se anota qué créditos quedaron fuera para que un segundo
+      // intento no vuelva a tocarlos.
+      const quedanVivos = prestamosDelLote.filter(
+        (id) => !idsPrestamos.includes(id),
+      );
+
+      await tx.importacionLote.update({
+        where: { id: loteId },
+        data: {
+          estado: parcial ? 'CONFIRMADO' : 'CANCELADO',
+          resumen: {
+            ...objetoDeJson(lote.resumen),
+            creado: {
+              ...creado,
+              prestamos: quedanVivos,
+              clientes: parcial ? idsClientes : [],
+            },
+          },
+        },
+      });
     };
     if (txHistorico) await ejecutarReversion(txHistorico);
-    else await this.prisma.$transaction(ejecutarReversion, { maxWait: 60_000, timeout: 600_000 });
+    else
+      await this.prisma.$transaction(ejecutarReversion, {
+        maxWait: 60_000,
+        timeout: 600_000,
+      });
 
     mensajes.unshift(
       parcial
@@ -1179,66 +1212,69 @@ export class ImportacionesService {
     let asientosReversados = 0;
 
     const ejecutar = async (tx: TransaccionPrisma) => {
-        // Se vuelve a comprobar dentro de la misma transacción: la vista previa
-        // puede llevar abierta varios minutos y el inventario pudo cambiar.
-        const revision = await this.revisarReversionInventario(tx, registros);
-        const bloqueados = revision.filter((r) => !r.sePuedeDeshacer);
-        if (bloqueados.length > 0) {
-          const detalle = bloqueados
-            .slice(0, 3)
-            .map((r) => `${r.codigo}: ${r.razonNoSePuedeDeshacer}`)
-            .join(' ');
-          throw new BadRequestException(
-            `No se puede deshacer esta importación porque el inventario cambió después. ${detalle}`,
-          );
+      // Se vuelve a comprobar dentro de la misma transacción: la vista previa
+      // puede llevar abierta varios minutos y el inventario pudo cambiar.
+      const revision = await this.revisarReversionInventario(tx, registros);
+      const bloqueados = revision.filter((r) => !r.sePuedeDeshacer);
+      if (bloqueados.length > 0) {
+        const detalle = bloqueados
+          .slice(0, 3)
+          .map((r) => `${r.codigo}: ${r.razonNoSePuedeDeshacer}`)
+          .join(' ');
+        throw new BadRequestException(
+          `No se puede deshacer esta importación porque el inventario cambió después. ${detalle}`,
+        );
+      }
+
+      const referencias = registros.flatMap((r) => r.asientoReferenceIds);
+      const reversas = await this.ledgerService.reversarAsientos(tx, {
+        referenceIds: referencias,
+        referenceTypes: txExterior ? ['APERTURA'] : ['AJUSTE'],
+        createdBy: usuarioId,
+        motivo: `Importación de inventario deshecha (lote ${lote.id})`,
+      });
+      asientosReversados = reversas.length;
+
+      for (const registro of registros) {
+        const idsPreciosCreados = registro.preciosCreados.map((p) => p.id);
+        if (idsPreciosCreados.length > 0) {
+          const eliminados = await tx.precioProducto.deleteMany({
+            where: { id: { in: idsPreciosCreados } },
+          });
+          preciosEliminados += eliminados.count;
         }
 
-        const referencias = registros.flatMap((r) => r.asientoReferenceIds);
-        const reversas = await this.ledgerService.reversarAsientos(tx, {
-          referenceIds: referencias,
-          referenceTypes: txExterior ? ['APERTURA'] : ['AJUSTE'],
-          createdBy: usuarioId,
-          motivo: `Importación de inventario deshecha (lote ${lote.id})`,
-        });
-        asientosReversados = reversas.length;
-
-        for (const registro of registros) {
-          const idsPreciosCreados = registro.preciosCreados.map((p) => p.id);
-          if (idsPreciosCreados.length > 0) {
-            const eliminados = await tx.precioProducto.deleteMany({
-              where: { id: { in: idsPreciosCreados } },
-            });
-            preciosEliminados += eliminados.count;
-          }
-
-          for (const precio of registro.preciosActualizados) {
-            await tx.precioProducto.update({
-              where: { id: precio.id },
-              data: precio.antes,
-            });
-            preciosRestaurados++;
-          }
-
-          if (registro.accion === 'CREADO') {
-            await tx.producto.delete({ where: { id: registro.productoId } });
-            articulosEliminados++;
-          } else if (registro.accion === 'ACTUALIZADO' && registro.antes) {
-            await tx.producto.update({
-              where: { id: registro.productoId },
-              data: registro.antes,
-            });
-            articulosRestaurados++;
-          }
+        for (const precio of registro.preciosActualizados) {
+          await tx.precioProducto.update({
+            where: { id: precio.id },
+            data: precio.antes,
+          });
+          preciosRestaurados++;
         }
 
-        await tx.importacionLote.update({
-          where: { id: lote.id },
-          data: { estado: 'CANCELADO' },
-        });
+        if (registro.accion === 'CREADO') {
+          await tx.producto.delete({ where: { id: registro.productoId } });
+          articulosEliminados++;
+        } else if (registro.accion === 'ACTUALIZADO' && registro.antes) {
+          await tx.producto.update({
+            where: { id: registro.productoId },
+            data: registro.antes,
+          });
+          articulosRestaurados++;
+        }
+      }
+
+      await tx.importacionLote.update({
+        where: { id: lote.id },
+        data: { estado: 'CANCELADO' },
+      });
     };
     if (txExterior) await ejecutar(txExterior);
     else {
-      await this.prisma.$transaction(ejecutar, { maxWait: 60_000, timeout: 600_000 });
+      await this.prisma.$transaction(ejecutar, {
+        maxWait: 60_000,
+        timeout: 600_000,
+      });
       this.avisarCambioPorImportacion('INVENTARIO');
     }
 
@@ -1305,7 +1341,9 @@ export class ImportacionesService {
     try {
       return await loadWorkbookFromBuffer(file.buffer);
     } catch {
-      throw new BadRequestException('El archivo no es un Excel válido o está dañado.');
+      throw new BadRequestException(
+        'El archivo no es un Excel válido o está dañado.',
+      );
     }
   }
 
@@ -1313,78 +1351,158 @@ export class ImportacionesService {
    * Valida inventario y cartera sobre un Workbook ya cargado en memoria,
    * evitando volver a descomprimir y parsear el mismo .xlsx dos veces.
    */
-  async validarHojasDesdeWorkbook(workbook: Workbook, file: Express.Multer.File) {
+  async validarHojasDesdeWorkbook(
+    workbook: Workbook,
+    file: Express.Multer.File,
+  ) {
     const [stock, creditos] = await Promise.all([
       this.inventarioParser.validarLibro(workbook, file.originalname),
-      this.clientesCreditosParser.validarLibro(workbook, file.buffer, file.originalname),
+      this.clientesCreditosParser.validarLibro(
+        workbook,
+        file.buffer,
+        file.originalname,
+      ),
     ]);
     return { stock, creditos };
   }
 
-  async validarIntegralOperativa(workbook: Workbook, file: Express.Multer.File, tx?: TransaccionPrisma) {
+  async validarIntegralOperativa(
+    workbook: Workbook,
+    file: Express.Multer.File,
+    tx?: TransaccionPrisma,
+  ) {
     if (leerModoHistorico(workbook)) {
-      throw new BadRequestException('El libro histórico solo puede confirmarse en su expediente de prueba.');
+      throw new BadRequestException(
+        'El libro histórico solo puede confirmarse en su expediente de prueba.',
+      );
     }
-    const inventarioParser = tx ? new InventarioParser(tx) : this.inventarioParser;
-    const carteraParser = tx ? new ClientesCreditosParser(tx) : this.clientesCreditosParser;
-    const stock = await inventarioParser.validarLibro(workbook, file.originalname);
-    const cartera = await carteraParser.validarLibro(workbook, file.buffer, file.originalname, stock);
+    const inventarioParser = tx
+      ? new InventarioParser(tx)
+      : this.inventarioParser;
+    const carteraParser = tx
+      ? new ClientesCreditosParser(tx)
+      : this.clientesCreditosParser;
+    const stock = await inventarioParser.validarLibro(
+      workbook,
+      file.originalname,
+    );
+    const cartera = await carteraParser.validarLibro(
+      workbook,
+      file.buffer,
+      file.originalname,
+      stock,
+    );
     const errores = [...stock.errores, ...cartera.errores];
     const advertencias = [...stock.advertencias, ...cartera.advertencias];
     const creditos = cartera.creditos ?? [];
     for (const credito of creditos) {
       if (credito.tipoCarga !== 'OPERATIVA') {
         errores.push({
-          hoja: credito.hoja, fila: credito.fila, campo: 'tipo_carga',
-          mensaje: 'El crédito histórico requiere un expediente. No se activará desde esta plantilla.',
+          hoja: credito.hoja,
+          fila: credito.fila,
+          campo: 'tipo_carga',
+          mensaje:
+            'El crédito histórico requiere un expediente. No se activará desde esta plantilla.',
           valor: credito.tipoCarga,
         });
       }
     }
     const totalFilas = stock.resumen.totalFilas + cartera.resumen.totalFilas;
     if (totalFilas === 0 && errores.length === 0) {
-      errores.push({ hoja: 'Archivo', fila: 0, campo: 'archivo', mensaje: 'El archivo no tiene filas para importar.', valor: null });
+      errores.push({
+        hoja: 'Archivo',
+        fila: 0,
+        campo: 'archivo',
+        mensaje: 'El archivo no tiene filas para importar.',
+        valor: null,
+      });
     }
     const impacto = cartera.impactoCaja;
     if (impacto?.totalSalida && !impacto.alcanzaElSaldo) {
-      errores.push({ hoja: 'Créditos de dinero', fila: 0, campo: 'caja',
-        mensaje: impacto.cajaOficinaEncontrada ? 'La Caja de Oficina no tiene saldo suficiente.' : 'No existe la Caja de Oficina.',
-        valor: null });
+      errores.push({
+        hoja: 'Créditos de dinero',
+        fila: 0,
+        campo: 'caja',
+        mensaje: impacto.cajaOficinaEncontrada
+          ? 'La Caja de Oficina no tiene saldo suficiente.'
+          : 'No existe la Caja de Oficina.',
+        valor: null,
+      });
     }
     const filas = cartera.resumen.porHoja;
     return {
-      stock, cartera, confirmable: errores.length === 0,
+      stock,
+      cartera,
+      confirmable: errores.length === 0,
       conteos: {
         inventario: stock.resumen.totalFilas,
         clientes: filas.Clientes?.totalFilas ?? 0,
         dinero: filas['Créditos de dinero']?.totalFilas ?? 0,
         articulos: filas['Créditos de artículo']?.totalFilas ?? 0,
       },
-      totalErrores: errores.length, errores,
-      totalAdvertencias: advertencias.length, advertencias,
+      totalErrores: errores.length,
+      errores,
+      totalAdvertencias: advertencias.length,
+      advertencias,
       impactoCaja: impacto,
-      filasPorResolver: 0, cuadre: true,
+      filasPorResolver: 0,
+      cuadre: true,
     };
   }
 
-  async confirmarIntegralOperativa(file: Express.Multer.File, usuarioId: string) {
+  async confirmarIntegralOperativa(
+    file: Express.Multer.File,
+    usuarioId: string,
+  ) {
     const workbook = await this.leerLibroIntegral(file);
-    const resultado = await this.prisma.conEventosTrasConfirmar(() => this.prisma.$transaction(async (tx) => {
-      const { stock, cartera, confirmable, errores } = await this.validarIntegralOperativa(workbook, file, tx);
-      if (!confirmable) throw new BadRequestException({ message: errores[0].mensaje, errores });
-      const inventario = stock.resumen.totalFilas > 0
-        ? await this.persistirInventarioValidado(stock, usuarioId, undefined, tx)
-        : null;
-      const creditos = cartera.resumen.totalFilas > 0
-        ? await this.persistirCarteraValidada(cartera, usuarioId, undefined, tx)
-        : null;
-      if (creditos && (creditos.creditosNoSoportados || creditos.creditosOmitidos)) {
-        throw new BadRequestException('No se importó el archivo: hay créditos no admitidos, duplicados o que cambiaron después de validar.');
-      }
-      return { inventario, creditos };
-    }, { maxWait: 60_000, timeout: 600_000, isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
+    const resultado = await this.prisma.conEventosTrasConfirmar(() =>
+      this.prisma.$transaction(
+        async (tx) => {
+          const { stock, cartera, confirmable, errores } =
+            await this.validarIntegralOperativa(workbook, file, tx);
+          if (!confirmable)
+            throw new BadRequestException({
+              message: errores[0].mensaje,
+              errores,
+            });
+          const inventario =
+            stock.resumen.totalFilas > 0
+              ? await this.persistirInventarioValidado(
+                  stock,
+                  usuarioId,
+                  undefined,
+                  tx,
+                )
+              : null;
+          const creditos =
+            cartera.resumen.totalFilas > 0
+              ? await this.persistirCarteraValidada(
+                  cartera,
+                  usuarioId,
+                  undefined,
+                  tx,
+                )
+              : null;
+          if (
+            creditos &&
+            (creditos.creditosNoSoportados || creditos.creditosOmitidos)
+          ) {
+            throw new BadRequestException(
+              'No se importó el archivo: hay créditos no admitidos, duplicados o que cambiaron después de validar.',
+            );
+          }
+          return { inventario, creditos };
+        },
+        {
+          maxWait: 60_000,
+          timeout: 600_000,
+          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+        },
+      ),
+    );
     if (resultado.inventario) this.avisarCambioPorImportacion('INVENTARIO');
-    if (resultado.creditos) this.avisarCambioPorImportacion('CLIENTES_CREDITOS');
+    if (resultado.creditos)
+      this.avisarCambioPorImportacion('CLIENTES_CREDITOS');
     return resultado;
   }
 
@@ -1424,7 +1542,9 @@ export class ImportacionesService {
     }
 
     if (resultado.modoHistorico) {
-      throw new BadRequestException('Este inventario histórico debe confirmarse desde su expediente aislado.');
+      throw new BadRequestException(
+        'Este inventario histórico debe confirmarse desde su expediente aislado.',
+      );
     }
     // 2. Bloquear si hay errores
     if (resultado.errores.length > 0) {
@@ -1458,16 +1578,27 @@ export class ImportacionesService {
   async persistirInventarioValidado(
     resultado: ResultadoValidacion,
     creadoPorId: string,
-    apertura?: { tx: TransaccionPrisma; expedienteId: string; fechaCorte: string | null },
+    apertura?: {
+      tx: TransaccionPrisma;
+      expedienteId: string;
+      fechaCorte: string | null;
+    },
     txIntegral?: TransaccionPrisma,
   ) {
     if (resultado.tipo !== 'inventario' || resultado.errores.length) {
-      throw new BadRequestException('El inventario contiene filas que no pasaron la validación.');
+      throw new BadRequestException(
+        'El inventario contiene filas que no pasaron la validación.',
+      );
     }
     const articulos = resultado.articulos ?? [];
     const precios = resultado.precios ?? [];
-    if (apertura && articulos.some(a => a.esActualizacion || a.yaExiste || a.costo === null)) {
-      throw new BadRequestException('La apertura es para productos nuevos con costo conocido; no modifica el catálogo actual.');
+    if (
+      apertura &&
+      articulos.some((a) => a.esActualizacion || a.yaExiste || a.costo === null)
+    ) {
+      throw new BadRequestException(
+        'La apertura es para productos nuevos con costo conocido; no modifica el catálogo actual.',
+      );
     }
 
     // 3. Ejecutar dentro de transacción
@@ -1510,103 +1641,39 @@ export class ImportacionesService {
     // Catálogo, precios, stock, asiento y lote se confirman juntos. Si falla
     // cualquiera, la transacción deja todo como estaba.
     const ejecutar = async (tx: TransaccionPrisma) => {
-        // El archivo trae la categoría escrita a mano. Se resuelve una sola vez
-        // contra el catálogo para que el artículo importado quede enlazado
-        // igual que uno creado a mano, y no solo con el nombre suelto.
-        const categoriasPorNombre = await this.resolverCategoriasArticulo(
-          tx,
-          articulos.map((art) => art.categoria),
-        );
-        const idCategoria = (nombre: unknown) =>
-          categoriasPorNombre.get(normalizarNombreCategoria(nombre)) ?? null;
+      // El archivo trae la categoría escrita a mano. Se resuelve una sola vez
+      // contra el catálogo para que el artículo importado quede enlazado
+      // igual que uno creado a mano, y no solo con el nombre suelto.
+      const categoriasPorNombre = await this.resolverCategoriasArticulo(
+        tx,
+        articulos.map((art) => art.categoria),
+      );
+      const idCategoria = (nombre: unknown) =>
+        categoriasPorNombre.get(normalizarNombreCategoria(nombre)) ?? null;
 
-        // Crear o verificar artículos (idempotencia por código)
-        for (const art of articulos) {
-          // Esta guarda no se cumple nunca: el parser rechaza la fila cuando falta
-          // (`inventario.parser.ts:293` para el costo, `388` y `550` para el precio) y
-          // este metodo se niega a confirmar si `resultado.errores` trae algo. Esta aqui
-          // porque el tipo ahora dice la verdad —el valor puede ser null— y sin ella
-          // habria que castear al escribir en la base.
-          if (art.costo === null) continue;
-          const existe = await tx.producto.findUnique({
-            where: { codigo: art.codigo },
-          });
+      // Crear o verificar artículos (idempotencia por código)
+      for (const art of articulos) {
+        // Esta guarda no se cumple nunca: el parser rechaza la fila cuando falta
+        // (`inventario.parser.ts:293` para el costo, `388` y `550` para el precio) y
+        // este metodo se niega a confirmar si `resultado.errores` trae algo. Esta aqui
+        // porque el tipo ahora dice la verdad —el valor puede ser null— y sin ella
+        // habria que castear al escribir en la base.
+        if (art.costo === null) continue;
+        const existe = await tx.producto.findUnique({
+          where: { codigo: art.codigo },
+        });
 
-          if (art.esActualizacion) {
-            if (!existe) {
-              articulosOmitidos++;
-              continue;
-            }
-
-            // Se corrigen los datos del artículo; los precios se actualizan más
-            // abajo, junto con los que se agregan por primera vez.
-            const despues = await tx.producto.update({
-              where: { id: existe.id },
-              data: {
-                nombre: art.nombre,
-                descripcion: art.descripcion || null,
-                categoria: art.categoria,
-                categoriaId: idCategoria(art.categoria),
-                marca: art.marca || null,
-                modelo: art.modelo || null,
-                costo: art.costo,
-                stock: art.stock ?? 0,
-                stockMinimo: art.stockMinimo ?? 0,
-                activo: art.activo !== 'NO',
-              },
-            });
-
-            // Solo la diferencia: el stock que ya estaba contabilizado no se
-            // vuelve a sumar porque el archivo lo repita.
-            const asientoReferenceId = `IMP-INV-${randomUUID()}`;
-            await this.asentarInventario(tx, {
-              codigo: art.codigo,
-              unidades: Number(art.stock ?? 0) - Number(existe.stock ?? 0),
-              costoUnitario: Number(art.costo || 0),
-              usuarioId: creadoPorId,
-              referenceId: asientoReferenceId,
-            });
-
-            registrosInventario.set(art.codigo, {
-              productoId: existe.id,
-              codigo: art.codigo,
-              nombre: art.nombre,
-              accion: 'ACTUALIZADO',
-              antes: snapshotProducto(existe),
-              despues: snapshotProducto(despues),
-              preciosCreados: [],
-              preciosActualizados: [],
-              asientoReferenceIds:
-                Number(art.stock ?? 0) !== Number(existe.stock ?? 0) &&
-                Number(art.costo || 0) > 0
-                  ? [asientoReferenceId]
-                  : [],
-            });
-
-            articulosActualizados++;
-            continue;
-          }
-
-          if (existe) {
-            // El artículo ya estaba creado: se respetan sus datos actuales y más
-            // abajo solo se le agregan las opciones de precio que aún no tenga.
+        if (art.esActualizacion) {
+          if (!existe) {
             articulosOmitidos++;
-            registrosInventario.set(art.codigo, {
-              productoId: existe.id,
-              codigo: art.codigo,
-              nombre: existe.nombre,
-              accion: 'EXISTENTE',
-              despues: snapshotProducto(existe),
-              preciosCreados: [],
-              preciosActualizados: [],
-              asientoReferenceIds: [],
-            });
             continue;
           }
 
-          const creado = await tx.producto.create({
+          // Se corrigen los datos del artículo; los precios se actualizan más
+          // abajo, junto con los que se agregan por primera vez.
+          const despues = await tx.producto.update({
+            where: { id: existe.id },
             data: {
-              codigo: art.codigo,
               nombre: art.nombre,
               descripcion: art.descripcion || null,
               categoria: art.categoria,
@@ -1620,139 +1687,209 @@ export class ImportacionesService {
             },
           });
 
+          // Solo la diferencia: el stock que ya estaba contabilizado no se
+          // vuelve a sumar porque el archivo lo repita.
           const asientoReferenceId = `IMP-INV-${randomUUID()}`;
           await this.asentarInventario(tx, {
-            apertura: !!apertura,
             codigo: art.codigo,
-            unidades: Number(art.stock ?? 0),
+            unidades: Number(art.stock ?? 0) - Number(existe.stock ?? 0),
             costoUnitario: Number(art.costo || 0),
             usuarioId: creadoPorId,
             referenceId: asientoReferenceId,
           });
 
           registrosInventario.set(art.codigo, {
-            productoId: creado.id,
+            productoId: existe.id,
             codigo: art.codigo,
             nombre: art.nombre,
-            accion: 'CREADO',
-            despues: snapshotProducto(creado),
+            accion: 'ACTUALIZADO',
+            antes: snapshotProducto(existe),
+            despues: snapshotProducto(despues),
             preciosCreados: [],
             preciosActualizados: [],
             asientoReferenceIds:
-              Number(art.stock ?? 0) > 0 && Number(art.costo || 0) > 0
+              Number(art.stock ?? 0) !== Number(existe.stock ?? 0) &&
+              Number(art.costo || 0) > 0
                 ? [asientoReferenceId]
                 : [],
           });
 
-          articulosCreados++;
+          articulosActualizados++;
+          continue;
         }
 
-        // Crear precios (idempotencia por código + meses)
-        for (const precio of precios) {
-          // Ver la nota del bucle de articulos: el parser ya rechazo la fila si faltan.
-          if (precio.meses === null || precio.precio === null) continue;
-          const producto = await tx.producto.findUnique({
-            where: { codigo: precio.codigoProducto },
-            select: { id: true },
+        if (existe) {
+          // El artículo ya estaba creado: se respetan sus datos actuales y más
+          // abajo solo se le agregan las opciones de precio que aún no tenga.
+          articulosOmitidos++;
+          registrosInventario.set(art.codigo, {
+            productoId: existe.id,
+            codigo: art.codigo,
+            nombre: existe.nombre,
+            accion: 'EXISTENTE',
+            despues: snapshotProducto(existe),
+            preciosCreados: [],
+            preciosActualizados: [],
+            asientoReferenceIds: [],
           });
-
-          if (!producto) {
-            preciosOmitidos++;
-            continue;
-          }
-
-          const existePrecio = await tx.precioProducto.findFirst({
-            where: { productoId: producto.id, meses: precio.meses },
-            select: { id: true, meses: true, precio: true, activo: true },
-          });
-
-          if (existePrecio) {
-            const seActualiza = articulosPorCodigo.get(precio.codigoProducto);
-            if (seActualiza) {
-              const precioActualizado = await tx.precioProducto.update({
-                where: { id: existePrecio.id },
-                data: {
-                  precio: precio.precio,
-                  activo: precio.activo !== 'NO',
-                },
-              });
-              registrosInventario
-                .get(precio.codigoProducto)
-                ?.preciosActualizados.push({
-                  id: existePrecio.id,
-                  meses: existePrecio.meses,
-                  antes: {
-                    precio: Number(existePrecio.precio),
-                    activo: existePrecio.activo,
-                  },
-                  despues: {
-                    precio: Number(precioActualizado.precio),
-                    activo: precioActualizado.activo,
-                  },
-                });
-              preciosActualizados++;
-            } else {
-              preciosOmitidos++;
-            }
-            continue;
-          }
-
-          const precioCreado = await tx.precioProducto.create({
-            data: {
-              productoId: producto.id,
-              meses: precio.meses,
-              precio: precio.precio,
-              activo: precio.activo !== 'NO',
-            },
-          });
-          registrosInventario.get(precio.codigoProducto)?.preciosCreados.push({
-            id: precioCreado.id,
-            meses: Number(precioCreado.meses),
-            despues: {
-              precio: Number(precioCreado.precio),
-              activo: precioCreado.activo,
-            },
-          });
-          preciosCreados++;
-          // El precio de contado se guarda como una opción de 0 meses.
-          if (Number(precio.meses) === 0) preciosContadoCreados++;
+          continue;
         }
 
-        const lote = await tx.importacionLote.create({
+        const creado = await tx.producto.create({
           data: {
-            tipo: 'INVENTARIO',
-            estado: 'CONFIRMADO',
-            nombreArchivo: resultado.archivo,
-            totalFilas: resultado.resumen.totalFilas,
-            filasValidas: resultado.resumen.filasValidas,
-            filasConError: resultado.resumen.filasConError,
-            advertencias: resultado.resumen.advertencias,
-            resumen: {
-              ...resultado.resumen,
-              ...(apertura ? {
-                expedienteHistoricoId: apertura.expedienteId,
-                existenciasDeApertura: true,
-                fechaCorte: apertura.fechaCorte,
-              } : {}),
-              creado: {
-                articulos: articulosCreados,
-                precios: preciosCreados,
-                inventario: [...registrosInventario.values()].filter(
-                  (registro) =>
-                    registro.accion !== 'EXISTENTE' ||
-                    registro.preciosCreados.length > 0,
-                ),
-              },
-            },
-            creadoPorId,
-            confirmadoEn: new Date(),
+            codigo: art.codigo,
+            nombre: art.nombre,
+            descripcion: art.descripcion || null,
+            categoria: art.categoria,
+            categoriaId: idCategoria(art.categoria),
+            marca: art.marca || null,
+            modelo: art.modelo || null,
+            costo: art.costo,
+            stock: art.stock ?? 0,
+            stockMinimo: art.stockMinimo ?? 0,
+            activo: art.activo !== 'NO',
           },
         });
-        loteId = lote.id;
+
+        const asientoReferenceId = `IMP-INV-${randomUUID()}`;
+        await this.asentarInventario(tx, {
+          apertura: !!apertura,
+          codigo: art.codigo,
+          unidades: Number(art.stock ?? 0),
+          costoUnitario: Number(art.costo || 0),
+          usuarioId: creadoPorId,
+          referenceId: asientoReferenceId,
+        });
+
+        registrosInventario.set(art.codigo, {
+          productoId: creado.id,
+          codigo: art.codigo,
+          nombre: art.nombre,
+          accion: 'CREADO',
+          despues: snapshotProducto(creado),
+          preciosCreados: [],
+          preciosActualizados: [],
+          asientoReferenceIds:
+            Number(art.stock ?? 0) > 0 && Number(art.costo || 0) > 0
+              ? [asientoReferenceId]
+              : [],
+        });
+
+        articulosCreados++;
+      }
+
+      // Crear precios (idempotencia por código + meses)
+      for (const precio of precios) {
+        // Ver la nota del bucle de articulos: el parser ya rechazo la fila si faltan.
+        if (precio.meses === null || precio.precio === null) continue;
+        const producto = await tx.producto.findUnique({
+          where: { codigo: precio.codigoProducto },
+          select: { id: true },
+        });
+
+        if (!producto) {
+          preciosOmitidos++;
+          continue;
+        }
+
+        const existePrecio = await tx.precioProducto.findFirst({
+          where: { productoId: producto.id, meses: precio.meses },
+          select: { id: true, meses: true, precio: true, activo: true },
+        });
+
+        if (existePrecio) {
+          const seActualiza = articulosPorCodigo.get(precio.codigoProducto);
+          if (seActualiza) {
+            const precioActualizado = await tx.precioProducto.update({
+              where: { id: existePrecio.id },
+              data: {
+                precio: precio.precio,
+                activo: precio.activo !== 'NO',
+              },
+            });
+            registrosInventario
+              .get(precio.codigoProducto)
+              ?.preciosActualizados.push({
+                id: existePrecio.id,
+                meses: existePrecio.meses,
+                antes: {
+                  precio: Number(existePrecio.precio),
+                  activo: existePrecio.activo,
+                },
+                despues: {
+                  precio: Number(precioActualizado.precio),
+                  activo: precioActualizado.activo,
+                },
+              });
+            preciosActualizados++;
+          } else {
+            preciosOmitidos++;
+          }
+          continue;
+        }
+
+        const precioCreado = await tx.precioProducto.create({
+          data: {
+            productoId: producto.id,
+            meses: precio.meses,
+            precio: precio.precio,
+            activo: precio.activo !== 'NO',
+          },
+        });
+        registrosInventario.get(precio.codigoProducto)?.preciosCreados.push({
+          id: precioCreado.id,
+          meses: Number(precioCreado.meses),
+          despues: {
+            precio: Number(precioCreado.precio),
+            activo: precioCreado.activo,
+          },
+        });
+        preciosCreados++;
+        // El precio de contado se guarda como una opción de 0 meses.
+        if (Number(precio.meses) === 0) preciosContadoCreados++;
+      }
+
+      const lote = await tx.importacionLote.create({
+        data: {
+          tipo: 'INVENTARIO',
+          estado: 'CONFIRMADO',
+          nombreArchivo: resultado.archivo,
+          totalFilas: resultado.resumen.totalFilas,
+          filasValidas: resultado.resumen.filasValidas,
+          filasConError: resultado.resumen.filasConError,
+          advertencias: resultado.resumen.advertencias,
+          resumen: {
+            ...resultado.resumen,
+            ...(apertura
+              ? {
+                  expedienteHistoricoId: apertura.expedienteId,
+                  existenciasDeApertura: true,
+                  fechaCorte: apertura.fechaCorte,
+                }
+              : {}),
+            creado: {
+              articulos: articulosCreados,
+              precios: preciosCreados,
+              inventario: [...registrosInventario.values()].filter(
+                (registro) =>
+                  registro.accion !== 'EXISTENTE' ||
+                  registro.preciosCreados.length > 0,
+              ),
+            },
+          },
+          creadoPorId,
+          confirmadoEn: new Date(),
+        },
+      });
+      loteId = lote.id;
     };
     if (apertura) await ejecutar(apertura.tx);
     else if (txIntegral) await ejecutar(txIntegral);
-    else await this.prisma.$transaction(ejecutar, { maxWait: 60_000, timeout: 600_000 });
+    else
+      await this.prisma.$transaction(ejecutar, {
+        maxWait: 60_000,
+        timeout: 600_000,
+      });
 
     if (articulosActualizados > 0) {
       mensajes.push(
@@ -1834,7 +1971,9 @@ export class ImportacionesService {
     }
 
     if (resultado.modoHistorico) {
-      throw new BadRequestException('Esta cartera histórica debe confirmarse desde su expediente aislado. No autoriza cobranza.');
+      throw new BadRequestException(
+        'Esta cartera histórica debe confirmarse desde su expediente aislado. No autoriza cobranza.',
+      );
     }
     // 2. Bloquear si hay errores
     if (resultado.errores.length > 0) {
@@ -1870,10 +2009,22 @@ export class ImportacionesService {
     historico?: ContextoPersistenciaHistorica,
     txIntegral?: TransaccionPrisma,
   ) {
-    if (resultado.errores.length > 0 || (historico && (
-      resultado.clientes?.some(cli => cli.esActualizacion || !historico.documentos.has(cli.cc)) ||
-      resultado.creditos?.some(cred => cred.esActualizacion || cred.tipoCarga !== 'HISTORICA' || cred.descontarCaja !== 'NO')
-    ))) throw new BadRequestException('La cartera contiene filas no admitidas para esta confirmación.');
+    if (
+      resultado.errores.length > 0 ||
+      (historico &&
+        (resultado.clientes?.some(
+          (cli) => cli.esActualizacion || !historico.documentos.has(cli.cc),
+        ) ||
+          resultado.creditos?.some(
+            (cred) =>
+              cred.esActualizacion ||
+              cred.tipoCarga !== 'HISTORICA' ||
+              cred.descontarCaja !== 'NO',
+          )))
+    )
+      throw new BadRequestException(
+        'La cartera contiene filas no admitidas para esta confirmación.',
+      );
     const clientes = resultado.clientes ?? [];
 
     // Mapeo de NivelRiesgo (operativo a Prisma)
@@ -1914,876 +2065,899 @@ export class ImportacionesService {
     let loteId = '';
 
     const ejecutar = async (tx: TransaccionPrisma) => {
-          /**
-           * Traduccion `numero de amarre del archivo -> cedula guardada`.
-           *
-           * Hace falta porque en la plantilla la columna de cedula puede traer un numero
-           * corto (1, 2, 3…) que solo une las filas entre si, y el sistema le pone una
-           * cedula PROVISIONAL al crear el cliente. Los creditos del archivo apuntan al
-           * cliente por ese numero, asi que sin esta tabla quedarian colgados.
-           *
-           * Se llena tambien con las cedulas de verdad (se traducen a si mismas) para que
-           * la busqueda del credito sea una sola, sin ramas.
-           */
-          const clientePorAmarre = new Map<string, string>();
+      /**
+       * Traduccion `numero de amarre del archivo -> cedula guardada`.
+       *
+       * Hace falta porque en la plantilla la columna de cedula puede traer un numero
+       * corto (1, 2, 3…) que solo une las filas entre si, y el sistema le pone una
+       * cedula PROVISIONAL al crear el cliente. Los creditos del archivo apuntan al
+       * cliente por ese numero, asi que sin esta tabla quedarian colgados.
+       *
+       * Se llena tambien con las cedulas de verdad (se traducen a si mismas) para que
+       * la busqueda del credito sea una sola, sin ramas.
+       */
+      const clientePorAmarre = new Map<string, string>();
 
-          for (const cli of clientes) {
-            // Idempotencia por DNI o código
-            // Se busca sin filtrar por eliminadoEn a proposito: si la cedula
-            // ya existe pero el cliente estaba borrado, hay que darse cuenta.
-            // Con un numero de amarre NO se busca por `dni`: la cedula guardada es la
-            // provisional, no el "1" del archivo. Buscar por dni ahi encontraria a
-            // cualquier cliente que de verdad tenga la cedula 1.
-            const esAmarre = esMarcadorDeCedula(cli.cc) || esReferenciaHistoricaCliente(cli.cc);
-            const documentoHistorico = historico?.documentos.get(cli.cc);
-            const dniOriginal = historico ? documentoHistorico : esAmarre ? null : cli.cc;
-            const existente = await tx.cliente.findFirst({
-              where: {
-                OR: [
-                  ...(dniOriginal ? [{ dni: dniOriginal }] : []),
-                  { codigo: cli.codigoImp },
-                  { idempotencyKey: cli.codigoImp },
-                ],
-              },
-              select: { id: true, eliminadoEn: true, dni: true },
-            });
+      for (const cli of clientes) {
+        // Idempotencia por DNI o código
+        // Se busca sin filtrar por eliminadoEn a proposito: si la cedula
+        // ya existe pero el cliente estaba borrado, hay que darse cuenta.
+        // Con un numero de amarre NO se busca por `dni`: la cedula guardada es la
+        // provisional, no el "1" del archivo. Buscar por dni ahi encontraria a
+        // cualquier cliente que de verdad tenga la cedula 1.
+        const esAmarre =
+          esMarcadorDeCedula(cli.cc) || esReferenciaHistoricaCliente(cli.cc);
+        const documentoHistorico = historico?.documentos.get(cli.cc);
+        const dniOriginal = historico
+          ? documentoHistorico
+          : esAmarre
+            ? null
+            : cli.cc;
+        const existente = await tx.cliente.findFirst({
+          where: {
+            OR: [
+              ...(dniOriginal ? [{ dni: dniOriginal }] : []),
+              { codigo: cli.codigoImp },
+              { idempotencyKey: cli.codigoImp },
+            ],
+          },
+          select: { id: true, eliminadoEn: true, dni: true },
+        });
 
-            // Un cliente borrado que vuelve a aparecer en una importacion se
-            // reactiva. Antes se contaba como "omitido" y se seguia de largo:
-            // los creditos de la fila terminaban colgados de un cliente borrado,
-            // asi que salian en mora pero su perfil daba 404 y no aparecia en el
-            // listado. Si se esta importando con creditos vivos, el cliente esta
-            // vivo.
-            if (historico && existente) {
-              throw new BadRequestException(`Ya existe un cliente para la referencia de la fila ${cli.fila}; vincúlelo antes de continuar.`);
-            }
-            if (existente?.eliminadoEn) {
-              await tx.cliente.update({
-                where: { id: existente.id },
-                data: { eliminadoEn: null },
-              });
-            }
+        // Un cliente borrado que vuelve a aparecer en una importacion se
+        // reactiva. Antes se contaba como "omitido" y se seguia de largo:
+        // los creditos de la fila terminaban colgados de un cliente borrado,
+        // asi que salian en mora pero su perfil daba 404 y no aparecia en el
+        // listado. Si se esta importando con creditos vivos, el cliente esta
+        // vivo.
+        if (historico && existente) {
+          throw new BadRequestException(
+            `Ya existe un cliente para la referencia de la fila ${cli.fila}; vincúlelo antes de continuar.`,
+          );
+        }
+        if (existente?.eliminadoEn) {
+          await tx.cliente.update({
+            where: { id: existente.id },
+            data: { eliminadoEn: null },
+          });
+        }
 
-            if (cli.esActualizacion) {
-              if (!existente) {
-                clientesOmitidos++;
-                continue;
-              }
-
-              // Solo se sobreescribe lo que trae el archivo: una columna vacía en el
-              // Excel no borra el dato que ya tiene el cliente.
-              const cambios: Record<string, unknown> = {
-                nombres: cli.nombres,
-                apellidos: cli.apellidos,
-                telefono: cli.telefono,
-                nivelRiesgo: mapNivelRiesgo(cli.nivelRiesgo),
-              };
-
-              const opcionales: Array<[string, string]> = [
-                ['correo', cli.correo],
-                ['direccion', cli.direccion],
-                ['referencia', cli.referencia],
-                ['referencia1Nombre', cli.referencia1Nombre],
-                ['referencia1Telefono', cli.referencia1Telefono],
-                ['referencia2Nombre', cli.referencia2Nombre],
-                ['referencia2Telefono', cli.referencia2Telefono],
-              ];
-              opcionales.forEach(([campo, valor]) => {
-                if (valor) cambios[campo] = valor;
-              });
-
-              await tx.cliente.update({
-                where: { id: existente.id },
-                data: cambios,
-              });
-
-              clientesActualizados++;
-              idsClientesActualizados.push(existente.id);
-              clientesPorAsignar.push({
-                clienteId: existente.id,
-                rutaCodigo: cli.rutaCodigo,
-              });
-              continue;
-            }
-
-            if (existente) {
-              // Aunque no se cree nada, el credito de este archivo tiene que encontrarlo.
-              clientePorAmarre.set(cli.cc, existente.id);
-              clientesOmitidos++;
-              continue;
-            }
-
-            const dniAGuardar = dniOriginal ?? null;
-
-            const clienteCreado = await tx.cliente.create({
-              data: {
-                codigo: cli.codigoImp || cli.cc, // Fallback si no viene algo único
-                idempotencyKey: cli.codigoImp, // Usamos el código importación del excel
-                dni: dniAGuardar,
-                nombres: cli.nombres,
-                apellidos: cli.apellidos,
-                correo: cli.correo || null,
-                telefono: cli.telefono,
-                direccion: cli.direccion || null,
-                referencia: cli.referencia || null,
-                referencia1Nombre: cli.referencia1Nombre || null,
-                referencia1Telefono: cli.referencia1Telefono || null,
-                referencia2Nombre: cli.referencia2Nombre || null,
-                referencia2Telefono: cli.referencia2Telefono || null,
-                nivelRiesgo: mapNivelRiesgo(cli.nivelRiesgo),
-                creadoPorId,
-                estadoAprobacion: 'APROBADO',
-                aprobadoPorId: creadoPorId,
-                // Si la ruta viene en el excel y es válida, deberíamos asignarla?
-                // Por el momento lo agregamos simple si aplica.
-              },
-            });
-            clientePorAmarre.set(cli.cc, clienteCreado.id);
-            clientesCreados++;
-            idsClientesCreados.push(clienteCreado.id);
-            clientesPorAsignar.push({
-              clienteId: clienteCreado.id,
-              rutaCodigo: cli.rutaCodigo,
-            });
+        if (cli.esActualizacion) {
+          if (!existente) {
+            clientesOmitidos++;
+            continue;
           }
 
-          // Asignación a ruta. La ruta la llevan los créditos, así que aquí
-          // solo se deja lista la asignación de la ruta que trae el archivo;
-          // las de otras rutas se recalculan al final, cuando ya se sabe qué
-          // créditos quedaron en cada una.
-          const clientesConRuta = new Map<string, string>();
-          /*
-           * Los que se quedan sin ruta, y por que.
-           *
-           * Aqui habia dos `continue` en silencio: la fila que no trae codigo
-           * de ruta y el codigo que no existe en el sistema. En los dos casos
-           * el cliente se queda sin asignacion y, mas abajo, sus creditos se
-           * crean SIN `rutaId` —porque solo se les pone la ruta a los que
-           * estan en `clientesConRuta`—.
-           *
-           * Un credito sin ruta no entra en la jornada de nadie: existe,
-           * devenga mora y nadie va a cobrarlo. Medido en la base de
-           * desarrollo: 25 de 60 creditos vivos sin ruta, y cinco clientes con
-           * 8, 4, 4, 3 y 3 creditos cada uno sin una sola, la mayoria ya
-           * EN_MORA.
-           *
-           * No se corta la importacion por esto —los datos del cliente sirven
-           * igual y cortar un lote entero por una fila es peor—, pero deja de
-           * ser invisible: va en el informe, con el motivo y con que hacer.
-           */
-          const clientesSinRutaPorFila: string[] = [];
-          const clientesConCodigoDeRutaDesconocido: string[] = [];
+          // Solo se sobreescribe lo que trae el archivo: una columna vacía en el
+          // Excel no borra el dato que ya tiene el cliente.
+          const cambios: Record<string, unknown> = {
+            nombres: cli.nombres,
+            apellidos: cli.apellidos,
+            telefono: cli.telefono,
+            nivelRiesgo: mapNivelRiesgo(cli.nivelRiesgo),
+          };
 
-          for (const asignacion of clientesPorAsignar) {
-            if (!asignacion.rutaCodigo) {
-              clientesSinRutaPorFila.push(asignacion.clienteId);
-              continue;
-            }
-
-            const ruta = await tx.ruta.findFirst({
-              where: { codigo: asignacion.rutaCodigo, eliminadoEn: null },
-              select: { id: true, cobradorId: true },
-            });
-
-            if (!ruta) {
-              clientesConCodigoDeRutaDesconocido.push(asignacion.rutaCodigo);
-              continue;
-            }
-
-            clientesConRuta.set(asignacion.clienteId, ruta.id);
-
-            const yaAsignado = await tx.asignacionRuta.findFirst({
-              where: {
-                clienteId: asignacion.clienteId,
-                rutaId: ruta.id,
-                fechaEspecifica: null,
-              },
-              select: { id: true },
-            });
-
-            if (yaAsignado) {
-              await tx.asignacionRuta.update({
-                where: { id: yaAsignado.id },
-                data: { activa: true, cobradorId: ruta.cobradorId },
-              });
-            } else {
-              await tx.asignacionRuta.create({
-                data: {
-                  rutaId: ruta.id,
-                  clienteId: asignacion.clienteId,
-                  cobradorId: ruta.cobradorId,
-                  activa: true,
-                },
-              });
-            }
-
-            clientesAsignadosARuta++;
-          }
-
-          // V2.3 usa CAJA-OFICINA como caja institucional para importaciones administrativas.
-          // La resolución por caja de ruta queda pendiente para una fase posterior.
-          const cajaOficina = await tx.caja.findFirst({
-            where: { codigo: 'CAJA-OFICINA' },
+          const opcionales: Array<[string, string]> = [
+            ['correo', cli.correo],
+            ['direccion', cli.direccion],
+            ['referencia', cli.referencia],
+            ['referencia1Nombre', cli.referencia1Nombre],
+            ['referencia1Telefono', cli.referencia1Telefono],
+            ['referencia2Nombre', cli.referencia2Nombre],
+            ['referencia2Telefono', cli.referencia2Telefono],
+          ];
+          opcionales.forEach(([campo, valor]) => {
+            if (valor) cambios[campo] = valor;
           });
 
-          let saldoDisponibleCajaOficina = cajaOficina
-            ? Number(cajaOficina.saldoActual || 0)
-            : 0;
+          await tx.cliente.update({
+            where: { id: existente.id },
+            data: cambios,
+          });
 
-          // Procesar créditos
-          const creditos = resultado.creditos ?? [];
-          const roundMoney = (value: number) => pesos(value);
-          const hayCreditoOperativoEfectivo = creditos.some(
-            (cred) =>
-              cred.tipoCarga === 'OPERATIVA' &&
-              cred.descontarCaja === 'SI' &&
-              cred.tipoPrestamo === 'EFECTIVO',
-          );
+          clientesActualizados++;
+          idsClientesActualizados.push(existente.id);
+          clientesPorAsignar.push({
+            clienteId: existente.id,
+            rutaCodigo: cli.rutaCodigo,
+          });
+          continue;
+        }
 
-          if (hayCreditoOperativoEfectivo) {
+        if (existente) {
+          // Aunque no se cree nada, el credito de este archivo tiene que encontrarlo.
+          clientePorAmarre.set(cli.cc, existente.id);
+          clientesOmitidos++;
+          continue;
+        }
+
+        const dniAGuardar = dniOriginal ?? null;
+
+        const clienteCreado = await tx.cliente.create({
+          data: {
+            codigo: cli.codigoImp || cli.cc, // Fallback si no viene algo único
+            idempotencyKey: cli.codigoImp, // Usamos el código importación del excel
+            dni: dniAGuardar,
+            nombres: cli.nombres,
+            apellidos: cli.apellidos,
+            correo: cli.correo || null,
+            telefono: cli.telefono,
+            direccion: cli.direccion || null,
+            referencia: cli.referencia || null,
+            referencia1Nombre: cli.referencia1Nombre || null,
+            referencia1Telefono: cli.referencia1Telefono || null,
+            referencia2Nombre: cli.referencia2Nombre || null,
+            referencia2Telefono: cli.referencia2Telefono || null,
+            nivelRiesgo: mapNivelRiesgo(cli.nivelRiesgo),
+            creadoPorId,
+            estadoAprobacion: 'APROBADO',
+            aprobadoPorId: creadoPorId,
+            // Si la ruta viene en el excel y es válida, deberíamos asignarla?
+            // Por el momento lo agregamos simple si aplica.
+          },
+        });
+        clientePorAmarre.set(cli.cc, clienteCreado.id);
+        clientesCreados++;
+        idsClientesCreados.push(clienteCreado.id);
+        clientesPorAsignar.push({
+          clienteId: clienteCreado.id,
+          rutaCodigo: cli.rutaCodigo,
+        });
+      }
+
+      // Asignación a ruta. La ruta la llevan los créditos, así que aquí
+      // solo se deja lista la asignación de la ruta que trae el archivo;
+      // las de otras rutas se recalculan al final, cuando ya se sabe qué
+      // créditos quedaron en cada una.
+      const clientesConRuta = new Map<string, string>();
+      /*
+       * Los que se quedan sin ruta, y por que.
+       *
+       * Aqui habia dos `continue` en silencio: la fila que no trae codigo
+       * de ruta y el codigo que no existe en el sistema. En los dos casos
+       * el cliente se queda sin asignacion y, mas abajo, sus creditos se
+       * crean SIN `rutaId` —porque solo se les pone la ruta a los que
+       * estan en `clientesConRuta`—.
+       *
+       * Un credito sin ruta no entra en la jornada de nadie: existe,
+       * devenga mora y nadie va a cobrarlo. Medido en la base de
+       * desarrollo: 25 de 60 creditos vivos sin ruta, y cinco clientes con
+       * 8, 4, 4, 3 y 3 creditos cada uno sin una sola, la mayoria ya
+       * EN_MORA.
+       *
+       * No se corta la importacion por esto —los datos del cliente sirven
+       * igual y cortar un lote entero por una fila es peor—, pero deja de
+       * ser invisible: va en el informe, con el motivo y con que hacer.
+       */
+      const clientesSinRutaPorFila: string[] = [];
+      const clientesConCodigoDeRutaDesconocido: string[] = [];
+
+      for (const asignacion of clientesPorAsignar) {
+        if (!asignacion.rutaCodigo) {
+          clientesSinRutaPorFila.push(asignacion.clienteId);
+          continue;
+        }
+
+        const ruta = await tx.ruta.findFirst({
+          where: { codigo: asignacion.rutaCodigo, eliminadoEn: null },
+          select: { id: true, cobradorId: true },
+        });
+
+        if (!ruta) {
+          clientesConCodigoDeRutaDesconocido.push(asignacion.rutaCodigo);
+          continue;
+        }
+
+        clientesConRuta.set(asignacion.clienteId, ruta.id);
+
+        const yaAsignado = await tx.asignacionRuta.findFirst({
+          where: {
+            clienteId: asignacion.clienteId,
+            rutaId: ruta.id,
+            fechaEspecifica: null,
+          },
+          select: { id: true },
+        });
+
+        if (yaAsignado) {
+          await tx.asignacionRuta.update({
+            where: { id: yaAsignado.id },
+            data: { activa: true, cobradorId: ruta.cobradorId },
+          });
+        } else {
+          await tx.asignacionRuta.create({
+            data: {
+              rutaId: ruta.id,
+              clienteId: asignacion.clienteId,
+              cobradorId: ruta.cobradorId,
+              activa: true,
+            },
+          });
+        }
+
+        clientesAsignadosARuta++;
+      }
+
+      // V2.3 usa CAJA-OFICINA como caja institucional para importaciones administrativas.
+      // La resolución por caja de ruta queda pendiente para una fase posterior.
+      const cajaOficina = await tx.caja.findFirst({
+        where: { codigo: 'CAJA-OFICINA' },
+      });
+
+      let saldoDisponibleCajaOficina = cajaOficina
+        ? Number(cajaOficina.saldoActual || 0)
+        : 0;
+
+      // Procesar créditos
+      const creditos = resultado.creditos ?? [];
+      const roundMoney = (value: number) => pesos(value);
+      const hayCreditoOperativoEfectivo = creditos.some(
+        (cred) =>
+          cred.tipoCarga === 'OPERATIVA' &&
+          cred.descontarCaja === 'SI' &&
+          cred.tipoPrestamo === 'EFECTIVO',
+      );
+
+      if (hayCreditoOperativoEfectivo) {
+        mensajes.push(
+          'V2.3 usa CAJA-OFICINA como caja institucional para créditos operativos importados.',
+        );
+      }
+
+      // ── Que combinaciones de credito sabe importar el sistema ────────────
+      //
+      // Dos columnas del Excel deciden si el credito mueve plata:
+      //
+      //   tipo_carga               -> solo fija el valor POR DEFECTO de la
+      //                               siguiente columna. No decide nada por
+      //                               si sola. OPERATIVA no quiere decir que
+      //                               el dinero salga hoy: puede ser un
+      //                               credito que ya venia funcionando.
+      //   descontar_dinero_de_caja -> esta si decide. Es la que dice si hay
+      //                               que sacar el desembolso de la caja.
+      //
+      // De ahi salen tres casos soportados:
+      //
+      //   HISTORICA + NO       -> solo se registra la deuda. La plata salio
+      //                           antes de que existiera el sistema, asi que
+      //                           tocar la caja hoy la descuadraria.
+      //   OPERATIVA + SI + EFECTIVO -> desembolso real: sale de CAJA-OFICINA.
+      //   OPERATIVA + ARTICULO      -> entrega mercancia, no efectivo:
+      //                           descuenta stock y registra la venta.
+      //
+      // OPERATIVA + NO (credito ya operando que no debe mover caja) todavia
+      // no esta implementado: esas filas se saltan y se avisan abajo.
+      for (const cred of creditos) {
+        // Igual que en los bucles de inventario: el parser ya rechazo la fila si la
+        // fecha del credito falta o la frecuencia no es una de las cuatro, y este
+        // metodo se niega a confirmar cuando `resultado.errores` trae algo. La guarda
+        // no se cumple nunca; esta para que el tipo diga la verdad sin castear.
+        if (!cred.fechaCredito) continue;
+        if (!esFrecuenciaPago(cred.frecuenciaPago)) continue;
+        const fechaCredito = cred.fechaCredito;
+        const frecuenciaPago = cred.frecuenciaPago;
+        // La cuota inicial es opcional de verdad: sin ella es cero.
+        const cuotaInicial = cred.cuotaInicial ?? 0;
+        const isHistorica =
+          cred.tipoCarga === 'HISTORICA' && cred.descontarCaja === 'NO';
+        const isOperativaEfectivo =
+          cred.tipoCarga === 'OPERATIVA' &&
+          cred.descontarCaja === 'SI' &&
+          cred.tipoPrestamo === 'EFECTIVO';
+        // Un crédito de artículo entrega mercancía, no efectivo: descuenta
+        // stock y registra la venta, en vez de desembolsar de la caja.
+        const isOperativaArticulo =
+          cred.tipoCarga === 'OPERATIVA' && cred.tipoPrestamo === 'ARTICULO';
+
+        if (!isHistorica && !isOperativaEfectivo && !isOperativaArticulo) {
+          creditosNoSoportados++;
+          if (cred.tipoCarga === 'OPERATIVA' && cred.descontarCaja === 'NO') {
             mensajes.push(
-              'V2.3 usa CAJA-OFICINA como caja institucional para créditos operativos importados.',
+              `Fila ${cred.fila}: La importación operativa sin afectación de caja se implementará en una fase posterior.`,
+            );
+          }
+          continue;
+        }
+
+        if (isOperativaEfectivo && cuotaInicial > 0) {
+          creditosNoSoportados++;
+          mensajes.push(
+            `Fila ${cred.fila}: La cuota inicial en créditos operativos de efectivo aún no está soportada.`,
+          );
+          continue;
+        }
+
+        // Idempotencia de préstamo
+        const prestamoExistente = await tx.prestamo.findFirst({
+          where: {
+            OR: [
+              { numeroPrestamo: cred.numeroPrestamo },
+              { idempotencyKey: cred.codigoImp },
+            ],
+          },
+          select: { id: true, cantidadCuotas: true },
+        });
+
+        if (!cred.esActualizacion && prestamoExistente) {
+          creditosOmitidos++;
+          continue;
+        }
+
+        // Buscar cliente. `cedulaPorAmarre` traduce el numero del archivo a la cedula
+        // que de verdad quedo guardada: si el cliente se creo con cedula provisional,
+        // buscarlo por el "1" del archivo no lo encontraria.
+        const clienteId = clientePorAmarre.get(cred.ccCliente);
+        if (historico && !clienteId)
+          throw new BadRequestException(
+            `La referencia de cliente para la fila ${cred.fila} no se resolvió.`,
+          );
+        const cliente = await tx.cliente.findUnique({
+          where: clienteId
+            ? { id: clienteId }
+            : esReferenciaClienteRegistrado(cred.ccCliente)
+              ? {
+                  codigo: cred.ccCliente.slice(4),
+                  AND: { dni: null },
+                  eliminadoEn: null,
+                }
+              : { dni: cred.ccCliente },
+          select: { id: true },
+        });
+
+        if (!cliente) {
+          // El cliente debería existir si pasó la validación, si no, omitimos por seguridad
+          creditosOmitidos++;
+          continue;
+        }
+
+        if (isOperativaEfectivo) {
+          if (!cajaOficina) {
+            throw new BadRequestException(
+              'No se encontró la caja institucional CAJA-OFICINA para desembolsos importados.',
+            );
+          }
+          if (!cajaOficina.activa) {
+            throw new BadRequestException(
+              'La caja CAJA-OFICINA no está activa.',
+            );
+          }
+          const montoDesembolso = Number(cred.monto);
+          if (saldoDisponibleCajaOficina < montoDesembolso) {
+            throw new BadRequestException(
+              `La caja CAJA-OFICINA no tiene saldo suficiente para confirmar el crédito operativo (Fila ${cred.fila}). Saldo disponible: ${saldoDisponibleCajaOficina}, Monto: ${montoDesembolso}`,
             );
           }
 
-          // ── Que combinaciones de credito sabe importar el sistema ────────────
-          //
-          // Dos columnas del Excel deciden si el credito mueve plata:
-          //
-          //   tipo_carga               -> solo fija el valor POR DEFECTO de la
-          //                               siguiente columna. No decide nada por
-          //                               si sola. OPERATIVA no quiere decir que
-          //                               el dinero salga hoy: puede ser un
-          //                               credito que ya venia funcionando.
-          //   descontar_dinero_de_caja -> esta si decide. Es la que dice si hay
-          //                               que sacar el desembolso de la caja.
-          //
-          // De ahi salen tres casos soportados:
-          //
-          //   HISTORICA + NO       -> solo se registra la deuda. La plata salio
-          //                           antes de que existiera el sistema, asi que
-          //                           tocar la caja hoy la descuadraria.
-          //   OPERATIVA + SI + EFECTIVO -> desembolso real: sale de CAJA-OFICINA.
-          //   OPERATIVA + ARTICULO      -> entrega mercancia, no efectivo:
-          //                           descuenta stock y registra la venta.
-          //
-          // OPERATIVA + NO (credito ya operando que no debe mover caja) todavia
-          // no esta implementado: esas filas se saltan y se avisan abajo.
-          for (const cred of creditos) {
-            // Igual que en los bucles de inventario: el parser ya rechazo la fila si la
-            // fecha del credito falta o la frecuencia no es una de las cuatro, y este
-            // metodo se niega a confirmar cuando `resultado.errores` trae algo. La guarda
-            // no se cumple nunca; esta para que el tipo diga la verdad sin castear.
-            if (!cred.fechaCredito) continue;
-            if (!esFrecuenciaPago(cred.frecuenciaPago)) continue;
-            const fechaCredito = cred.fechaCredito;
-            const frecuenciaPago = cred.frecuenciaPago;
-            // La cuota inicial es opcional de verdad: sin ella es cero.
-            const cuotaInicial = cred.cuotaInicial ?? 0;
-            const isHistorica =
-              cred.tipoCarga === 'HISTORICA' && cred.descontarCaja === 'NO';
-            const isOperativaEfectivo =
-              cred.tipoCarga === 'OPERATIVA' &&
-              cred.descontarCaja === 'SI' &&
-              cred.tipoPrestamo === 'EFECTIVO';
-            // Un crédito de artículo entrega mercancía, no efectivo: descuenta
-            // stock y registra la venta, en vez de desembolsar de la caja.
-            const isOperativaArticulo =
-              cred.tipoCarga === 'OPERATIVA' &&
-              cred.tipoPrestamo === 'ARTICULO';
+          // Solo control acumulado para validar el lote completo.
+          // El movimiento real de caja lo hace ledgerService.registrarDesembolso()
+          // dentro de esta misma transacción mediante cajaDelta.
+          saldoDisponibleCajaOficina = roundMoney(
+            saldoDisponibleCajaOficina - montoDesembolso,
+          );
+        }
 
-            if (!isHistorica && !isOperativaEfectivo && !isOperativaArticulo) {
-              creditosNoSoportados++;
-              if (
-                cred.tipoCarga === 'OPERATIVA' &&
-                cred.descontarCaja === 'NO'
-              ) {
-                mensajes.push(
-                  `Fila ${cred.fila}: La importación operativa sin afectación de caja se implementará en una fase posterior.`,
-                );
-              }
-              continue;
-            }
+        let productoId: string | undefined;
+        let precioProductoId: string | undefined;
+        let precioVentaArticulo: number | undefined;
+        let costoArticulo: number | undefined;
+        let margenArticulo: number | undefined;
 
-            if (isOperativaEfectivo && cuotaInicial > 0) {
-              creditosNoSoportados++;
-              mensajes.push(
-                `Fila ${cred.fila}: La cuota inicial en créditos operativos de efectivo aún no está soportada.`,
-              );
-              continue;
-            }
-
-            // Idempotencia de préstamo
-            const prestamoExistente = await tx.prestamo.findFirst({
-              where: {
-                OR: [
-                  { numeroPrestamo: cred.numeroPrestamo },
-                  { idempotencyKey: cred.codigoImp },
-                ],
-              },
-              select: { id: true, cantidadCuotas: true },
-            });
-
-            if (!cred.esActualizacion && prestamoExistente) {
-              creditosOmitidos++;
-              continue;
-            }
-
-            // Buscar cliente. `cedulaPorAmarre` traduce el numero del archivo a la cedula
-            // que de verdad quedo guardada: si el cliente se creo con cedula provisional,
-            // buscarlo por el "1" del archivo no lo encontraria.
-            const clienteId = clientePorAmarre.get(cred.ccCliente);
-            if (historico && !clienteId) throw new BadRequestException(`La referencia de cliente para la fila ${cred.fila} no se resolvió.`);
-            const cliente = await tx.cliente.findUnique({
-              where: clienteId ? { id: clienteId } : esReferenciaClienteRegistrado(cred.ccCliente)
-                ? { codigo: cred.ccCliente.slice(4), AND: { dni: null }, eliminadoEn: null }
-                : { dni: cred.ccCliente },
-              select: { id: true },
-            });
-
-            if (!cliente) {
-              // El cliente debería existir si pasó la validación, si no, omitimos por seguridad
-              creditosOmitidos++;
-              continue;
-            }
-
-            if (isOperativaEfectivo) {
-              if (!cajaOficina) {
-                throw new BadRequestException(
-                  'No se encontró la caja institucional CAJA-OFICINA para desembolsos importados.',
-                );
-              }
-              if (!cajaOficina.activa) {
-                throw new BadRequestException(
-                  'La caja CAJA-OFICINA no está activa.',
-                );
-              }
-              const montoDesembolso = Number(cred.monto);
-              if (saldoDisponibleCajaOficina < montoDesembolso) {
-                throw new BadRequestException(
-                  `La caja CAJA-OFICINA no tiene saldo suficiente para confirmar el crédito operativo (Fila ${cred.fila}). Saldo disponible: ${saldoDisponibleCajaOficina}, Monto: ${montoDesembolso}`,
-                );
-              }
-
-              // Solo control acumulado para validar el lote completo.
-              // El movimiento real de caja lo hace ledgerService.registrarDesembolso()
-              // dentro de esta misma transacción mediante cajaDelta.
-              saldoDisponibleCajaOficina = roundMoney(
-                saldoDisponibleCajaOficina - montoDesembolso,
-              );
-            }
-
-            let productoId: string | undefined;
-            let precioProductoId: string | undefined;
-            let precioVentaArticulo: number | undefined;
-            let costoArticulo: number | undefined;
-            let margenArticulo: number | undefined;
-
-            const articuloResuelto = historico?.articulos.get(cred.numeroPrestamo);
-            const articuloHistoricoId = articuloResuelto?.articuloHistoricoId;
-            productoId = articuloResuelto?.productoId;
-            if (historico && cred.tipoPrestamo === 'ARTICULO' && !articuloResuelto) {
-              throw new BadRequestException(`Falta resolver el artículo histórico de la fila ${cred.fila}.`);
-            }
-            if (cred.tipoPrestamo === 'ARTICULO' && !historico) {
-              const producto = await tx.producto.findUnique({
-                where: { codigo: cred.productoCodigo },
+        const articuloResuelto = historico?.articulos.get(cred.numeroPrestamo);
+        const articuloHistoricoId = articuloResuelto?.articuloHistoricoId;
+        productoId = articuloResuelto?.productoId;
+        if (
+          historico &&
+          cred.tipoPrestamo === 'ARTICULO' &&
+          !articuloResuelto
+        ) {
+          throw new BadRequestException(
+            `Falta resolver el artículo histórico de la fila ${cred.fila}.`,
+          );
+        }
+        if (cred.tipoPrestamo === 'ARTICULO' && !historico) {
+          const producto = await tx.producto.findUnique({
+            where: { codigo: cred.productoCodigo },
+            select: {
+              id: true,
+              costo: true,
+              precios: {
+                where: {
+                  meses: plazoMesesPersistido(Number(cred.plazoMeses)),
+                  activo: true,
+                },
                 select: {
                   id: true,
-                  costo: true,
-                  precios: {
-                    where: {
-                      meses: plazoMesesPersistido(Number(cred.plazoMeses)),
-                      activo: true,
-                    },
-                    select: {
-                      id: true,
-                      precio: true,
-                    },
-                    take: 1,
-                  },
+                  precio: true,
                 },
-              });
+                take: 1,
+              },
+            },
+          });
 
-              if (producto) {
-                productoId = producto.id;
-                // El catálogo de hoy no acredita el costo ni el plan de una venta anterior.
-                if (!isHistorica) {
-                  precioProductoId = producto.precios[0]?.id;
-                  costoArticulo = producto.costo == null ? undefined : Number(producto.costo);
-                }
-              }
+          if (producto) {
+            productoId = producto.id;
+            // El catálogo de hoy no acredita el costo ni el plan de una venta anterior.
+            if (!isHistorica) {
+              precioProductoId = producto.precios[0]?.id;
+              costoArticulo =
+                producto.costo == null ? undefined : Number(producto.costo);
             }
+          }
+        }
 
-            // Cálculos financieros
-            const monto = Number(cred.monto);
+        // Cálculos financieros
+        const monto = Number(cred.monto);
 
-            // Precio de venta del artículo: lo que el cliente paga en total,
-            // que es lo que se financia más lo que dio de inicial.
-            //
-            // Antes se tomaba el precio del catálogo. Mientras el monto salía
-            // del propio catálogo daba igual, pero si alguien escribía un monto
-            // a mano —la columna Monto de la hoja de artículo lo permite— el
-            // asiento acreditaba el precio de lista mientras la cartera cargaba
-            // el monto real. Los débitos no cuadraban con los créditos y
-            // `registrarAsiento` abortaba la importación entera con un
-            // "Desbalance contable" que no le decía nada al usuario. Y el
-            // margen guardado tampoco era el de la venta que de verdad ocurrió.
-            const cuotaInicialArticulo = pesos(cred.cuotaInicial || 0);
-            const precioVentaReal = pesos(monto + cuotaInicialArticulo);
-            if (cred.tipoPrestamo === 'ARTICULO') {
-              precioVentaArticulo = precioVentaReal;
-              margenArticulo =
-                costoArticulo !== undefined
-                  ? pesos(precioVentaReal - costoArticulo)
-                  : undefined;
-            }
-            // Fraccionario para calcular el interés, entero para guardar: es lo
-            // mismo que hace createLoan, donde la columna plazoMeses es Int.
-            const plazoMeses = Number(cred.plazoMeses);
-            const plazoMesesGuardado = Number(
-              cred.plazoMesesPersistir ?? plazoMesesPersistido(plazoMeses),
+        // Precio de venta del artículo: lo que el cliente paga en total,
+        // que es lo que se financia más lo que dio de inicial.
+        //
+        // Antes se tomaba el precio del catálogo. Mientras el monto salía
+        // del propio catálogo daba igual, pero si alguien escribía un monto
+        // a mano —la columna Monto de la hoja de artículo lo permite— el
+        // asiento acreditaba el precio de lista mientras la cartera cargaba
+        // el monto real. Los débitos no cuadraban con los créditos y
+        // `registrarAsiento` abortaba la importación entera con un
+        // "Desbalance contable" que no le decía nada al usuario. Y el
+        // margen guardado tampoco era el de la venta que de verdad ocurrió.
+        const cuotaInicialArticulo = pesos(cred.cuotaInicial || 0);
+        const precioVentaReal = pesos(monto + cuotaInicialArticulo);
+        if (cred.tipoPrestamo === 'ARTICULO') {
+          precioVentaArticulo = precioVentaReal;
+          margenArticulo =
+            costoArticulo !== undefined
+              ? pesos(precioVentaReal - costoArticulo)
+              : undefined;
+        }
+        // Fraccionario para calcular el interés, entero para guardar: es lo
+        // mismo que hace createLoan, donde la columna plazoMeses es Int.
+        const plazoMeses = Number(cred.plazoMeses);
+        const plazoMesesGuardado = Number(
+          cred.plazoMesesPersistir ?? plazoMesesPersistido(plazoMeses),
+        );
+        const tasaInteres = Number(cred.tasaInteres);
+        const cantidadCuotas = Number(cred.cantidadCuotas);
+
+        // El interés depende del método elegido: Interés simple aplica la tasa
+        // por cada mes de plazo, y Amortización una sola vez sobre el capital.
+        const interesTotal = calcularInteresTotal(
+          cred.tipoAmortizacion || TIPO_AMORTIZACION_POR_DEFECTO,
+          monto,
+          tasaInteres,
+          plazoMeses,
+        );
+        const totalPrestamo = roundMoney(monto + interesTotal);
+
+        // Pre-calcular fechas de cuotas
+        const fechasCuotas: Date[] = [];
+        const fechaVencimiento = new Date(
+          cred.fechaPrimerCobro || fechaCredito,
+        );
+
+        for (let i = 1; i <= cantidadCuotas; i++) {
+          fechasCuotas.push(new Date(fechaVencimiento));
+          if (cred.frecuenciaPago === 'MENSUAL') {
+            fechaVencimiento.setMonth(fechaVencimiento.getMonth() + 1);
+          } else if (cred.frecuenciaPago === 'QUINCENAL') {
+            fechaVencimiento.setDate(fechaVencimiento.getDate() + 15);
+          } else if (cred.frecuenciaPago === 'SEMANAL') {
+            fechaVencimiento.setDate(fechaVencimiento.getDate() + 7);
+          } else if (cred.frecuenciaPago === 'DIARIO') {
+            fechaVencimiento.setDate(fechaVencimiento.getDate() + 1);
+          }
+        }
+
+        const fechaFin = fechasCuotas[fechasCuotas.length - 1];
+
+        const planCuotas: PlanCuota[] = construirPlanCuotas({
+          tipoAmortizacion:
+            cred.tipoAmortizacion || TIPO_AMORTIZACION_POR_DEFECTO,
+          monto,
+          interesTotal,
+          cantidadCuotas,
+          fechasVencimiento: fechasCuotas,
+        });
+
+        // Créditos que ya venían cobrándose antes de usar el sistema.
+        // Lo abonado llega en una sola cifra: el parser ya resolvió si
+        // vino de la columna nueva o de las dos viejas. La cascada reparte
+        // ese total entre las cuotas, cobrando interés y capital en orden.
+        const avance = aplicarAvanceHistorico(
+          planCuotas,
+          0,
+          Number(cred.totalAbonado || 0),
+          cred.fechaUltimoPago || null,
+        );
+
+        if (avance.montoNoAplicado > 0) {
+          mensajes.push(
+            `Fila ${cred.fila}: quedaron ${avance.montoNoAplicado} sin aplicar porque superaban el total del crédito.`,
+          );
+        }
+
+        const saldoPendiente = roundMoney(totalPrestamo - avance.totalPagado);
+        const estadoPrestamo = resolverEstadoPrestamoImportado(
+          planCuotas,
+          saldoPendiente,
+        );
+
+        if (avance.cuotasPagadas > 0 || avance.totalPagado > 0) {
+          creditosAvanzados++;
+        }
+
+        if (cred.esActualizacion) {
+          if (!prestamoExistente) {
+            creditosOmitidos++;
+            continue;
+          }
+
+          // Un crédito con movimientos de caja o asientos contables no se puede
+          // reescribir por Excel: habría que reversar contabilidad.
+          const movimientos = await tx.transaccion.count({
+            where: {
+              tipoReferencia: 'PRESTAMO',
+              referenciaId: prestamoExistente.id,
+            },
+          });
+
+          if (movimientos > 0) {
+            creditosNoSoportados++;
+            mensajes.push(
+              `Fila ${cred.fila}: el crédito ${cred.numeroPrestamo} tiene movimientos de caja registrados y no se puede actualizar por importación.`,
             );
-            const tasaInteres = Number(cred.tasaInteres);
-            const cantidadCuotas = Number(cred.cantidadCuotas);
+            continue;
+          }
 
-            // El interés depende del método elegido: Interés simple aplica la tasa
-            // por cada mes de plazo, y Amortización una sola vez sobre el capital.
-            const interesTotal = calcularInteresTotal(
-              cred.tipoAmortizacion || TIPO_AMORTIZACION_POR_DEFECTO,
+          if (Number(prestamoExistente.cantidadCuotas) !== cantidadCuotas) {
+            creditosNoSoportados++;
+            mensajes.push(
+              `Fila ${cred.fila}: no se puede cambiar la cantidad de cuotas de ${prestamoExistente.cantidadCuotas} a ${cantidadCuotas} por importación.`,
+            );
+            continue;
+          }
+
+          await tx.prestamo.update({
+            where: { id: prestamoExistente.id },
+            data: {
               monto,
               tasaInteres,
-              plazoMeses,
-            );
-            const totalPrestamo = roundMoney(monto + interesTotal);
-
-            // Pre-calcular fechas de cuotas
-            const fechasCuotas: Date[] = [];
-            const fechaVencimiento = new Date(
-              cred.fechaPrimerCobro || fechaCredito,
-            );
-
-            for (let i = 1; i <= cantidadCuotas; i++) {
-              fechasCuotas.push(new Date(fechaVencimiento));
-              if (cred.frecuenciaPago === 'MENSUAL') {
-                fechaVencimiento.setMonth(fechaVencimiento.getMonth() + 1);
-              } else if (cred.frecuenciaPago === 'QUINCENAL') {
-                fechaVencimiento.setDate(fechaVencimiento.getDate() + 15);
-              } else if (cred.frecuenciaPago === 'SEMANAL') {
-                fechaVencimiento.setDate(fechaVencimiento.getDate() + 7);
-              } else if (cred.frecuenciaPago === 'DIARIO') {
-                fechaVencimiento.setDate(fechaVencimiento.getDate() + 1);
-              }
-            }
-
-            const fechaFin = fechasCuotas[fechasCuotas.length - 1];
-
-            const planCuotas: PlanCuota[] = construirPlanCuotas({
+              tasaInteresMora: cred.tasaInteresMora ?? 0,
+              plazoMeses: plazoMesesGuardado,
               tipoAmortizacion:
                 cred.tipoAmortizacion || TIPO_AMORTIZACION_POR_DEFECTO,
-              monto,
               interesTotal,
-              cantidadCuotas,
-              fechasVencimiento: fechasCuotas,
-            });
-
-            // Créditos que ya venían cobrándose antes de usar el sistema.
-            // Lo abonado llega en una sola cifra: el parser ya resolvió si
-            // vino de la columna nueva o de las dos viejas. La cascada reparte
-            // ese total entre las cuotas, cobrando interés y capital en orden.
-            const avance = aplicarAvanceHistorico(
-              planCuotas,
-              0,
-              Number(cred.totalAbonado || 0),
-              cred.fechaUltimoPago || null,
-            );
-
-            if (avance.montoNoAplicado > 0) {
-              mensajes.push(
-                `Fila ${cred.fila}: quedaron ${avance.montoNoAplicado} sin aplicar porque superaban el total del crédito.`,
-              );
-            }
-
-            const saldoPendiente = roundMoney(
-              totalPrestamo - avance.totalPagado,
-            );
-            const estadoPrestamo = resolverEstadoPrestamoImportado(
-              planCuotas,
               saldoPendiente,
-            );
+              totalPagado: avance.totalPagado,
+              capitalPagado: avance.capitalPagado,
+              interesPagado: avance.interesPagado,
+              estado: estadoPrestamo,
+              garantia: cred.garantia || null,
+              // Queda constancia de que este credito vino de una carga
+              // historica. Sus cuotas pagadas no tienen Pago ni recibo
+              // detras, a proposito, y sin esta marca eso parece un dato
+              // perdido. `isHistorica` ya distingue HISTORICA+NO de una
+              // carga operativa, que si desembolsa y si mueve caja.
+              cargaHistoricaEn: isHistorica ? new Date() : null,
+              notas: cred.notas || null,
+              cuotaInicial: cred.cuotaInicial || 0,
+            },
+          });
 
-            if (avance.cuotasPagadas > 0 || avance.totalPagado > 0) {
-              creditosAvanzados++;
-            }
-
-            if (cred.esActualizacion) {
-              if (!prestamoExistente) {
-                creditosOmitidos++;
-                continue;
-              }
-
-              // Un crédito con movimientos de caja o asientos contables no se puede
-              // reescribir por Excel: habría que reversar contabilidad.
-              const movimientos = await tx.transaccion.count({
-                where: {
-                  tipoReferencia: 'PRESTAMO',
-                  referenciaId: prestamoExistente.id,
-                },
-              });
-
-              if (movimientos > 0) {
-                creditosNoSoportados++;
-                mensajes.push(
-                  `Fila ${cred.fila}: el crédito ${cred.numeroPrestamo} tiene movimientos de caja registrados y no se puede actualizar por importación.`,
-                );
-                continue;
-              }
-
-              if (Number(prestamoExistente.cantidadCuotas) !== cantidadCuotas) {
-                creditosNoSoportados++;
-                mensajes.push(
-                  `Fila ${cred.fila}: no se puede cambiar la cantidad de cuotas de ${prestamoExistente.cantidadCuotas} a ${cantidadCuotas} por importación.`,
-                );
-                continue;
-              }
-
-              await tx.prestamo.update({
-                where: { id: prestamoExistente.id },
-                data: {
-                  monto,
-                  tasaInteres,
-                  tasaInteresMora: cred.tasaInteresMora ?? 0,
-                  plazoMeses: plazoMesesGuardado,
-                  tipoAmortizacion:
-                    cred.tipoAmortizacion || TIPO_AMORTIZACION_POR_DEFECTO,
-                  interesTotal,
-                  saldoPendiente,
-                  totalPagado: avance.totalPagado,
-                  capitalPagado: avance.capitalPagado,
-                  interesPagado: avance.interesPagado,
-                  estado: estadoPrestamo,
-                  garantia: cred.garantia || null,
-                  // Queda constancia de que este credito vino de una carga
-                  // historica. Sus cuotas pagadas no tienen Pago ni recibo
-                  // detras, a proposito, y sin esta marca eso parece un dato
-                  // perdido. `isHistorica` ya distingue HISTORICA+NO de una
-                  // carga operativa, que si desembolsa y si mueve caja.
-                  cargaHistoricaEn: isHistorica ? new Date() : null,
-                  notas: cred.notas || null,
-                  cuotaInicial: cred.cuotaInicial || 0,
-                },
-              });
-
-              // Se reescriben las cuotas en su sitio; no hay pagos que las
-              // referencien, porque eso ya se rechazó al validar.
-              for (const cuota of planCuotas) {
-                await tx.cuota.updateMany({
-                  where: {
-                    prestamoId: prestamoExistente.id,
-                    numeroCuota: cuota.numeroCuota,
-                  },
-                  data: {
-                    fechaVencimiento: cuota.fechaVencimiento,
-                    monto: cuota.monto,
-                    montoCapital: cuota.montoCapital,
-                    montoInteres: cuota.montoInteres,
-                    estado: cuota.estado,
-                    montoPagado: cuota.montoPagado,
-                    fechaPago: cuota.fechaPago,
-                  },
-                });
-              }
-
-              creditosActualizados++;
-              idsPrestamosActualizados.push(prestamoExistente.id);
-              if (avance.cuotasPagadas > 0) creditosAvanzados++;
-              cuotasPagadasImportadas += avance.cuotasPagadas;
-              continue;
-            }
-
-            const prestamo = await tx.prestamo.create({
-              data: {
-                numeroPrestamo: cred.numeroPrestamo,
-                idempotencyKey: cred.codigoImp,
-                clienteId: cliente.id,
-                productoId,
-                articuloHistoricoId,
-                precioProductoId,
-                precioVentaArticulo,
-                costoArticulo,
-                margenArticulo,
-                tipoPrestamo: cred.tipoPrestamo,
-                tipoAmortizacion:
-                  cred.tipoAmortizacion || TIPO_AMORTIZACION_POR_DEFECTO,
-                monto,
-                tasaInteres,
-                tasaInteresMora: cred.tasaInteresMora || 0,
-                plazoMeses: plazoMesesGuardado,
-                frecuenciaPago,
-                cantidadCuotas,
-                fechaInicio: fechaCredito,
-                fechaPrimerCobro: cred.fechaPrimerCobro || fechaCredito,
-                fechaFin,
-                estado: historico ? 'BORRADOR' : estadoPrestamo,
-                soloPruebaHistorica: !!historico,
-                creadoPorId,
-                aprobadoPorId: historico ? null : creadoPorId,
-                estadoAprobacion: historico ? 'PENDIENTE' : 'APROBADO',
-                interesTotal,
-                saldoPendiente,
-                totalPagado: avance.totalPagado,
-                capitalPagado: avance.capitalPagado,
-                interesPagado: avance.interesPagado,
-                interesMoraPagado: 0,
-
-                // Nota V2.2: En importación histórica, cuotaInicial se conserva como dato informativo
-                // y no reduce el saldoPendiente ni el cálculo de cuotas históricas.
-                cuotaInicial: cred.cuotaInicial || 0,
-                estadoSincronizacion: 'PENDIENTE',
-                garantia: cred.garantia || null,
-                // Queda constancia de que este credito vino de una carga
-                // historica. Sus cuotas pagadas no tienen Pago ni recibo
-                // detras, a proposito, y sin esta marca eso parece un dato
-                // perdido. `isHistorica` ya distingue HISTORICA+NO de una
-                // carga operativa, que si desembolsa y si mueve caja.
-                cargaHistoricaEn: isHistorica ? new Date() : null,
-                notas: cred.notas || null,
-              },
-            });
-
-            idsPrestamosCreados.push(prestamo.id);
-
-            if (isOperativaEfectivo || isOperativaArticulo) {
-              creditosOperativosCreados++;
-            } else {
-              creditosHistoricosCreados++;
-            }
-
-            // ── Crédito operativo de artículo: sale mercancía, no efectivo ──
-            if (isOperativaArticulo) {
-              if (!productoId) {
-                throw new BadRequestException(
-                  `Fila ${cred.fila}: no se encontró el artículo ${cred.productoCodigo} para descontar del inventario.`,
-                );
-              }
-
-              // updateMany con la guarda de stock: si otro proceso vendió la
-              // última unidad, el count queda en 0 y se aborta el lote.
-              const descuento = await tx.producto.updateMany({
-                where: { id: productoId, stock: { gt: 0 } },
-                data: { stock: { decrement: 1 } },
-              });
-
-              if (descuento.count !== 1) {
-                throw new BadRequestException(
-                  `Fila ${cred.fila}: el artículo ${cred.productoCodigo} no tiene stock disponible.`,
-                );
-              }
-
-              articulosDescontados++;
-
-              const inicial = cuotaInicialArticulo;
-              const precioVenta = precioVentaReal;
-
-              // La cuota inicial entra en efectivo a la caja de oficina.
-              if (inicial > 0 && cajaOficina) {
-                await tx.transaccion.create({
-                  data: {
-                    numeroTransaccion: `IMP-INI-${prestamo.id.slice(0, 24)}`,
-                    idempotencyKey: `IMP-INICIAL-${prestamo.id}`,
-                    cajaId: cajaOficina.id,
-                    clienteId: cliente.id,
-                    tipo: 'INGRESO',
-                    monto: inicial,
-                    descripcion: `Cuota inicial de crédito de artículo importado #${cred.numeroPrestamo}`,
-                    creadoPorId,
-                    tipoReferencia: 'PRESTAMO',
-                    referenciaId: prestamo.id,
-                  },
-                });
-                transaccionesCreadas++;
-              }
-
-              const asiento = await this.ledgerService.registrarVentaArticulo(
-                {
-                  prestamoId: prestamo.id,
-                  precioVenta,
-                  costoArticulo: costoArticulo ?? 0,
-                  montoFinanciado: monto,
-                  cuotaInicial: inicial,
-                  cajaId: inicial > 0 ? cajaOficina?.id : undefined,
-                  accountCodeCaja:
-                    inicial > 0 && cajaOficina
-                      ? this.getAccountCodeCaja(cajaOficina)
-                      : undefined,
-                  createdBy: creadoPorId,
-                },
-                tx,
-              );
-              if (asiento) asientosCreados++;
-            }
-
-            // Si es operativo, registrar transacción de desembolso
-            if (isOperativaEfectivo && cajaOficina) {
-              const montoDesembolso = Number(cred.monto);
-              await tx.transaccion.create({
-                data: {
-                  numeroTransaccion: `IMP-DES-${prestamo.id.slice(0, 24)}`,
-                  idempotencyKey: `IMP-DESEMBOLSO-${prestamo.id}`,
-                  cajaId: cajaOficina.id,
-                  clienteId: cliente.id,
-                  tipo: 'EGRESO',
-                  monto: montoDesembolso,
-                  descripcion: `Desembolso de crédito operativo importado #${cred.numeroPrestamo}`,
-                  creadoPorId,
-                  tipoReferencia: 'PRESTAMO',
-                  referenciaId: prestamo.id,
-                },
-              });
-              transaccionesCreadas++;
-
-              const accountCodeOrigen = this.getAccountCodeCaja(cajaOficina);
-
-              const journalEntry = await this.ledgerService.registrarDesembolso(
-                {
-                  prestamoId: prestamo.id,
-                  monto: montoDesembolso,
-                  cajaOrigenId: cajaOficina.id,
-                  accountCodeOrigen,
-                  createdBy: creadoPorId,
-                },
-                tx,
-              );
-              if (journalEntry) {
-                asientosCreados++;
-              }
-            }
-
-            // Crear cuotas con el estado que ya traen del cobro previo.
-            // Se insertan en bloque: una cartera real son miles de cuotas, y una
-            // inserción por cuota agota el tiempo de la transacción.
-            await tx.cuota.createMany({
-              data: planCuotas.map((cuota) => ({
-                prestamoId: prestamo.id,
+          // Se reescriben las cuotas en su sitio; no hay pagos que las
+          // referencien, porque eso ya se rechazó al validar.
+          for (const cuota of planCuotas) {
+            await tx.cuota.updateMany({
+              where: {
+                prestamoId: prestamoExistente.id,
                 numeroCuota: cuota.numeroCuota,
+              },
+              data: {
                 fechaVencimiento: cuota.fechaVencimiento,
                 monto: cuota.monto,
                 montoCapital: cuota.montoCapital,
                 montoInteres: cuota.montoInteres,
-                montoInteresMora: 0,
                 estado: cuota.estado,
                 montoPagado: cuota.montoPagado,
                 fechaPago: cuota.fechaPago,
-              })),
-            });
-            cuotasCreadas += planCuotas.length;
-            cuotasPagadasImportadas += planCuotas.filter(
-              (cuota) => cuota.estado === 'PAGADA',
-            ).length;
-          }
-
-          // La ruta la lleva el crédito: se le pone la del cliente y luego se
-          // recalculan sus asignaciones, para no sacarlo de rutas donde
-          // todavía tiene créditos de otra importación.
-          if (clientesConRuta.size > 0 && idsPrestamosCreados.length > 0) {
-            const porRuta = new Map<string, string[]>();
-            for (const [clienteId, rutaId] of clientesConRuta) {
-              const lista = porRuta.get(rutaId) || [];
-              lista.push(clienteId);
-              porRuta.set(rutaId, lista);
-            }
-
-            for (const [rutaId, clienteIds] of porRuta) {
-              await tx.prestamo.updateMany({
-                where: {
-                  id: { in: idsPrestamosCreados },
-                  clienteId: { in: clienteIds },
-                },
-                data: { rutaId },
-              });
-            }
-          }
-
-          // El expediente crea clientes nuevos: su ruta declarada también
-          // se conserva cuando no tienen ningún crédito en esta selección.
-          if (!historico) {
-            for (const clienteId of clientesConRuta.keys()) {
-              await sincronizarAsignacionesCliente(tx, clienteId);
-            }
-          }
-
-          /*
-           * El aviso de los que quedaron sin ruta.
-           *
-           * Va con el motivo separado porque se arreglan de forma distinta: la
-           * fila sin codigo se corrige en el archivo; el codigo desconocido,
-           * creando la ruta o corrigiendo el codigo. Y con los codigos que
-           * fallaron, que es lo que se busca a mano cuando el informe solo
-           * dice «no se pudo».
-           */
-          const aviso = avisoDeClientesSinRuta(
-            clientesSinRutaPorFila,
-            clientesConCodigoDeRutaDesconocido,
-          );
-          if (aviso) mensajes.push(aviso);
-
-          clientesSinRutaImportados =
-            clientesSinRutaPorFila.length +
-            clientesConCodigoDeRutaDesconocido.length;
-
-          // 4. Registrar lote confirmado dentro de la transacción
-          const lote = await tx.importacionLote.create({
-            data: {
-              tipo: 'CLIENTES_CREDITOS',
-              estado: 'CONFIRMADO',
-              nombreArchivo: resultado.archivo,
-              totalFilas: resultado.resumen.totalFilas,
-              filasValidas: resultado.resumen.filasValidas,
-              filasConError: resultado.resumen.filasConError,
-              advertencias: resultado.resumen.advertencias,
-              // Se registra qué creó este lote para poder deshacerlo después.
-              resumen: {
-                ...resultado.resumen,
-                creado: {
-                  clientes: idsClientesCreados,
-                  prestamos: idsPrestamosCreados,
-                  clientesActualizados: idsClientesActualizados,
-                  prestamosActualizados: idsPrestamosActualizados,
-                  conMovimientosContables: creditosOperativosCreados > 0,
-                },
-                ...(historico ? { expedienteHistoricoId: historico.expedienteId } : {}),
               },
+            });
+          }
+
+          creditosActualizados++;
+          idsPrestamosActualizados.push(prestamoExistente.id);
+          if (avance.cuotasPagadas > 0) creditosAvanzados++;
+          cuotasPagadasImportadas += avance.cuotasPagadas;
+          continue;
+        }
+
+        const prestamo = await tx.prestamo.create({
+          data: {
+            numeroPrestamo: cred.numeroPrestamo,
+            idempotencyKey: cred.codigoImp,
+            clienteId: cliente.id,
+            productoId,
+            articuloHistoricoId,
+            precioProductoId,
+            precioVentaArticulo,
+            costoArticulo,
+            margenArticulo,
+            tipoPrestamo: cred.tipoPrestamo,
+            tipoAmortizacion:
+              cred.tipoAmortizacion || TIPO_AMORTIZACION_POR_DEFECTO,
+            monto,
+            tasaInteres,
+            tasaInteresMora: cred.tasaInteresMora || 0,
+            plazoMeses: plazoMesesGuardado,
+            frecuenciaPago,
+            cantidadCuotas,
+            fechaInicio: fechaCredito,
+            fechaPrimerCobro: cred.fechaPrimerCobro || fechaCredito,
+            fechaFin,
+            estado: historico ? 'BORRADOR' : estadoPrestamo,
+            soloPruebaHistorica: !!historico,
+            creadoPorId,
+            aprobadoPorId: historico ? null : creadoPorId,
+            estadoAprobacion: historico ? 'PENDIENTE' : 'APROBADO',
+            interesTotal,
+            saldoPendiente,
+            totalPagado: avance.totalPagado,
+            capitalPagado: avance.capitalPagado,
+            interesPagado: avance.interesPagado,
+            interesMoraPagado: 0,
+
+            // Nota V2.2: En importación histórica, cuotaInicial se conserva como dato informativo
+            // y no reduce el saldoPendiente ni el cálculo de cuotas históricas.
+            cuotaInicial: cred.cuotaInicial || 0,
+            estadoSincronizacion: 'PENDIENTE',
+            garantia: cred.garantia || null,
+            // Queda constancia de que este credito vino de una carga
+            // historica. Sus cuotas pagadas no tienen Pago ni recibo
+            // detras, a proposito, y sin esta marca eso parece un dato
+            // perdido. `isHistorica` ya distingue HISTORICA+NO de una
+            // carga operativa, que si desembolsa y si mueve caja.
+            cargaHistoricaEn: isHistorica ? new Date() : null,
+            notas: cred.notas || null,
+          },
+        });
+
+        idsPrestamosCreados.push(prestamo.id);
+
+        if (isOperativaEfectivo || isOperativaArticulo) {
+          creditosOperativosCreados++;
+        } else {
+          creditosHistoricosCreados++;
+        }
+
+        // ── Crédito operativo de artículo: sale mercancía, no efectivo ──
+        if (isOperativaArticulo) {
+          if (!productoId) {
+            throw new BadRequestException(
+              `Fila ${cred.fila}: no se encontró el artículo ${cred.productoCodigo} para descontar del inventario.`,
+            );
+          }
+
+          // updateMany con la guarda de stock: si otro proceso vendió la
+          // última unidad, el count queda en 0 y se aborta el lote.
+          const descuento = await tx.producto.updateMany({
+            where: { id: productoId, stock: { gt: 0 } },
+            data: { stock: { decrement: 1 } },
+          });
+
+          if (descuento.count !== 1) {
+            throw new BadRequestException(
+              `Fila ${cred.fila}: el artículo ${cred.productoCodigo} no tiene stock disponible.`,
+            );
+          }
+
+          articulosDescontados++;
+
+          const inicial = cuotaInicialArticulo;
+          const precioVenta = precioVentaReal;
+
+          // La cuota inicial entra en efectivo a la caja de oficina.
+          if (inicial > 0 && cajaOficina) {
+            await tx.transaccion.create({
+              data: {
+                numeroTransaccion: `IMP-INI-${prestamo.id.slice(0, 24)}`,
+                idempotencyKey: `IMP-INICIAL-${prestamo.id}`,
+                cajaId: cajaOficina.id,
+                clienteId: cliente.id,
+                tipo: 'INGRESO',
+                monto: inicial,
+                descripcion: `Cuota inicial de crédito de artículo importado #${cred.numeroPrestamo}`,
+                creadoPorId,
+                tipoReferencia: 'PRESTAMO',
+                referenciaId: prestamo.id,
+              },
+            });
+            transaccionesCreadas++;
+          }
+
+          const asiento = await this.ledgerService.registrarVentaArticulo(
+            {
+              prestamoId: prestamo.id,
+              precioVenta,
+              costoArticulo: costoArticulo ?? 0,
+              montoFinanciado: monto,
+              cuotaInicial: inicial,
+              cajaId: inicial > 0 ? cajaOficina?.id : undefined,
+              accountCodeCaja:
+                inicial > 0 && cajaOficina
+                  ? this.getAccountCodeCaja(cajaOficina)
+                  : undefined,
+              createdBy: creadoPorId,
+            },
+            tx,
+          );
+          if (asiento) asientosCreados++;
+        }
+
+        // Si es operativo, registrar transacción de desembolso
+        if (isOperativaEfectivo && cajaOficina) {
+          const montoDesembolso = Number(cred.monto);
+          await tx.transaccion.create({
+            data: {
+              numeroTransaccion: `IMP-DES-${prestamo.id.slice(0, 24)}`,
+              idempotencyKey: `IMP-DESEMBOLSO-${prestamo.id}`,
+              cajaId: cajaOficina.id,
+              clienteId: cliente.id,
+              tipo: 'EGRESO',
+              monto: montoDesembolso,
+              descripcion: `Desembolso de crédito operativo importado #${cred.numeroPrestamo}`,
               creadoPorId,
-              confirmadoEn: new Date(),
+              tipoReferencia: 'PRESTAMO',
+              referenciaId: prestamo.id,
             },
           });
-          loteId = lote.id;
+          transaccionesCreadas++;
 
-          // 5. Enlazar lo creado con su lote.
-          //
-          // El lote se registra al final de la transaccion, cuando los
-          // clientes y prestamos ya existen, asi que el enlace se hace ahora.
-          // El resumen del lote ya guardaba estos ids, pero eso solo permite ir
-          // del lote a los registros; la columna permite el camino inverso, que
-          // es el que necesitan el detalle del credito y las aprobaciones para
-          // decir de donde salio.
-          if (idsClientesCreados.length > 0) {
-            await tx.cliente.updateMany({
-              where: { id: { in: idsClientesCreados } },
-              data: { loteImportacionId: lote.id },
-            });
+          const accountCodeOrigen = this.getAccountCodeCaja(cajaOficina);
+
+          const journalEntry = await this.ledgerService.registrarDesembolso(
+            {
+              prestamoId: prestamo.id,
+              monto: montoDesembolso,
+              cajaOrigenId: cajaOficina.id,
+              accountCodeOrigen,
+              createdBy: creadoPorId,
+            },
+            tx,
+          );
+          if (journalEntry) {
+            asientosCreados++;
           }
-          if (idsPrestamosCreados.length > 0) {
-            await tx.prestamo.updateMany({
-              where: { id: { in: idsPrestamosCreados } },
-              data: { loteImportacionId: lote.id },
-            });
-          }
+        }
+
+        // Crear cuotas con el estado que ya traen del cobro previo.
+        // Se insertan en bloque: una cartera real son miles de cuotas, y una
+        // inserción por cuota agota el tiempo de la transacción.
+        await tx.cuota.createMany({
+          data: planCuotas.map((cuota) => ({
+            prestamoId: prestamo.id,
+            numeroCuota: cuota.numeroCuota,
+            fechaVencimiento: cuota.fechaVencimiento,
+            monto: cuota.monto,
+            montoCapital: cuota.montoCapital,
+            montoInteres: cuota.montoInteres,
+            montoInteresMora: 0,
+            estado: cuota.estado,
+            montoPagado: cuota.montoPagado,
+            fechaPago: cuota.fechaPago,
+          })),
+        });
+        cuotasCreadas += planCuotas.length;
+        cuotasPagadasImportadas += planCuotas.filter(
+          (cuota) => cuota.estado === 'PAGADA',
+        ).length;
+      }
+
+      // La ruta la lleva el crédito: se le pone la del cliente y luego se
+      // recalculan sus asignaciones, para no sacarlo de rutas donde
+      // todavía tiene créditos de otra importación.
+      if (clientesConRuta.size > 0 && idsPrestamosCreados.length > 0) {
+        const porRuta = new Map<string, string[]>();
+        for (const [clienteId, rutaId] of clientesConRuta) {
+          const lista = porRuta.get(rutaId) || [];
+          lista.push(clienteId);
+          porRuta.set(rutaId, lista);
+        }
+
+        for (const [rutaId, clienteIds] of porRuta) {
+          await tx.prestamo.updateMany({
+            where: {
+              id: { in: idsPrestamosCreados },
+              clienteId: { in: clienteIds },
+            },
+            data: { rutaId },
+          });
+        }
+      }
+
+      // El expediente crea clientes nuevos: su ruta declarada también
+      // se conserva cuando no tienen ningún crédito en esta selección.
+      if (!historico) {
+        for (const clienteId of clientesConRuta.keys()) {
+          await sincronizarAsignacionesCliente(tx, clienteId);
+        }
+      }
+
+      /*
+       * El aviso de los que quedaron sin ruta.
+       *
+       * Va con el motivo separado porque se arreglan de forma distinta: la
+       * fila sin codigo se corrige en el archivo; el codigo desconocido,
+       * creando la ruta o corrigiendo el codigo. Y con los codigos que
+       * fallaron, que es lo que se busca a mano cuando el informe solo
+       * dice «no se pudo».
+       */
+      const aviso = avisoDeClientesSinRuta(
+        clientesSinRutaPorFila,
+        clientesConCodigoDeRutaDesconocido,
+      );
+      if (aviso) mensajes.push(aviso);
+
+      clientesSinRutaImportados =
+        clientesSinRutaPorFila.length +
+        clientesConCodigoDeRutaDesconocido.length;
+
+      // 4. Registrar lote confirmado dentro de la transacción
+      const lote = await tx.importacionLote.create({
+        data: {
+          tipo: 'CLIENTES_CREDITOS',
+          estado: 'CONFIRMADO',
+          nombreArchivo: resultado.archivo,
+          totalFilas: resultado.resumen.totalFilas,
+          filasValidas: resultado.resumen.filasValidas,
+          filasConError: resultado.resumen.filasConError,
+          advertencias: resultado.resumen.advertencias,
+          // Se registra qué creó este lote para poder deshacerlo después.
+          resumen: {
+            ...resultado.resumen,
+            creado: {
+              clientes: idsClientesCreados,
+              prestamos: idsPrestamosCreados,
+              clientesActualizados: idsClientesActualizados,
+              prestamosActualizados: idsPrestamosActualizados,
+              conMovimientosContables: creditosOperativosCreados > 0,
+            },
+            ...(historico
+              ? { expedienteHistoricoId: historico.expedienteId }
+              : {}),
+          },
+          creadoPorId,
+          confirmadoEn: new Date(),
+        },
+      });
+      loteId = lote.id;
+
+      // 5. Enlazar lo creado con su lote.
+      //
+      // El lote se registra al final de la transaccion, cuando los
+      // clientes y prestamos ya existen, asi que el enlace se hace ahora.
+      // El resumen del lote ya guardaba estos ids, pero eso solo permite ir
+      // del lote a los registros; la columna permite el camino inverso, que
+      // es el que necesitan el detalle del credito y las aprobaciones para
+      // decir de donde salio.
+      if (idsClientesCreados.length > 0) {
+        await tx.cliente.updateMany({
+          where: { id: { in: idsClientesCreados } },
+          data: { loteImportacionId: lote.id },
+        });
+      }
+      if (idsPrestamosCreados.length > 0) {
+        await tx.prestamo.updateMany({
+          where: { id: { in: idsPrestamosCreados } },
+          data: { loteImportacionId: lote.id },
+        });
+      }
     };
     try {
       if (historico) await ejecutar(historico.tx);
       else if (txIntegral) await ejecutar(txIntegral);
-      else await this.prisma.$transaction(ejecutar, { maxWait: 60_000, timeout: 600_000 });
+      else
+        await this.prisma.$transaction(ejecutar, {
+          maxWait: 60_000,
+          timeout: 600_000,
+        });
     } catch (error) {
       if (historico || txIntegral) throw error;
       await this.prisma.importacionLote.create({
@@ -2817,7 +2991,8 @@ export class ImportacionesService {
 
     mensajes.push('Clientes y créditos confirmados correctamente.');
 
-    if (!historico && !txIntegral) this.avisarCambioPorImportacion('CLIENTES_CREDITOS');
+    if (!historico && !txIntegral)
+      this.avisarCambioPorImportacion('CLIENTES_CREDITOS');
 
     return {
       loteId,
