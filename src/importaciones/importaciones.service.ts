@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { formatCurrency } from '../utils/date-utils';
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -8,7 +9,10 @@ import { sincronizarAsignacionesCliente } from '../routes/sincronizar-asignacion
 import { avisoDeClientesSinRuta } from './aviso-clientes-sin-ruta';
 import { ClientesCreditosParser } from './parsers/clientes-creditos.parser';
 import { InventarioParser } from './parsers/inventario.parser';
-import { leerModoHistorico } from './parsers/control-historico-xlsx';
+import {
+  leerModoHistorico,
+  esCodigoArticuloHistorico,
+} from './parsers/control-historico-xlsx';
 import { loadWorkbookFromBuffer } from './parsers/xlsx-workbook.loader';
 import type { Workbook } from 'exceljs';
 import { ResultadoValidacion } from './dto/validacion-resultado.dto';
@@ -160,6 +164,16 @@ export interface ContextoPersistenciaHistorica {
     { productoId?: string; articuloHistoricoId?: string }
   >;
 }
+
+/**
+ * Artículos históricos resueltos para el flujo de importación integral
+ * (sin expediente completo). Se crean dentro de la misma transacción
+ * del lote antes de llamar a persistirCarteraValidada.
+ */
+export type ArticulosIntegralHistorica = ReadonlyMap<
+  string,
+  { articuloHistoricoId: string }
+>;
 
 @Injectable()
 export class ImportacionesService {
@@ -1461,6 +1475,17 @@ export class ImportacionesService {
                   tx,
                 )
               : null;
+
+          // Artículos históricos sin código comercial: se persisten como
+          // ArticuloHistorico bajo un ExpedienteHistorico stub del lote.
+          const articulosIntegral =
+            await this.resolverArticulosHistoricosIntegral(
+              cartera,
+              file.buffer,
+              usuarioId,
+              tx,
+            );
+
           const creditos =
             cartera.resumen.totalFilas > 0
               ? await this.persistirCarteraValidada(
@@ -1468,6 +1493,7 @@ export class ImportacionesService {
                   usuarioId,
                   undefined,
                   tx,
+                  articulosIntegral,
                 )
               : null;
           if (
@@ -1990,11 +2016,101 @@ export class ImportacionesService {
     return this.persistirCarteraValidada(resultado, creadoPorId);
   }
 
+  /**
+   * Crea (o reutiliza) un ExpedienteHistorico stub vinculado al lote integral
+   * y genera ArticuloHistorico para cada crédito de artículo histórico cuyo
+   * código coincide con el patrón ART-HIST-* (sin producto comercial).
+   *
+   * El stub usa como huella el SHA-256 del buffer del archivo y el preparador
+   * 'INTEGRAL'. La restricción unique garantiza idempotencia si el mismo
+   * archivo se confirma más de una vez (en el mismo lote el prestamo se omite
+   * por idempotencyKey, así que no hay duplicación).
+   *
+   * No genera asientos contables, movimientos de caja ni descuentos de stock.
+   */
+  private async resolverArticulosHistoricosIntegral(
+    cartera: ResultadoValidacion,
+    fileBuffer: Buffer,
+    creadoPorId: string,
+    tx: TransaccionPrisma,
+  ): Promise<ArticulosIntegralHistorica> {
+    const creditos = cartera.creditos ?? [];
+    const artHistoricos = creditos.filter(
+      (c) =>
+        c.tipoPrestamo === 'ARTICULO' &&
+        c.tipoCarga === 'HISTORICA' &&
+        c.descontarCaja === 'NO' &&
+        c.productoCodigo &&
+        esCodigoArticuloHistorico(c.productoCodigo),
+    );
+    if (artHistoricos.length === 0) return new Map();
+
+    const huella = createHash('sha256').update(fileBuffer).digest('hex');
+
+    // Upsert stub de expediente: se crea si no existe y se reutiliza si ya
+    // existe (mismo archivo ya confirmado → idempotencia a nivel de lote).
+    const expediente = await tx.expedienteHistorico.upsert({
+      where: {
+        huellaCartera_huellaInventario_preparador_esquema_reglas: {
+          huellaCartera: huella,
+          huellaInventario: huella,
+          preparador: 'INTEGRAL',
+          esquema: 1,
+          reglas: 'INTEGRAL',
+        },
+      },
+      create: {
+        huellaCartera: huella,
+        huellaInventario: huella,
+        preparador: 'INTEGRAL',
+        esquema: 1,
+        reglas: 'INTEGRAL',
+        estado: 'IMPORTADO',
+        creadoPorId,
+      },
+      update: {},
+      select: { id: true },
+    });
+
+    const mapa = new Map<string, { articuloHistoricoId: string }>();
+    for (const cred of artHistoricos) {
+      const codigo = cred.productoCodigo;
+      // Idempotencia: si el ArticuloHistorico ya existe (reintento) lo reutiliza.
+      const existente = await tx.articuloHistorico.findFirst({
+        where: { expedienteId: expediente.id, referencia: codigo },
+        select: { id: true },
+      });
+      const articuloId = existente
+        ? existente.id
+        : (
+            await tx.articuloHistorico.create({
+              data: {
+                expedienteId: expediente.id,
+                referencia: codigo,
+                // codigoOrigen y descripcion null: artículo histórico sin
+                // código comercial, tal como los 5 créditos verificados.
+                codigoOrigen: null,
+                descripcion: null,
+                evidencia: {
+                  origen: 'IMPORTACION_INTEGRAL',
+                  numeroPrestamo: cred.numeroPrestamo,
+                  fila: cred.fila,
+                },
+              },
+              select: { id: true },
+            })
+          ).id;
+      mapa.set(cred.numeroPrestamo, { articuloHistoricoId: articuloId });
+    }
+    return mapa;
+  }
+
   async persistirCarteraValidada(
     resultado: ResultadoValidacion,
     creadoPorId: string,
     historico?: ContextoPersistenciaHistorica,
     txIntegral?: TransaccionPrisma,
+    articulosIntegral?: ArticulosIntegralHistorica,
   ) {
     if (
       resultado.errores.length > 0 ||
@@ -2429,19 +2545,30 @@ export class ImportacionesService {
         let costoArticulo: number | undefined;
         let margenArticulo: number | undefined;
 
-        const articuloResuelto = historico?.articulos.get(cred.numeroPrestamo);
-        const articuloHistoricoId = articuloResuelto?.articuloHistoricoId;
-        productoId = articuloResuelto?.productoId;
+        const articuloHistorico = historico?.articulos.get(cred.numeroPrestamo);
+        const articuloIntegral = articulosIntegral?.get(cred.numeroPrestamo);
+        const articuloHistoricoId =
+          articuloHistorico?.articuloHistoricoId ??
+          articuloIntegral?.articuloHistoricoId;
+        productoId = articuloHistorico?.productoId;
         if (
           historico &&
           cred.tipoPrestamo === 'ARTICULO' &&
-          !articuloResuelto
+          !articuloHistorico
         ) {
           throw new BadRequestException(
             `Falta resolver el artículo histórico de la fila ${cred.fila}.`,
           );
         }
-        if (cred.tipoPrestamo === 'ARTICULO' && !historico) {
+        // Crédito de artículo histórico resuelto via articulosIntegral: ya
+        // tiene articuloHistoricoId; no hace falta buscar producto en BD.
+        const esCreditoArticuloHistoricoIntegral =
+          Boolean(articuloIntegral) && cred.tipoPrestamo === 'ARTICULO';
+        if (
+          cred.tipoPrestamo === 'ARTICULO' &&
+          !historico &&
+          !esCreditoArticuloHistoricoIntegral
+        ) {
           const producto = await tx.producto.findUnique({
             where: { codigo: cred.productoCodigo },
             select: {

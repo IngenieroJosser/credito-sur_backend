@@ -1198,7 +1198,12 @@ export class ClientesCreditosParser {
               productoCodigo,
             );
           } else if (!productosEnBd.has(productoCodigo) &&
-            !(modoHistorico && esHistorica && (catalogoDelLibro.has(productoCodigo) || esCodigoArticuloHistorico(productoCodigo)))) {
+            !(modoHistorico && esHistorica && (catalogoDelLibro.has(productoCodigo) || esCodigoArticuloHistorico(productoCodigo))) &&
+            // En el libro integral (inventarioDelLibro) se admiten referencias ART-HIST-*
+            // para créditos históricos cuyos artículos no tenían código comercial.
+            // La autorización requiere todas las condiciones: libro integral, crédito
+            // histórico sin afectación de caja y formato de referencia de historial.
+            !(inventarioDelLibro && esHistorica && descontarCaja === 'NO' && esCodigoArticuloHistorico(productoCodigo))) {
             addError(
               'producto_codigo',
               'El producto no existe en la base de datos (importe primero el inventario)',
