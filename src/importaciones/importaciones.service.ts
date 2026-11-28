@@ -1394,19 +1394,6 @@ export class ImportacionesService {
     );
     const errores = [...stock.errores, ...cartera.errores];
     const advertencias = [...stock.advertencias, ...cartera.advertencias];
-    const creditos = cartera.creditos ?? [];
-    for (const credito of creditos) {
-      if (credito.tipoCarga !== 'OPERATIVA') {
-        errores.push({
-          hoja: credito.hoja,
-          fila: credito.fila,
-          campo: 'tipo_carga',
-          mensaje:
-            'El crédito histórico requiere un expediente. No se activará desde esta plantilla.',
-          valor: credito.tipoCarga,
-        });
-      }
-    }
     const totalFilas = stock.resumen.totalFilas + cartera.resumen.totalFilas;
     if (totalFilas === 0 && errores.length === 0) {
       errores.push({

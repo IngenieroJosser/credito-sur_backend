@@ -507,9 +507,6 @@ export class ClientesCreditosParser {
       if (tipoCliente && tipoCliente !== 'HISTORICO' && tipoCliente !== 'OPERATIVO') {
         addError('tipo_cliente', 'Debe ser HISTORICO u OPERATIVO.', tipoCliente);
       }
-      if (inventarioDelLibro && historico) {
-        addError('cc', 'Los clientes históricos deben cargarse desde su expediente.', cc);
-      }
       if (historico && esActualizacion) {
         addError('tipo_cliente', 'La captura histórica incompleta solo aplica a clientes nuevos; actualice los existentes desde su ficha.', tipoCliente);
       }
@@ -812,6 +809,7 @@ export class ClientesCreditosParser {
     const numerosPrestamo = new Set<string>();
     /** Consecutivo por cliente, para generar números de crédito únicos. */
     const creditosPorCliente = new Map<string, number>();
+    let totalCreditosHistoricos = 0;
 
     for (const { hoja, nombre, tipoFijo } of hojasCredito) {
       // ── Hoja de créditos (una por tipo) ─────────────────────────────────
@@ -952,6 +950,7 @@ export class ClientesCreditosParser {
         const fechaPrimerCobro = leerFecha(celda(row, creFechaPrimerCobro));
         const tipoCarga = leerTextoMayus(celda(row, creTipoCarga));
         const esHistorica = tipoCarga === 'HISTORICA';
+        if (esHistorica) totalCreditosHistoricos++;
         const descontarCajaCelda = leerTextoMayus(celda(row, creDescontarCaja));
         const garantia = leerTexto(celda(row, creGarantia));
         const notas = leerTexto(celda(row, creNotas));
@@ -1793,7 +1792,7 @@ export class ClientesCreditosParser {
     // Vista previa del impacto en caja: lo que va a pasar al confirmar, con la
     // cifra y el motivo. Se calcula aquí, con el saldo real del momento, para
     // que el usuario lo vea antes de decidir.
-    const impactoCaja = await this.calcularImpactoCaja(creditosValidar);
+    const impactoCaja = await this.calcularImpactoCaja(creditosValidar, totalCreditosHistoricos);
     if (inventarioDelLibro) {
       for (const credito of creditosValidar) {
         if (credito.tipoPrestamo !== 'ARTICULO' || credito.tipoCarga !== 'OPERATIVA' || credito.esActualizacion) continue;
@@ -1836,7 +1835,7 @@ export class ClientesCreditosParser {
    */
   // `CreditoImportado` es lo que este metodo recibe de verdad: son los mismos creditos
   // que se metieron en `creditosValidar`. Se reutiliza el tipo del DTO.
-  private async calcularImpactoCaja(creditos: CreditoImportado[]) {
+  private async calcularImpactoCaja(creditos: CreditoImportado[], totalHistoricosLeidos = 0) {
     const operativos = creditos.filter((c) => c.tipoCarga === 'OPERATIVA');
 
     const movimientos = operativos.map((credito) => {
@@ -1880,7 +1879,7 @@ export class ClientesCreditosParser {
 
     return {
       hayMovimientos: movimientos.length > 0,
-      creditosHistoricos: creditos.length - operativos.length,
+      creditosHistoricos: Math.max(creditos.length - operativos.length, totalHistoricosLeidos),
       creditosOperativos: operativos.length,
       totalSalida,
       totalEntrada,
