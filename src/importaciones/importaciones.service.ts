@@ -1792,23 +1792,39 @@ export class ImportacionesService {
       }
 
       // Crear precios (idempotencia por código + meses)
+      const productoIdPorCodigo = new Map<string, string | null>();
       for (const precio of precios) {
         // Ver la nota del bucle de articulos: el parser ya rechazo la fila si faltan.
         if (precio.meses === null || precio.precio === null) continue;
-        const producto = await tx.producto.findUnique({
-          where: { codigo: precio.codigoProducto },
-          select: { id: true },
-        });
+        const regInv = registrosInventario.get(precio.codigoProducto);
+        let productoIdPrecio = regInv?.productoId ?? null;
+        if (!productoIdPrecio) {
+          if (productoIdPorCodigo.has(precio.codigoProducto)) {
+            productoIdPrecio =
+              productoIdPorCodigo.get(precio.codigoProducto) ?? null;
+          } else {
+            const producto = await tx.producto.findUnique({
+              where: { codigo: precio.codigoProducto },
+              select: { id: true },
+            });
+            productoIdPrecio = producto?.id ?? null;
+            productoIdPorCodigo.set(precio.codigoProducto, productoIdPrecio);
+          }
+        }
 
-        if (!producto) {
+        if (!productoIdPrecio) {
           preciosOmitidos++;
           continue;
         }
 
-        const existePrecio = await tx.precioProducto.findFirst({
-          where: { productoId: producto.id, meses: precio.meses },
-          select: { id: true, meses: true, precio: true, activo: true },
-        });
+        // Un producto recién creado en esta misma transacción no tiene precios previos.
+        const existePrecio =
+          regInv?.accion === 'CREADO'
+            ? null
+            : await tx.precioProducto.findFirst({
+                where: { productoId: productoIdPrecio, meses: precio.meses },
+                select: { id: true, meses: true, precio: true, activo: true },
+              });
 
         if (existePrecio) {
           const seActualiza = articulosPorCodigo.get(precio.codigoProducto);
@@ -1843,7 +1859,7 @@ export class ImportacionesService {
 
         const precioCreado = await tx.precioProducto.create({
           data: {
-            productoId: producto.id,
+            productoId: productoIdPrecio,
             meses: precio.meses,
             precio: precio.precio,
             activo: precio.activo !== 'NO',
@@ -2334,6 +2350,11 @@ export class ImportacionesService {
        */
       const clientesSinRutaPorFila: string[] = [];
       const clientesConCodigoDeRutaDesconocido: string[] = [];
+      const clientesRecienCreadosSet = new Set(idsClientesCreados);
+      const rutasPorCodigo = new Map<
+        string,
+        { id: string; cobradorId: string } | null
+      >();
 
       for (const asignacion of clientesPorAsignar) {
         if (!asignacion.rutaCodigo) {
@@ -2341,10 +2362,14 @@ export class ImportacionesService {
           continue;
         }
 
-        const ruta = await tx.ruta.findFirst({
-          where: { codigo: asignacion.rutaCodigo, eliminadoEn: null },
-          select: { id: true, cobradorId: true },
-        });
+        let ruta = rutasPorCodigo.get(asignacion.rutaCodigo);
+        if (ruta === undefined) {
+          ruta = await tx.ruta.findFirst({
+            where: { codigo: asignacion.rutaCodigo, eliminadoEn: null },
+            select: { id: true, cobradorId: true },
+          });
+          rutasPorCodigo.set(asignacion.rutaCodigo, ruta);
+        }
 
         if (!ruta) {
           clientesConCodigoDeRutaDesconocido.push(asignacion.rutaCodigo);
@@ -2353,14 +2378,17 @@ export class ImportacionesService {
 
         clientesConRuta.set(asignacion.clienteId, ruta.id);
 
-        const yaAsignado = await tx.asignacionRuta.findFirst({
-          where: {
-            clienteId: asignacion.clienteId,
-            rutaId: ruta.id,
-            fechaEspecifica: null,
-          },
-          select: { id: true },
-        });
+        // Un cliente creado en esta transacción aún no tiene asignaciones previas.
+        const yaAsignado = clientesRecienCreadosSet.has(asignacion.clienteId)
+          ? null
+          : await tx.asignacionRuta.findFirst({
+              where: {
+                clienteId: asignacion.clienteId,
+                rutaId: ruta.id,
+                fechaEspecifica: null,
+              },
+              select: { id: true },
+            });
 
         if (yaAsignado) {
           await tx.asignacionRuta.update({
@@ -2486,26 +2514,25 @@ export class ImportacionesService {
           continue;
         }
 
-        // Buscar cliente. `cedulaPorAmarre` traduce el numero del archivo a la cedula
-        // que de verdad quedo guardada: si el cliente se creo con cedula provisional,
-        // buscarlo por el "1" del archivo no lo encontraria.
+        // Buscar cliente. `clientePorAmarre` ya contiene el id cuando el cliente
+        // vino en el archivo (evita una consulta por cada crédito).
         const clienteId = clientePorAmarre.get(cred.ccCliente);
         if (historico && !clienteId)
           throw new BadRequestException(
             `La referencia de cliente para la fila ${cred.fila} no se resolvió.`,
           );
-        const cliente = await tx.cliente.findUnique({
-          where: clienteId
-            ? { id: clienteId }
-            : esReferenciaClienteRegistrado(cred.ccCliente)
-              ? {
-                  codigo: cred.ccCliente.slice(4),
-                  AND: { dni: null },
-                  eliminadoEn: null,
-                }
-              : { dni: cred.ccCliente },
-          select: { id: true },
-        });
+        const cliente = clienteId
+          ? { id: clienteId }
+          : await tx.cliente.findUnique({
+              where: esReferenciaClienteRegistrado(cred.ccCliente)
+                ? {
+                    codigo: cred.ccCliente.slice(4),
+                    AND: { dni: null },
+                    eliminadoEn: null,
+                  }
+                : { dni: cred.ccCliente },
+              select: { id: true },
+            });
 
         if (!cliente) {
           // El cliente debería existir si pasó la validación, si no, omitimos por seguridad
@@ -2992,8 +3019,10 @@ export class ImportacionesService {
 
       // El expediente crea clientes nuevos: su ruta declarada también
       // se conserva cuando no tienen ningún crédito en esta selección.
+      // Los clientes recién creados ya recibieron su única asignación en este lote.
       if (!historico) {
         for (const clienteId of clientesConRuta.keys()) {
+          if (clientesRecienCreadosSet.has(clienteId)) continue;
           await sincronizarAsignacionesCliente(tx, clienteId);
         }
       }
