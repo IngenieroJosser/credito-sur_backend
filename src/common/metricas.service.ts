@@ -16,6 +16,35 @@ function leerCgroup(archivo: string): string | null {
   try { return readFileSync(archivo, 'utf8').trim(); } catch { return null; }
 }
 
+/**
+ * Desglose de la memoria del proceso desde /proc.
+ *
+ * `smaps_rollup` da Rss, Pss, Anonymous, Private_Dirty/Clean, Shared_* de todo
+ * el proceso en una sola lectura. `/proc/self/status` complementa con Threads,
+ * RssAnon, RssFile y VmSize. Solo disponible en Linux (producción).
+ */
+function leerSmaps(): Record<string, number> | null {
+  const raw = leerCgroup('/proc/self/smaps_rollup');
+  if (!raw) return null;
+  const out: Record<string, number> = {};
+  for (const linea of raw.split('\n')) {
+    const m = linea.match(/^(\w+):\s+(\d+)/);
+    if (m) out[m[1]] = parseInt(m[2], 10) * 1024; // kB → bytes
+  }
+  return out;
+}
+
+function leerStatus(): Record<string, number> | null {
+  const raw = leerCgroup('/proc/self/status');
+  if (!raw) return null;
+  const out: Record<string, number> = {};
+  for (const linea of raw.split('\n')) {
+    const m = linea.match(/^(\w+):\s+(\d+)/);
+    if (m) out[m[1]] = parseInt(m[2], 10);
+  }
+  return out;
+}
+
 function parsearMemoryStat(): Record<string, number> {
   const raw = leerCgroup('/sys/fs/cgroup/memory.stat');
   if (!raw) return {};
@@ -159,6 +188,29 @@ export class MetricasService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    // ── smaps_rollup: desglose de RSS del proceso (anon vs file, private vs shared) ──
+    // Clave para determinar si el incremento de RSS viene de WASM/nativo
+    // (Private_Dirty anónimo), de caché de archivos (Shared_Clean) o de heap JIT.
+    const smaps = leerSmaps();
+    const procStatus = leerStatus();
+    if (smaps) {
+      this.logger.log(
+        `[smaps] Rss=${mb(smaps['Rss'] ?? 0)}MB Pss=${mb(smaps['Pss'] ?? 0)}MB` +
+        ` Anon=${mb(smaps['Anonymous'] ?? 0)}MB` +
+        ` Priv_Dirty=${mb(smaps['Private_Dirty'] ?? 0)}MB` +
+        ` Priv_Clean=${mb(smaps['Private_Clean'] ?? 0)}MB` +
+        ` Shared_Clean=${mb(smaps['Shared_Clean'] ?? 0)}MB`,
+      );
+    }
+    if (procStatus) {
+      this.logger.log(
+        `[status] RssAnon=${Math.round((procStatus['RssAnon'] ?? 0)/1024)}MB` +
+        ` RssFile=${Math.round((procStatus['RssFile'] ?? 0)/1024)}MB` +
+        ` VmSize=${Math.round((procStatus['VmSize'] ?? 0)/1024)}MB` +
+        ` Threads=${procStatus['Threads'] ?? '?'}`,
+      );
+    }
+
     // ── procesos (solo en arranque para no saturar logs) ─────────────────────
     if (etiqueta === 'inicio' || etiqueta === 'arranque') {
       const procs = listarProcesos().slice(0, 8);
@@ -168,6 +220,23 @@ export class MetricasService implements OnModuleInit, OnModuleDestroy {
         );
       }
     }
+  }
+
+  /**
+   * Snapshot de RSS + smaps para correlacionar cada paso del proceso de mora
+   * con el incremento real de memoria. Se llama antes y después de cada paso.
+   */
+  snapRss(etiqueta: string): { rss: number; heap: number; rssAnon: number; privDirty: number } {
+    const mem = process.memoryUsage();
+    const mb = (b: number) => Math.round(b / 1024 / 1024);
+    const smaps = leerSmaps();
+    const rssAnon   = smaps ? mb(smaps['Anonymous']    ?? 0) : -1;
+    const privDirty = smaps ? mb(smaps['Private_Dirty'] ?? 0) : -1;
+    this.logger.log(
+      `[snap:${etiqueta}] rss=${mb(mem.rss)}MB heap=${mb(mem.heapUsed)}MB` +
+      ` anon=${rssAnon}MB priv_dirty=${privDirty}MB`,
+    );
+    return { rss: mb(mem.rss), heap: mb(mem.heapUsed), rssAnon, privDirty };
   }
 
   /** Mide el tiempo de adquisición de una conexión del pool. */

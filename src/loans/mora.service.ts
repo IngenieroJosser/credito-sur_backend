@@ -6,6 +6,7 @@ import { mensajeDeError } from '../common/error.util';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
 import { PushService } from '../push/push.service';
+import { MetricasService } from '../common/metricas.service';
 import {
   formatBogotaOffsetIso,
   getBogotaDayKey,
@@ -217,6 +218,7 @@ export class MoraService implements OnModuleInit {
     private readonly notificacionesService: NotificacionesService,
     private readonly notificacionesGateway: NotificacionesGateway,
     private readonly pushService: PushService,
+    private readonly metricas: MetricasService,
   ) {}
 
   async recalcularNivelRiesgoCliente(
@@ -399,6 +401,9 @@ export class MoraService implements OnModuleInit {
       `[MORA] Inicio — heap: ${Math.round(memInicio.heapUsed / 1024 / 1024)} MB / ` +
       `${Math.round(memInicio.heapTotal / 1024 / 1024)} MB, RSS: ${Math.round(memInicio.rss / 1024 / 1024)} MB`,
     );
+    // snapRss por paso: identifica cuál paso produce el incremento de RSS anónimo
+    // observado (224 → 466 MB en 13 segundos según logs de Render)
+    this.metricas.snapRss('mora-inicio');
 
     const resultado: ResultadoProcesarMora = {
       cuotasVencidas: 0,
@@ -434,6 +439,7 @@ export class MoraService implements OnModuleInit {
       resultado.errores.push(`Paso 1: ${mensajeDeError(err)}`);
       this.logger.error('[MORA] Error en Paso 1:', mensajeDeError(err));
     }
+    this.metricas.snapRss('mora-p1-fin');
 
     // ─── PASO 2: Préstamos ACTIVOS con cuotas vencidas → EN_MORA ─────────────
     // updateMany directo: evita el findMany + N updates individuales.
@@ -454,6 +460,7 @@ export class MoraService implements OnModuleInit {
       resultado.errores.push(`Paso 2: ${mensajeDeError(err)}`);
       this.logger.error('[MORA] Error en Paso 2:', mensajeDeError(err));
     }
+    this.metricas.snapRss('mora-p2-fin');
 
     // ─── PASO 3: Préstamos EN_MORA sin cuotas VENCIDAS → ACTIVO ──────────────
     // updateMany directo: evita el findMany + M updates individuales.
@@ -475,6 +482,7 @@ export class MoraService implements OnModuleInit {
       resultado.errores.push(`Paso 3: ${mensajeDeError(err)}`);
       this.logger.error('[MORA] Error en Paso 3:', mensajeDeError(err));
     }
+    this.metricas.snapRss('mora-p3-fin');
 
     // ─── PASO 4: Actualizar nivelRiesgo + notificaciones ─────────────────────
     // Procesamiento por lotes con cursor: nunca carga toda la tabla en memoria.
@@ -741,6 +749,7 @@ export class MoraService implements OnModuleInit {
       resultado.errores.push(`Paso 4: ${mensajeDeError(err)}`);
       this.logger.error('[MORA] Error en Paso 4:', mensajeDeError(err));
     }
+    this.metricas.snapRss('mora-p4-fin');
 
     // ─── PASO 5: Broadcast WebSocket ─────────────────────────────────────────
     try {
@@ -759,6 +768,7 @@ export class MoraService implements OnModuleInit {
       `[MORA] Fin — heap: ${Math.round(memFin.heapUsed / 1024 / 1024)} MB / ` +
       `${Math.round(memFin.heapTotal / 1024 / 1024)} MB, RSS: ${Math.round(memFin.rss / 1024 / 1024)} MB`,
     );
+    this.metricas.snapRss('mora-fin');
 
     return resultado;
   }

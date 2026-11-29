@@ -24,11 +24,13 @@ const mockPush = {
 };
 
 function makeService(prisma: DobleDePrisma) {
+  const mockMetricas = { snapRss: jest.fn() } as unknown as import('../common/metricas.service').MetricasService;
   return new MoraService(
     comoPrisma(prisma),
     comoDependencia<NotificacionesService>(mockNotifications),
     comoDependencia<NotificacionesGateway>(mockGateway),
     comoDependencia<PushService>(mockPush),
+    mockMetricas,
   );
 }
 

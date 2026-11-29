@@ -265,6 +265,22 @@ async function bootstrap() {
     });
   }
 
+  // Middleware de conteo de solicitudes HTTP activas para MetricasService
+  // (corrige httpActivas que siempre mostraba 0 sin este middleware)
+  const httpHandler = app.getHttpAdapter().getInstance() as {
+    use?: (fn: (req: unknown, res: { on: (e: string, cb: () => void) => void }, next: () => void) => void) => void;
+  };
+  if (httpHandler?.use) {
+    const { MetricasService } = await import('./common/metricas.service');
+    const metricas = app.get(MetricasService);
+    httpHandler.use((_req: unknown, res: { on: (e: string, cb: () => void) => void }, next: () => void) => {
+      metricas.httpEntra();
+      res.on('finish', () => metricas.httpSale());
+      res.on('close', () => metricas.httpSale());
+      next();
+    });
+  }
+
   await app.listen(process.env.PORT ?? 3001);
 
   const url = await app.getUrl();
