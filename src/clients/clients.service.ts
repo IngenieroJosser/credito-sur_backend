@@ -588,6 +588,10 @@ export class ClientsService {
        * para que la copia offline pueda quitarlos.
        */
       desde?: string;
+      /** Página (1-based). Default: 1. */
+      page?: number;
+      /** Registros por página. Default: 100. Máximo: 200. */
+      limit?: number;
     },
     actor?: { id?: string; rol?: RolUsuario } | null,
   ) {
@@ -602,7 +606,16 @@ export class ClientsService {
         search = '',
         forCredit = false,
         desde,
+        page: pageRaw = 1,
+        limit: limitRaw = 100,
       } = filters;
+
+      // Paginación: tope en 200 para evitar cargar toda la tabla en memoria.
+      // Una sola petición sin paginación con 10.000 clientes sube el RSS
+      // en +191 MB; con 5 simultáneas supera el límite de 512 MB de Render.
+      const limit = Math.min(Math.max(1, Number(limitRaw) || 100), 200);
+      const page  = Math.max(1, Number(pageRaw) || 1);
+      const skip  = (page - 1) * limit;
 
       // Construir filtros de forma segura.
       // En contexto de creación de crédito el cobrador usa el scope amplio
@@ -755,20 +768,13 @@ export class ClientsService {
                 id: true,
                 estado: true,
                 saldoPendiente: true,
-                // `frecuenciaPago` y la cuota impaga mas antigua son lo que hace
-                // falta para los dias de mora. Antes el listado no mandaba
-                // `diasMora` en absoluto y el frontend lo resolvia con `?? 0`:
-                // TODOS los clientes salian en verde "Al dia".
-                //
-                // La cuota NO se pide aqui anidada, y eso es lo que arreglo el
-                // listado: ver `cuotaMasVieja` mas abajo.
                 frecuenciaPago: true,
               },
             },
-            // `pagos` tampoco: la fecha del ultimo pago llega por
-            // `ultimoPagoPorCliente`, por la misma razon.
           },
           orderBy: { creadoEn: 'desc' },
+          take: limit,
+          skip,
         }),
         this.prisma.cliente.count({
           where: { eliminadoEn: null, ...statsScope },
@@ -1070,6 +1076,12 @@ export class ClientsService {
           buenComportamiento: buenComportamiento || 0,
           enRiesgo: enRiesgo || 0,
           scorePromedio: Number(promedioScore._avg?.puntaje?.toFixed(1) || 0),
+        },
+        paginacion: {
+          total: totalClientes || 0,
+          pagina: page,
+          limite: limit,
+          totalPaginas: Math.ceil((totalClientes || 0) / limit),
         },
       };
     } catch (error) {

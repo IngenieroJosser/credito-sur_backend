@@ -92,6 +92,8 @@ export class ClientsController {
     @Query('search') search: string,
     @Query('forCredit') forCredit: string,
     @Query('desde') desde: string,
+    @Query('page') page: string,
+    @Query('limit') limit: string,
     @Request() req: RequestConUsuario,
   ) {
     return this.clientsService.getAllClients(
@@ -101,6 +103,8 @@ export class ClientsController {
         search: search || '',
         forCredit: forCredit === 'true',
         desde: desde || undefined,
+        page: page ? Number(page) : 1,
+        limit: limit ? Number(limit) : 100,
       },
       req.user,
     );
