@@ -379,6 +379,11 @@ model Prestamo {
   @@index([fechaInicio])
   @@index([fechaFin])
   @@index([loteImportacionId])
+  // Índice compuesto para el proceso de mora: cubre los cinco filtros que usa
+  // procesarMoraAutomatica y LoansScheduler en una sola pasada. El orden sigue
+  // la selectividad: eliminadoEn=null elimina los borrados, estado filtra activos,
+  // estadoAprobacion y soloPruebaHistorica separan históricos de prueba.
+  @@index([eliminadoEn, estado, estadoAprobacion, soloPruebaHistorica])
 }
 
 model Cuota {
@@ -406,6 +411,9 @@ model Cuota {
   @@index([fechaVencimiento])
   @@index([estado])
   @@index([fechaVencimientoProrroga])
+  // Índice compuesto para Paso 1 del proceso de mora: busca cuotas por estado
+  // y fecha de vencimiento simultáneamente, que es el patrón de updateMany.
+  @@index([estado, fechaVencimiento])
   @@map("cuotas")
 }
 

@@ -44,8 +44,31 @@ const leerId = (valor: unknown): unknown => {
 
 function crearClienteExtendido(eventEmitter: EventEmitter2, colaTrasConfirmar: AsyncLocalStorage<Array<() => void>>) {
   const replicaHabilitada = !esEntornoHistoricoAislado();
+
+  /**
+   * Tamaño del pool configurable por entorno.
+   *
+   * Neon Free limita a 100 conexiones totales, pero con el plan Serverless
+   * cada conección tiene latencia; Render Free tiene un proceso. El default
+   * de pg (10) es adecuado para el entorno actual. Para el servidor físico
+   * y el VPS, se puede subir con DATABASE_POOL_MAX.
+   *
+   * DATABASE_POOL_MAX   — máximo de conexiones simultáneas (default: 10)
+   * DATABASE_POOL_MIN   — mínimo en el pool (default: 0)
+   * DATABASE_POOL_IDLE  — ms antes de cerrar una conexión inactiva (default: 10000)
+   * DATABASE_POOL_ACQUIRE — ms para obtener conexión antes de error (default: 30000)
+   */
+  const poolMax = parseInt(process.env.DATABASE_POOL_MAX ?? '10', 10);
+  const poolMin = parseInt(process.env.DATABASE_POOL_MIN ?? '0', 10);
+  const poolIdle = parseInt(process.env.DATABASE_POOL_IDLE ?? '10000', 10);
+  const poolAcquire = parseInt(process.env.DATABASE_POOL_ACQUIRE ?? '30000', 10);
+
   const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
+    max: poolMax,
+    min: poolMin,
+    idleTimeoutMillis: poolIdle,
+    connectionTimeoutMillis: poolAcquire,
   });
 
   const adapter = new PrismaPg(pool);
@@ -217,6 +240,30 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
     // y redirija cualquier llamada (this.prisma.user.findMany) al cliente extendido.
     return new Proxy(this, {
       get: (target, prop) => {
+        if (prop === '$transaction') {
+          // Sobrescribe $transaction para que los eventos Outbox de TODAS las
+          // escrituras dentro de la transacción se publiquen SOLO si esta se
+          // confirma. Antes solo importaciones.service usaba el wrapper manual
+          // (conEventosTrasConfirmar); el resto de módulos financieros llamaba
+          // $transaction directamente y un rollback dejaba el OutboxEvent ya
+          // creado con datos que la base descartó.
+          //
+          // La sobrecarga con array (await prisma.$transaction([op1, op2])) no
+          // se toca: se reenvía tal cual.
+          return (arg: unknown, opciones?: unknown) => {
+            if (typeof arg === 'function') {
+              return target
+                .conEventosTrasConfirmar(() =>
+                  (prisma as unknown as { $transaction: (fn: (tx: unknown) => Promise<unknown>, op?: unknown) => Promise<unknown> }).$transaction(
+                    arg as (tx: unknown) => Promise<unknown>,
+                    opciones,
+                  ),
+                )
+                .then((r) => r);
+            }
+            return (prisma as unknown as Record<string, (a: unknown, o?: unknown) => unknown>)['$transaction'](arg, opciones);
+          };
+        }
         if (prop in target)
           return (target as Record<string, unknown>)[prop as string];
         return (prisma as Record<string, unknown>)[prop as string];
