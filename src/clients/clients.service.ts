@@ -595,9 +595,11 @@ export class ClientsService {
     },
     actor?: { id?: string; rol?: RolUsuario } | null,
   ) {
+    const tInicio = Date.now();
+    const mem0 = process.memoryUsage();
     try {
       this.logger.log(
-        `Getting clients with filters: ${JSON.stringify(filters)}`,
+        `[Clients] inicio — RSS=${Math.round(mem0.rss/1024/1024)}MB heap=${Math.round(mem0.heapUsed/1024/1024)}MB filtros=${JSON.stringify(filters)}`,
       );
 
       const {
@@ -1080,7 +1082,7 @@ export class ClientsService {
         return fecha(b) - fecha(a);
       });
 
-      return {
+      const resultado = {
         clientes: todosLosClientes,
         estadisticas: {
           total: totalClientes || 0,
@@ -1095,6 +1097,11 @@ export class ClientsService {
           totalPaginas: Math.ceil((totalClientes || 0) / limit),
         },
       };
+      const mem1 = process.memoryUsage();
+      this.logger.log(
+        `[Clients] fin — ${todosLosClientes.length} clientes en ${Date.now()-tInicio}ms, RSS=${Math.round(mem1.rss/1024/1024)}MB heap=${Math.round(mem1.heapUsed/1024/1024)}MB delta-rss=+${Math.round((mem1.rss-mem0.rss)/1024/1024)}MB`,
+      );
+      return resultado;
     } catch (error) {
       /*
        * El listado de clientes FALLA si no puede leerse. No devuelve ceros.

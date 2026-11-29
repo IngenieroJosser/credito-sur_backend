@@ -42,38 +42,12 @@ const leerId = (valor: unknown): unknown => {
   return (valor as { id?: unknown }).id;
 };
 
-function crearClienteExtendido(eventEmitter: EventEmitter2, colaTrasConfirmar: AsyncLocalStorage<Array<() => void>>) {
+function crearClienteExtendido(
+  eventEmitter: EventEmitter2,
+  colaTrasConfirmar: AsyncLocalStorage<Array<() => void>>,
+  pool: Pool,
+) {
   const replicaHabilitada = !esEntornoHistoricoAislado();
-
-  /**
-   * Tamaño del pool configurable por entorno.
-   *
-   * Neon Free limita a 100 conexiones totales, pero con el plan Serverless
-   * cada conección tiene latencia; Render Free tiene un proceso. El default
-   * de pg (10) es adecuado para el entorno actual. Para el servidor físico
-   * y el VPS, se puede subir con DATABASE_POOL_MAX.
-   *
-   * DATABASE_POOL_MAX   — máximo de conexiones simultáneas (default: 10)
-   * DATABASE_POOL_MIN   — mínimo en el pool (default: 0)
-   * DATABASE_POOL_IDLE  — ms antes de cerrar una conexión inactiva (default: 10000)
-   * DATABASE_POOL_ACQUIRE — ms para obtener conexión antes de error (default: 30000)
-   */
-  const poolMax = parseInt(process.env.DATABASE_POOL_MAX ?? '10', 10);
-  const poolMin = parseInt(process.env.DATABASE_POOL_MIN ?? '0', 10);
-  const poolIdle = parseInt(process.env.DATABASE_POOL_IDLE ?? '10000', 10);
-  // 10s por defecto: falla rápido si el pool está exhausto en lugar de acumular
-  // peticiones en espera que consumen memoria. Con DATABASE_POOL_MAX=3 y procesos
-  // concurrentes (mora + loans + clients), 30s era suficiente para que Node
-  // acumulara suficientes peticiones pendientes y superara 512MB.
-  const poolAcquire = parseInt(process.env.DATABASE_POOL_ACQUIRE ?? '10000', 10);
-
-  const pool = new Pool({
-    connectionString: process.env.DATABASE_URL,
-    max: poolMax,
-    min: poolMin,
-    idleTimeoutMillis: poolIdle,
-    connectionTimeoutMillis: poolAcquire,
-  });
 
   const adapter = new PrismaPg(pool);
   const basePrisma = new PrismaClient({ adapter });
@@ -236,9 +210,29 @@ export type TransaccionPrisma = Omit<
 // eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging
 export class PrismaService implements OnModuleInit, OnModuleDestroy {
   private readonly colaTrasConfirmar = new AsyncLocalStorage<Array<() => void>>();
+  /** Pool pg expuesto para métricas (totalCount, idleCount, waitingCount). */
+  readonly pool: Pool;
 
   constructor(private eventEmitter: EventEmitter2) {
-    const prisma = crearClienteExtendido(eventEmitter, this.colaTrasConfirmar);
+    const poolMax     = parseInt(process.env.DATABASE_POOL_MAX     ?? '10',    10);
+    const poolMin     = parseInt(process.env.DATABASE_POOL_MIN     ?? '0',     10);
+    const poolIdle    = parseInt(process.env.DATABASE_POOL_IDLE    ?? '10000', 10);
+    const poolAcquire = parseInt(process.env.DATABASE_POOL_ACQUIRE ?? '10000', 10);
+
+    this.pool = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      max: poolMax,
+      min: poolMin,
+      idleTimeoutMillis: poolIdle,
+      connectionTimeoutMillis: poolAcquire,
+    });
+
+    Logger.log(
+      `[Pool] max=${poolMax} min=${poolMin} idle=${poolIdle}ms acquire=${poolAcquire}ms`,
+      'PrismaService',
+    );
+
+    const prisma = crearClienteExtendido(eventEmitter, this.colaTrasConfirmar, this.pool);
 
     // Devolvemos un Proxy para que NestJS pueda inyectar PrismaService
     // y redirija cualquier llamada (this.prisma.user.findMany) al cliente extendido.
