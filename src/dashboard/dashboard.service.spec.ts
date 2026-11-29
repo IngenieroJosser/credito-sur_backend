@@ -29,6 +29,7 @@ function buildPrismaMock(overrides: DobleDePrisma = {}) {
     },
     usuario: {
       findUnique: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
     },
     journalLine: {
       aggregate: jest.fn().mockResolvedValue({ _sum: { debitAmount: 123456 } }),
@@ -43,7 +44,7 @@ function buildPrismaMock(overrides: DobleDePrisma = {}) {
      * cayeron todas con «this.prisma.$queryRaw is not a function», que es
      * exactamente la señal de que ejercitan el codigo de verdad y no lo leen.
      */
-    $queryRaw: jest.fn().mockResolvedValue([{ total: 0 }]),
+    $queryRaw: jest.fn().mockResolvedValue([{ total: 0, monto: 0 }]),
     ...overrides,
   };
 }
@@ -133,20 +134,29 @@ describe('DashboardService accounting-backed collections', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
       usuario: {
-        findUnique: jest.fn().mockResolvedValue({
-          nombres: 'Ana',
-          apellidos: 'Ruta',
-          rol: 'COBRADOR',
-        }),
+        // Ahora se usa findMany (una sola query para todos los cobradores del top)
+        findMany: jest.fn().mockResolvedValue([
+          { id: 'cobrador-1', nombres: 'Ana', apellidos: 'Ruta' },
+        ]),
       },
       cuota: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { monto: 200000 } }),
         findMany: jest.fn().mockResolvedValue([]),
+        groupBy: jest.fn().mockResolvedValue([]),
       },
       transaccion: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { monto: 20000 } }),
         findMany: jest.fn().mockResolvedValue([]),
       },
+      // $queryRaw se llama en este orden:
+      // 1. Conteo de cuentas en mora
+      // 2. Cuotas objetivo en getTrendData/processTrendData
+      // 3. Metas de cobradores del top
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValueOnce([{ total: 0, monto: 0 }])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ cobrador_id: 'cobrador-1', meta: 200000 }]),
     });
 
     const result = await new DashboardService(

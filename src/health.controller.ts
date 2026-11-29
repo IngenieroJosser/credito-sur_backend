@@ -29,6 +29,9 @@ const ARRANCADO_EN = new Date().toISOString();
 export class HealthController {
   @Get()
   check() {
+    const mem = process.memoryUsage();
+    const mb = (bytes: number) => Math.round(bytes / 1024 / 1024);
+
     return {
       ok: true,
       status: 'up',
@@ -38,6 +41,13 @@ export class HealthController {
       // informa como `null` para que nadie lea '' como un commit valido.
       commit: COMMIT || null,
       arrancadoEn: ARRANCADO_EN,
+      memoria: {
+        rss: mb(mem.rss),
+        heapUsed: mb(mem.heapUsed),
+        heapTotal: mb(mem.heapTotal),
+        external: mb(mem.external),
+        arrayBuffers: mb(mem.arrayBuffers),
+      },
     };
   }
 }

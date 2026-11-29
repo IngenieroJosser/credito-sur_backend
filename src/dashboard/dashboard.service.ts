@@ -398,36 +398,58 @@ export class DashboardService {
         efficiency: number;
         trend: 'up' | 'down';
       }> = [];
-      for (const item of topCollectorsRaw) {
-        if (!item.cobradorId) continue;
-        const user = await this.prisma.usuario.findUnique({
-          where: { id: item.cobradorId },
-          select: { nombres: true, apellidos: true, rol: true },
-        });
 
-        if (user) {
-          // Calcular eficiencia operativa real: pagos de cuotas / meta de cuotas.
-          // La cuota inicial es entrada de caja, no recaudo operativo de ruta.
-          const metaCobroRes = await this.prisma.cuota.aggregate({
-            where: {
-              fechaVencimiento: { gte: startDate, lte: endDate },
-              prestamo: { ruta: { cobradorId: item.cobradorId } },
-            },
-            _sum: { monto: true },
-          });
-          const montoMeta = Number(metaCobroRes._sum.monto ?? 0);
+      if (topCollectorsRaw.length > 0) {
+        const cobradorIds = topCollectorsRaw
+          .map((item) => item.cobradorId)
+          .filter((id): id is string => !!id);
+
+        // Una sola query para los datos de todos los cobradores del top.
+        // Antes: 2 queries por cobrador × 5 = 10 queries (N+1).
+        const usuariosMap = await this.prisma.usuario
+          .findMany({
+            where: { id: { in: cobradorIds } },
+            select: { id: true, nombres: true, apellidos: true },
+          })
+          .then(
+            (rows) =>
+              new Map(
+                rows.map((u) => [u.id, `${u.nombres} ${u.apellidos}`]),
+              ),
+          );
+
+        // La agrupación de metas por cobradorId requiere un JOIN que Prisma no
+        // expone via groupBy en relaciones anidadas. Se usa $queryRaw.
+        const metasRaw = await this.prisma.$queryRaw<
+          { cobrador_id: string; meta: number }[]
+        >`
+          SELECT r."cobradorId" AS cobrador_id,
+                 COALESCE(SUM(q."monto"), 0)::float8 AS meta
+          FROM "Cuota" q
+          JOIN "Prestamo" p ON p.id = q."prestamoId"
+          JOIN "Ruta" r ON r.id = p."rutaId"
+          WHERE q."fechaVencimiento" BETWEEN ${startDate} AND ${endDate}
+            AND r."cobradorId" = ANY(${cobradorIds}::uuid[])
+          GROUP BY r."cobradorId"
+        `;
+        const metasMap = new Map(
+          metasRaw.map((row) => [row.cobrador_id, Number(row.meta)]),
+        );
+
+        for (const item of topCollectorsRaw) {
+          if (!item.cobradorId) continue;
+          const name = usuariosMap.get(item.cobradorId);
+          if (!name) continue;
+          const montoMeta = metasMap.get(item.cobradorId) ?? 0;
           const collected = Number(item._sum.montoTotal ?? 0);
-
-          // Si no hay meta, asumimos 100% de eficiencia si recaudó algo
           const efficiency =
             montoMeta > 0
               ? Math.min(100, (collected / montoMeta) * 100)
               : collected > 0
                 ? 100
                 : 0;
-
           topCollectorsList.push({
-            name: `${user.nombres} ${user.apellidos}`,
+            name,
             collected,
             efficiency: parseFloat(efficiency.toFixed(1)),
             trend: efficiency >= 90 ? 'up' : 'down',
