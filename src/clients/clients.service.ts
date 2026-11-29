@@ -582,6 +582,12 @@ export class ClientsService {
        * Úsese exclusivamente al poblar selectores de creación de crédito.
        */
       forCredit?: boolean;
+      /**
+       * Sincronización incremental: solo lo que cambió DESPUÉS de esta fecha (ISO).
+       * Con `desde` se incluyen además los BORRADOS (filas con `eliminadoEn`),
+       * para que la copia offline pueda quitarlos.
+       */
+      desde?: string;
     },
     actor?: { id?: string; rol?: RolUsuario } | null,
   ) {
@@ -595,6 +601,7 @@ export class ClientsService {
         ruta = '',
         search = '',
         forCredit = false,
+        desde,
       } = filters;
 
       // Construir filtros de forma segura.
@@ -610,6 +617,24 @@ export class ClientsService {
         eliminadoEn: null, // Solo clientes no eliminados
         ...clientScope,
       };
+
+      /*
+       * Sincronización incremental (mismo mecanismo que /loans).
+       *
+       * Con `desde` se devuelve solo lo que cambió después de esa hora, y se
+       * LEVANTA el filtro de borrados: un cliente eliminado en el servidor
+       * tiene que llegar al teléfono para que lo quite de su copia.
+       */
+      const desdeFecha = desde ? new Date(desde) : null;
+      const esIncremental = Boolean(desdeFecha && !Number.isNaN(desdeFecha.getTime()));
+      if (esIncremental) {
+        delete (where as Record<string, unknown>).eliminadoEn;
+        delete (where as Record<string, unknown>).asignacionesRuta;
+        (where as Record<string, unknown>).OR = [
+          { actualizadoEn: { gt: desdeFecha } },
+          { eliminadoEn: { gt: desdeFecha } },
+        ];
+      }
 
       // Filtro por nivel de riesgo
       if (nivelRiesgo !== 'all') {
@@ -675,6 +700,30 @@ export class ClientsService {
       }
 
       this.logger.log(`Query where clause: ${JSON.stringify(where)}`);
+
+      // En modo incremental solo necesitamos los clientes que cambiaron:
+      // sin estadísticas ni relaciones extra.
+      if (esIncremental) {
+        const clientes = await this.prisma.cliente.findMany({
+          where,
+          select: {
+            id: true,
+            codigo: true,
+            dni: true,
+            nombres: true,
+            apellidos: true,
+            telefono: true,
+            direccion: true,
+            correo: true,
+            nivelRiesgo: true,
+            eliminadoEn: true,
+            actualizadoEn: true,
+          },
+          orderBy: { actualizadoEn: 'asc' },
+          take: 2000,
+        });
+        return { clientes };
+      }
 
       // Obtener clientes con relaciones necesarias
       // Las 5 consultas van en paralelo. Estaban encadenadas con await una tras

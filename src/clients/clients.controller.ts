@@ -91,6 +91,7 @@ export class ClientsController {
     @Query('ruta') ruta: string,
     @Query('search') search: string,
     @Query('forCredit') forCredit: string,
+    @Query('desde') desde: string,
     @Request() req: RequestConUsuario,
   ) {
     return this.clientsService.getAllClients(
@@ -99,6 +100,7 @@ export class ClientsController {
         ruta: ruta || '',
         search: search || '',
         forCredit: forCredit === 'true',
+        desde: desde || undefined,
       },
       req.user,
     );
