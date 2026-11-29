@@ -28,7 +28,7 @@ export class LoansScheduler {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  @Cron(CronExpression.EVERY_DAY_AT_1AM)
+  @Cron(CronExpression.EVERY_DAY_AT_1AM, { name: 'prorrogas-expiradas', timeZone: 'America/Bogota' })
   async revisarProrrogasExpiradas() {
     this.logger.log('Iniciando revision de prorrogas expiradas...');
 
@@ -39,11 +39,13 @@ export class LoansScheduler {
       const prestamosConProrrogaVencida = await this.prisma.prestamo.findMany({
         where: {
           estado: 'ACTIVO',
+          estadoAprobacion: 'APROBADO',
+          soloPruebaHistorica: false,
           cuotas: {
             some: {
               estado: 'PRORROGADA',
               fechaVencimientoProrroga: {
-                lt: ahora, // la prórroga ya venció
+                lt: ahora,
               },
             },
           },
@@ -109,7 +111,7 @@ export class LoansScheduler {
    * cuota que vence hoy sigue cobrable hasta que termine el día, aunque el cron
    * corra de noche. Hora real de ejecución: ver la nota de la clase.
    */
-  @Cron('10 0 * * *')
+  @Cron('10 0 * * *', { name: 'cuotas-vencidas', timeZone: 'America/Bogota' })
   async marcarCuotasVencidas() {
     this.logger.log('Marcando cuotas vencidas...');
     const { startDate: ahora } = getBogotaStartEndOfDay(new Date());
@@ -122,16 +124,20 @@ export class LoansScheduler {
           fechaVencimiento: { lt: ahora },
           prestamo: {
             estado: { in: ['ACTIVO', 'EN_MORA'] },
+            estadoAprobacion: 'APROBADO',
+            soloPruebaHistorica: false,
           },
         },
         data: { estado: 'VENCIDA' },
       });
 
       if (resultado.count > 0) {
-        // Marcar en mora los préstamos ACTIVO que ahora tienen cuotas VENCIDA
+        // Marcar EN_MORA los préstamos ACTIVO aprobados que ahora tienen cuotas VENCIDA
         await this.prisma.prestamo.updateMany({
           where: {
             estado: 'ACTIVO',
+            estadoAprobacion: 'APROBADO',
+            soloPruebaHistorica: false,
             cuotas: {
               some: { estado: 'VENCIDA' },
             },

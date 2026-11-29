@@ -14,9 +14,11 @@ export class AccountingIntegrityCron {
   ) {}
 
   /**
-   * Ejecutar validación de integridad todas las noches a las 2:00 AM
+   * Verificación nocturna de integridad contable a las 2:00 AM hora Bogotá.
+   * La zona horaria va explícita: sin ella el cron usa UTC, que en Bogotá
+   * (UTC-5) corresponde a las 9:00 PM del día anterior.
    */
-  @Cron(CronExpression.EVERY_DAY_AT_2AM)
+  @Cron(CronExpression.EVERY_DAY_AT_2AM, { name: 'integridad-contable', timeZone: 'America/Bogota' })
   async handleNightlyIntegrityCheck() {
     this.logger.log(
       '[Cron] Iniciando verificación nocturna de integridad contable...',

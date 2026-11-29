@@ -209,6 +209,8 @@ type MoraDbClient = PrismaService | TransaccionPrisma;
 @Injectable()
 export class MoraService implements OnModuleInit {
   private readonly logger = new Logger(MoraService.name);
+  /** Previene ejecuciones simultáneas del proceso de mora. */
+  private procesando = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -312,18 +314,23 @@ export class MoraService implements OnModuleInit {
    */
   async onModuleInit() {
     if (process.env.NODE_ENV !== 'production') return;
-    this.logger.log('⏰ [MORA] Procesando mora automática al arranque...');
-    try {
-      const result = await this.procesarMoraAutomatica();
-      this.logger.log(
-        `✅ [MORA] Completado: ${result.cuotasVencidas} cuotas vencidas, ` +
-          `${result.prestamosEnMoraActualizados} préstamos → EN_MORA, ` +
-          `${result.prestamosActivosRecuperados} recuperados, ` +
-          `${result.notificacionesEnviadas} notificaciones enviadas`,
-      );
-    } catch (err) {
-      this.logger.error(`❌ [MORA] Error al arranque: ${mensajeDeError(err)}`);
-    }
+    // Se dispara sin `await` para no retrasar el arranque del servidor.
+    // El proceso de mora puede tardar varios segundos con una cartera grande:
+    // bloquearlo aquí retrasaba la disponibilidad HTTP.
+    // Los errores se registran pero no tumban el proceso.
+    void this.procesarMoraAutomatica()
+      .then((result) => {
+        this.logger.log(
+          `✅ [MORA] Completado: ${result.cuotasVencidas} cuotas vencidas, ` +
+            `${result.prestamosEnMoraActualizados} préstamos → EN_MORA, ` +
+            `${result.prestamosActivosRecuperados} recuperados, ` +
+            `${result.notificacionesEnviadas} notificaciones enviadas`,
+        );
+      })
+      .catch((err) => {
+        this.logger.error(`❌ [MORA] Error al arranque: ${mensajeDeError(err)}`);
+      });
+    this.logger.log('⏰ [MORA] Procesando mora automática en background...');
   }
 
   /**
@@ -364,10 +371,34 @@ export class MoraService implements OnModuleInit {
    * 5. Broadcast WebSocket para refrescar el frontend
    */
   async procesarMoraAutomatica(): Promise<ResultadoProcesarMora> {
+    if (this.procesando) {
+      this.logger.warn('[MORA] Ya hay un proceso de mora en curso. Se omite esta ejecución.');
+      return {
+        cuotasVencidas: 0, prestamosEnMoraActualizados: 0,
+        prestamosActivosRecuperados: 0, clientesRiesgoActualizado: 0,
+        notificacionesEnviadas: 0, errores: ['Ejecución omitida: proceso ya en curso'],
+        procesadoEn: formatBogotaOffsetIso(new Date()),
+      };
+    }
+    this.procesando = true;
+    try {
+      return await this._ejecutarProcesoDeMora();
+    } finally {
+      this.procesando = false;
+    }
+  }
+
+  private async _ejecutarProcesoDeMora(): Promise<ResultadoProcesarMora> {
     const hoyKeyBogota = getBogotaDayKey(new Date());
     const hoy = hoyKeyBogota
       ? new Date(`${hoyKeyBogota}T00:00:00.000Z`)
       : new Date();
+
+    const memInicio = process.memoryUsage();
+    this.logger.log(
+      `[MORA] Inicio — heap: ${Math.round(memInicio.heapUsed / 1024 / 1024)} MB / ` +
+      `${Math.round(memInicio.heapTotal / 1024 / 1024)} MB, RSS: ${Math.round(memInicio.rss / 1024 / 1024)} MB`,
+    );
 
     const resultado: ResultadoProcesarMora = {
       cuotasVencidas: 0,
@@ -388,6 +419,11 @@ export class MoraService implements OnModuleInit {
           prestamo: {
             estado: { in: ['ACTIVO', 'EN_MORA'] },
             eliminadoEn: null,
+            // Excluir solo los créditos no aprobados (borradores de expedientes
+            // de prueba). Los históricos de producción tienen estadoAprobacion
+            // = 'APROBADO' y participan normalmente en mora.
+            estadoAprobacion: 'APROBADO',
+            soloPruebaHistorica: false,
           },
         },
         data: { estado: 'VENCIDA' },
@@ -400,253 +436,197 @@ export class MoraService implements OnModuleInit {
     }
 
     // ─── PASO 2: Préstamos ACTIVOS con cuotas vencidas → EN_MORA ─────────────
+    // updateMany directo: evita el findMany + N updates individuales.
     try {
-      const prestamosConVencidas = await this.prisma.prestamo.findMany({
+      const paso2 = await this.prisma.prestamo.updateMany({
         where: {
           estado: 'ACTIVO',
           eliminadoEn: null,
+          estadoAprobacion: 'APROBADO',
+          soloPruebaHistorica: false,
           cuotas: { some: { estado: 'VENCIDA' } },
         },
-        select: {
-          id: true,
-          numeroPrestamo: true,
-          clienteId: true,
-          cliente: { select: { nombres: true, apellidos: true } },
-        },
+        data: { estado: 'EN_MORA' },
       });
-
-      for (const prest of prestamosConVencidas) {
-        try {
-          await this.prisma.prestamo.update({
-            where: { id: prest.id },
-            data: { estado: 'EN_MORA' },
-          });
-          resultado.prestamosEnMoraActualizados++;
-        } catch (err) {
-          resultado.errores.push(
-            `Préstamo ${prest.numeroPrestamo} → EN_MORA: ${mensajeDeError(err)}`,
-          );
-        }
-      }
-      this.logger.log(
-        `[MORA] Paso 2: ${resultado.prestamosEnMoraActualizados} préstamos → EN_MORA`,
-      );
+      resultado.prestamosEnMoraActualizados = paso2.count;
+      this.logger.log(`[MORA] Paso 2: ${paso2.count} préstamos → EN_MORA`);
     } catch (err) {
       resultado.errores.push(`Paso 2: ${mensajeDeError(err)}`);
       this.logger.error('[MORA] Error en Paso 2:', mensajeDeError(err));
     }
 
     // ─── PASO 3: Préstamos EN_MORA sin cuotas VENCIDAS → ACTIVO ──────────────
+    // updateMany directo: evita el findMany + M updates individuales.
     try {
-      const prestamosRecuperados = await this.prisma.prestamo.findMany({
+      const paso3 = await this.prisma.prestamo.updateMany({
         where: {
           estado: 'EN_MORA',
           eliminadoEn: null,
+          estadoAprobacion: 'APROBADO',
+          soloPruebaHistorica: false,
           cuotas: { none: { estado: 'VENCIDA' } },
           saldoPendiente: { gt: 0 },
         },
-        select: { id: true, numeroPrestamo: true },
+        data: { estado: 'ACTIVO' },
       });
-
-      for (const prest of prestamosRecuperados) {
-        try {
-          await this.prisma.prestamo.update({
-            where: { id: prest.id },
-            data: { estado: 'ACTIVO' },
-          });
-          resultado.prestamosActivosRecuperados++;
-        } catch (err) {
-          resultado.errores.push(
-            `Préstamo ${prest.numeroPrestamo} → ACTIVO: ${mensajeDeError(err)}`,
-          );
-        }
-      }
-      this.logger.log(
-        `[MORA] Paso 3: ${resultado.prestamosActivosRecuperados} préstamos recuperados → ACTIVO`,
-      );
+      resultado.prestamosActivosRecuperados = paso3.count;
+      this.logger.log(`[MORA] Paso 3: ${paso3.count} préstamos recuperados → ACTIVO`);
     } catch (err) {
       resultado.errores.push(`Paso 3: ${mensajeDeError(err)}`);
       this.logger.error('[MORA] Error en Paso 3:', mensajeDeError(err));
     }
 
     // ─── PASO 4: Actualizar nivelRiesgo + notificaciones ─────────────────────
+    // Procesamiento por lotes con cursor: nunca carga toda la tabla en memoria.
+    // Lotes de 50 clientes; al terminar cada lote el GC puede liberar la memoria.
+    // Si dos ejecuciones se solapan, la lógica es idempotente: el segundo proceso
+    // encontrará los niveles ya actualizados y no hará cambios redundantes.
+    const LOTE_CLIENTES = 50;
     try {
-      const clientesConPrestamos = await this.prisma.cliente.findMany({
-        where: {
-          enListaNegra: false,
-          prestamos: {
-            some: {
-              estado: { in: ['ACTIVO', 'EN_MORA'] },
-              eliminadoEn: null,
+      let cursor: string | undefined;
+      let loteNum = 0;
+
+      while (true) {
+        const lote = await this.prisma.cliente.findMany({
+          where: {
+            enListaNegra: false,
+            prestamos: {
+              some: {
+                estado: { in: ['ACTIVO', 'EN_MORA'] },
+                eliminadoEn: null,
+                estadoAprobacion: 'APROBADO',
+                soloPruebaHistorica: false,
+              },
             },
           },
-        },
-        select: {
-          id: true,
-          nombres: true,
-          apellidos: true,
-          dni: true,
-          telefono: true,
-          nivelRiesgo: true,
-          nivelMoraNotificado: true,
-          asignacionesRuta: {
-            where: { activa: true },
-            take: 1,
-            select: {
-              ruta: {
-                select: {
-                  id: true,
-                  nombre: true,
-                  zona: true,
-                  cobrador: {
-                    select: {
-                      id: true,
-                      nombres: true,
-                      apellidos: true,
+          select: {
+            id: true,
+            nombres: true,
+            apellidos: true,
+            dni: true,
+            telefono: true,
+            nivelRiesgo: true,
+            nivelMoraNotificado: true,
+            asignacionesRuta: {
+              where: { activa: true },
+              take: 1,
+              select: {
+                ruta: {
+                  select: {
+                    id: true,
+                    nombre: true,
+                    zona: true,
+                    cobrador: {
+                      select: { id: true, nombres: true, apellidos: true },
                     },
                   },
                 },
               },
             },
-          },
-          prestamos: {
-            where: {
-              estado: { in: ['ACTIVO', 'EN_MORA'] },
-              eliminadoEn: null,
-            },
-            select: {
-              numeroPrestamo: true,
-              saldoPendiente: true,
-              frecuenciaPago: true,
-              cuotas: {
-                where: { estado: 'VENCIDA' },
-                orderBy: { fechaVencimiento: 'asc' },
-                take: 1,
-                select: { fechaVencimiento: true, monto: true },
+            prestamos: {
+              where: {
+                estado: { in: ['ACTIVO', 'EN_MORA'] },
+                eliminadoEn: null,
+                estadoAprobacion: 'APROBADO',
+                soloPruebaHistorica: false,
+              },
+              select: {
+                numeroPrestamo: true,
+                saldoPendiente: true,
+                frecuenciaPago: true,
+                cuotas: {
+                  where: { estado: 'VENCIDA' },
+                  orderBy: { fechaVencimiento: 'asc' },
+                  take: 1,
+                  select: { fechaVencimiento: true, monto: true },
+                },
               },
             },
           },
-        },
-      });
+          orderBy: { id: 'asc' },
+          take: LOTE_CLIENTES,
+          ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+        });
 
-      for (const cliente of clientesConPrestamos) {
-        try {
-          // Calcular días máximos en mora entre todos sus préstamos
-          let diasMoraMax = 0;
-          for (const prestamo of cliente.prestamos) {
-            if (prestamo.cuotas.length > 0) {
-              const cuota = prestamo.cuotas[0];
-              const dias = calcularDiasMoraOperativos(
-                new Date(cuota.fechaVencimiento),
-                hoy,
-                prestamo.frecuenciaPago,
-              );
-              if (dias > diasMoraMax) diasMoraMax = dias;
+        if (lote.length === 0) break;
+        loteNum++;
+        cursor = lote[lote.length - 1].id;
+
+        for (const cliente of lote) {
+          try {
+            let diasMoraMax = 0;
+            for (const prestamo of cliente.prestamos) {
+              if (prestamo.cuotas.length > 0) {
+                const cuota = prestamo.cuotas[0];
+                const dias = calcularDiasMoraOperativos(
+                  new Date(cuota.fechaVencimiento),
+                  hoy,
+                  prestamo.frecuenciaPago,
+                );
+                if (dias > diasMoraMax) diasMoraMax = dias;
+              }
             }
-          }
 
-          const nuevoNivelPrisma =
-            diasMoraMax > 0 ? nivelRiesgoPorDias(diasMoraMax) : 'VERDE';
+            const nuevoNivelPrisma =
+              diasMoraMax > 0 ? nivelRiesgoPorDias(diasMoraMax) : 'VERDE';
+            const nuevaEtiqueta = etiquetaMora(diasMoraMax);
+            const nuevoNivelNumerico = nivelMoraNumerico(diasMoraMax);
+            const nivelNumericoAnterior = cliente.nivelMoraNotificado;
 
-          const nuevaEtiqueta = etiquetaMora(diasMoraMax);
-          const nuevoNivelNumerico = nivelMoraNumerico(diasMoraMax);
-          // Ultimo nivel guardado en la base (antes era un Map en memoria que se
-          // vaciaba en cada reinicio y hacia notificar a todos otra vez).
-          // NULL = cliente anterior a la columna: se siembra sin notificar.
-          const nivelNumericoAnterior = cliente.nivelMoraNotificado;
+            const subioDeNivel =
+              nivelNumericoAnterior != null &&
+              nuevoNivelNumerico > nivelNumericoAnterior &&
+              diasMoraMax > 0;
+            const esNuevoEnMora =
+              nivelNumericoAnterior === 1 && nuevoNivelNumerico > 1;
+            const cambioRiesgo = cliente.nivelRiesgo !== nuevoNivelPrisma;
+            const cambioNivelMora = nivelNumericoAnterior !== nuevoNivelNumerico;
 
-          // Detectar si el cliente subió de nivel de mora (o acaba de entrar a mora)
-          const subioDeNivel =
-            nivelNumericoAnterior != null &&
-            nuevoNivelNumerico > nivelNumericoAnterior &&
-            diasMoraMax > 0;
-          const esNuevoEnMora =
-            nivelNumericoAnterior === 1 && nuevoNivelNumerico > 1;
-
-          const cambioRiesgo = cliente.nivelRiesgo !== nuevoNivelPrisma;
-          // El nivel de mora se guarda tambien cuando BAJA: asi una recaida
-          // posterior vuelve a notificarse.
-          const cambioNivelMora = nivelNumericoAnterior !== nuevoNivelNumerico;
-
-          if (cambioRiesgo || cambioNivelMora) {
-            await this.prisma.cliente.update({
-              where: { id: cliente.id },
-              data: {
-                ...(cambioRiesgo
-                  ? {
-                      nivelRiesgo: nuevoNivelPrisma,
-                      ultimaActualizacionRiesgo: new Date(),
-                    }
-                  : {}),
-                ...(cambioNivelMora
-                  ? { nivelMoraNotificado: nuevoNivelNumerico }
-                  : {}),
-              },
-            });
-            if (cambioRiesgo) resultado.clientesRiesgoActualizado++;
-          }
-
-          // ─── Enviar notificaciones si el cliente subió de nivel ────────────
-          if (subioDeNivel || esNuevoEnMora) {
-            const nombreCliente = `${cliente.nombres} ${cliente.apellidos}`;
-            const asignacion = cliente.asignacionesRuta[0];
-            const ruta = asignacion?.ruta;
-            const cobrador = ruta?.cobrador;
-            const emoji = emojiMora(nuevaEtiqueta);
-
-            const tituloNotif = `${emoji} Cliente en mora: ${nuevaEtiqueta}`;
-            const mensajeNotif =
-              `${nombreCliente} (C.C. ${cliente.dni}) tiene ${diasMoraMax} día${diasMoraMax !== 1 ? 's' : ''} en mora` +
-              ` y está en nivel ${nuevaEtiqueta}.` +
-              (ruta
-                ? ` Ruta: ${ruta.nombre} (${ruta.zona}).`
-                : ' Sin ruta asignada.') +
-              (cobrador
-                ? ` Cobrador: ${cobrador.nombres} ${cobrador.apellidos}.`
-                : '');
-
-            const metadataNotif = {
-              clienteId: cliente.id,
-              clienteNombre: nombreCliente,
-              clienteDni: cliente.dni,
-              diasEnMora: diasMoraMax,
-              etiquetaMora: nuevaEtiqueta,
-              nivelRiesgo: nuevoNivelPrisma,
-              rutaId: ruta?.id,
-              rutaNombre: ruta?.nombre,
-              rutaZona: ruta?.zona,
-              cobradorId: cobrador?.id,
-              cobradorNombre: cobrador
-                ? `${cobrador.nombres} ${cobrador.apellidos}`
-                : null,
-            };
-
-            // 1. Notificación interna para admins/coordinadores
-            try {
-              await this.notificacionesService.notifyApprovers({
-                titulo: tituloNotif,
-                mensaje: mensajeNotif,
-                tipo: 'ALERTA',
-                entidad: 'Cliente',
-                entidadId: cliente.id,
-                metadata: metadataNotif,
+            if (cambioRiesgo || cambioNivelMora) {
+              await this.prisma.cliente.update({
+                where: { id: cliente.id },
+                data: {
+                  ...(cambioRiesgo
+                    ? { nivelRiesgo: nuevoNivelPrisma, ultimaActualizacionRiesgo: new Date() }
+                    : {}),
+                  ...(cambioNivelMora ? { nivelMoraNotificado: nuevoNivelNumerico } : {}),
+                },
               });
-              resultado.notificacionesEnviadas++;
-            } catch (err) {
-              this.logger.warn(
-                `[MORA] Error notif interna cliente ${cliente.id}: ${mensajeDeError(err)}`,
-              );
+              if (cambioRiesgo) resultado.clientesRiesgoActualizado++;
             }
 
-            // 2. Notificación interna para el cobrador asignado (si existe)
-            if (cobrador?.id) {
+            if (subioDeNivel || esNuevoEnMora) {
+              const nombreCliente = `${cliente.nombres} ${cliente.apellidos}`;
+              const asignacion = cliente.asignacionesRuta[0];
+              const ruta = asignacion?.ruta;
+              const cobrador = ruta?.cobrador;
+              const emoji = emojiMora(nuevaEtiqueta);
+
+              const tituloNotif = `${emoji} Cliente en mora: ${nuevaEtiqueta}`;
+              const mensajeNotif =
+                `${nombreCliente} (C.C. ${cliente.dni}) tiene ${diasMoraMax} día${diasMoraMax !== 1 ? 's' : ''} en mora` +
+                ` y está en nivel ${nuevaEtiqueta}.` +
+                (ruta ? ` Ruta: ${ruta.nombre} (${ruta.zona}).` : ' Sin ruta asignada.') +
+                (cobrador ? ` Cobrador: ${cobrador.nombres} ${cobrador.apellidos}.` : '');
+
+              const metadataNotif = {
+                clienteId: cliente.id,
+                clienteNombre: nombreCliente,
+                clienteDni: cliente.dni,
+                diasEnMora: diasMoraMax,
+                etiquetaMora: nuevaEtiqueta,
+                nivelRiesgo: nuevoNivelPrisma,
+                rutaId: ruta?.id,
+                rutaNombre: ruta?.nombre,
+                rutaZona: ruta?.zona,
+                cobradorId: cobrador?.id,
+                cobradorNombre: cobrador ? `${cobrador.nombres} ${cobrador.apellidos}` : null,
+              };
+
               try {
-                await this.notificacionesService.create({
-                  usuarioId: cobrador.id,
+                await this.notificacionesService.notifyApprovers({
                   titulo: tituloNotif,
-                  mensaje:
-                    `Tu cliente ${nombreCliente} tiene ${diasMoraMax} día${diasMoraMax !== 1 ? 's' : ''} ` +
-                    `en mora (nivel ${nuevaEtiqueta}). Por favor gestionar el cobro.`,
+                  mensaje: mensajeNotif,
                   tipo: 'ALERTA',
                   entidad: 'Cliente',
                   entidadId: cliente.id,
@@ -654,75 +634,68 @@ export class MoraService implements OnModuleInit {
                 });
                 resultado.notificacionesEnviadas++;
               } catch (err) {
-                this.logger.warn(
-                  `[MORA] Error notif cobrador ${cobrador.id}: ${mensajeDeError(err)}`,
-                );
+                this.logger.warn(`[MORA] Error notif interna cliente ${cliente.id}: ${mensajeDeError(err)}`);
               }
-            }
 
-            // 3. Push notification a admins/coordinadores
-            try {
-              await this.pushService.sendPushNotification({
-                title: tituloNotif,
-                body: mensajeNotif,
-                roleFilter: [
-                  'ADMIN',
-                  'SUPER_ADMINISTRADOR',
-                  'COORDINADOR',
-                  'SUPERVISOR',
-                ],
-                data: {
-                  type: 'MORA_NIVEL',
-                  clienteId: cliente.id,
-                  etiqueta: nuevaEtiqueta,
-                  diasEnMora: diasMoraMax,
-                  rutaNombre: ruta?.nombre ?? null,
-                },
-              });
-              resultado.notificacionesEnviadas++;
-            } catch (err) {
-              this.logger.warn(
-                `[MORA] Error push admins: ${mensajeDeError(err)}`,
-              );
-            }
+              if (cobrador?.id) {
+                try {
+                  await this.notificacionesService.create({
+                    usuarioId: cobrador.id,
+                    titulo: tituloNotif,
+                    mensaje:
+                      `Tu cliente ${nombreCliente} tiene ${diasMoraMax} día${diasMoraMax !== 1 ? 's' : ''} ` +
+                      `en mora (nivel ${nuevaEtiqueta}). Por favor gestionar el cobro.`,
+                    tipo: 'ALERTA',
+                    entidad: 'Cliente',
+                    entidadId: cliente.id,
+                    metadata: metadataNotif,
+                  });
+                  resultado.notificacionesEnviadas++;
+                } catch (err) {
+                  this.logger.warn(`[MORA] Error notif cobrador ${cobrador.id}: ${mensajeDeError(err)}`);
+                }
+              }
 
-            // 4. Push notification al cobrador asignado
-            if (cobrador?.id) {
               try {
                 await this.pushService.sendPushNotification({
                   title: tituloNotif,
-                  body:
-                    `${nombreCliente} lleva ${diasMoraMax} días sin pagar. ` +
-                    `Nivel: ${nuevaEtiqueta}. Gestiona el cobro hoy.`,
-                  userId: cobrador.id,
-                  data: {
-                    type: 'MORA_NIVEL',
-                    clienteId: cliente.id,
-                    etiqueta: nuevaEtiqueta,
-                    diasEnMora: diasMoraMax,
-                  },
+                  body: mensajeNotif,
+                  roleFilter: ['ADMIN', 'SUPER_ADMINISTRADOR', 'COORDINADOR', 'SUPERVISOR'],
+                  data: { type: 'MORA_NIVEL', clienteId: cliente.id, etiqueta: nuevaEtiqueta, diasEnMora: diasMoraMax, rutaNombre: ruta?.nombre ?? null },
                 });
                 resultado.notificacionesEnviadas++;
               } catch (err) {
-                this.logger.warn(
-                  `[MORA] Error push cobrador ${cobrador.id}: ${mensajeDeError(err)}`,
-                );
+                this.logger.warn(`[MORA] Error push admins: ${mensajeDeError(err)}`);
               }
-            }
 
-            this.logger.log(
-              `[MORA] 🔔 Notificado: ${nombreCliente} → ${nuevaEtiqueta} (${diasMoraMax} días)` +
+              if (cobrador?.id) {
+                try {
+                  await this.pushService.sendPushNotification({
+                    title: tituloNotif,
+                    body: `${nombreCliente} lleva ${diasMoraMax} días sin pagar. Nivel: ${nuevaEtiqueta}. Gestiona el cobro hoy.`,
+                    userId: cobrador.id,
+                    data: { type: 'MORA_NIVEL', clienteId: cliente.id, etiqueta: nuevaEtiqueta, diasEnMora: diasMoraMax },
+                  });
+                  resultado.notificacionesEnviadas++;
+                } catch (err) {
+                  this.logger.warn(`[MORA] Error push cobrador ${cobrador.id}: ${mensajeDeError(err)}`);
+                }
+              }
+
+              this.logger.log(
+                `[MORA] 🔔 Notificado: ${nombreCliente} → ${nuevaEtiqueta} (${diasMoraMax} días)` +
                 (ruta ? ` | Ruta: ${ruta.nombre}` : ''),
-            );
+              );
+            }
+          } catch (err) {
+            resultado.errores.push(`Cliente ${cliente.id}: ${mensajeDeError(err)}`);
           }
-        } catch (err) {
-          resultado.errores.push(
-            `Cliente ${cliente.id}: ${mensajeDeError(err)}`,
-          );
         }
+
+        if (lote.length < LOTE_CLIENTES) break;
       }
 
-      // Clientes que ya no tienen préstamos EN_MORA → regresar a VERDE
+      // Clientes que ya no tienen préstamos EN_MORA aprobados → regresar a VERDE.
       await this.prisma.cliente.updateMany({
         where: {
           nivelRiesgo: { in: ['AMARILLO', 'ROJO'] },
@@ -731,6 +704,8 @@ export class MoraService implements OnModuleInit {
             none: {
               estado: 'EN_MORA',
               eliminadoEn: null,
+              estadoAprobacion: 'APROBADO',
+              soloPruebaHistorica: false,
             },
           },
         },
@@ -740,9 +715,9 @@ export class MoraService implements OnModuleInit {
         },
       });
 
-      // Clientes que ya no tienen prestamos activos ni en mora no pasan por el
-      // ciclo de arriba. Su nivel de mora vuelve a 1 para que, si reciben un
-      // credito nuevo y se atrasan, se les vuelva a notificar.
+      // Clientes que ya no tienen prestamos aprobados activos ni en mora: su
+      // nivel de mora vuelve a 1 para que, si reciben un credito nuevo y se
+      // atrasan, se les vuelva a notificar.
       await this.prisma.cliente.updateMany({
         where: {
           nivelMoraNotificado: { gt: 1 },
@@ -750,6 +725,8 @@ export class MoraService implements OnModuleInit {
             none: {
               estado: { in: ['ACTIVO', 'EN_MORA'] },
               eliminadoEn: null,
+              estadoAprobacion: 'APROBADO',
+              soloPruebaHistorica: false,
             },
           },
         },
@@ -777,13 +754,18 @@ export class MoraService implements OnModuleInit {
       this.logger.warn('[MORA] Error broadcast WS:', mensajeDeError(err));
     }
 
+    const memFin = process.memoryUsage();
+    this.logger.log(
+      `[MORA] Fin — heap: ${Math.round(memFin.heapUsed / 1024 / 1024)} MB / ` +
+      `${Math.round(memFin.heapTotal / 1024 / 1024)} MB, RSS: ${Math.round(memFin.rss / 1024 / 1024)} MB`,
+    );
+
     return resultado;
   }
 
   /**
    * Devuelve a PENDIENTE las cuotas que se marcaron VENCIDA el mismo día en que
-   * vencen, sin ningún abono.
-   *
+   * vencen, sin ningún abono.   *
    * Una cuota que vence hoy todavía se puede cobrar hoy. Si un corte de fecha
    * mal calculado la marca vencida antes de tiempo, el cliente aparece en mora
    * sin estarlo. Después reactiva los préstamos EN_MORA que quedaron sin
