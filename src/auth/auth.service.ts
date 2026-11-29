@@ -82,34 +82,26 @@ export class AuthService {
     nombreUsuario?: string | null;
     rol: RolUsuario;
   }) {
-    // Obtener permisos dinámicos del usuario
-    const asignaciones = await this.prisma.asignacionRolUsuario.findMany({
-      where: { usuarioId: usuario.id },
-      include: {
-        rol: true,
-      },
-    });
-
-    // Obtener rutaDefault del primer rol asignado
-    const rolDinamico = asignaciones[0]?.rol;
-    const rutaDefault = rolDinamico?.rutaDefault || '/admin';
-
-    // Permisos personalizados del usuario (si existen, tienen precedencia)
-    const permisosPersonalizados =
-      await this.prisma.asignacionPermisoUsuario.findMany({
+    // Primera etapa: asignaciones de rol y permisos personalizados en paralelo
+    const [asignaciones, permisosPersonalizados] = await Promise.all([
+      this.prisma.asignacionRolUsuario.findMany({
+        where: { usuarioId: usuario.id },
+        include: { rol: true },
+      }),
+      this.prisma.asignacionPermisoUsuario.findMany({
         where: { usuarioId: usuario.id },
         include: { permiso: true },
-      });
+      }),
+    ]);
 
-    // Obtener permisos completos con metadata de sidebar
+    // Segunda etapa: permisos del rol (necesita los rolIds de la primera etapa)
     const rolPermisos = await this.prisma.rolPermiso.findMany({
-      where: {
-        rolId: { in: asignaciones.map((a) => a.rolId) },
-      },
-      include: {
-        permiso: true,
-      },
+      where: { rolId: { in: asignaciones.map((a) => a.rolId) } },
+      include: { permiso: true },
     });
+
+    const rolDinamico = asignaciones[0]?.rol;
+    const rutaDefault = rolDinamico?.rutaDefault || '/admin';
 
     // Fusionar permisos del rol + permisos personalizados (ambas fuentes, sin reemplazar)
     const permisosEfectivos = [

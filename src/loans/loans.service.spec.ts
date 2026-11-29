@@ -3096,9 +3096,9 @@ describe('LoansService role scoping', () => {
         }),
       }),
     );
-    expect(result.estadisticas.montoTotal).toBe(9200000);
-    expect(result.estadisticas.montoPendiente).toBe(8852000);
-    expect(result.estadisticas.moraTotal).toBe(8452000);
+    expect(result.estadisticas!.montoTotal).toBe(9200000);
+    expect(result.estadisticas!.montoPendiente).toBe(8852000);
+    expect(result.estadisticas!.moraTotal).toBe(8452000);
   });
 
   it('does not return loan detail to a collector when the loan is not assigned to them', async () => {

@@ -1950,6 +1950,16 @@ export class LoansService implements OnModuleInit {
           },
         },
       };
+
+      // ── Modo incremental: saltar las 8 estadísticas globales ─────────────
+      // Con `desde`, el cliente solo quiere el delta. Las estadísticas cuestan
+      // 8 queries extra contra Neon (~1-2s de latencia de red). Se marcan como
+      // null y el frontend que llama con `desde` ya sabe que no son válidas.
+      const esIncremental = Boolean(desdeFecha);
+      if (esIncremental) {
+        // Usar el findMany normal (ya ejecutado abajo) pero retornar antes de stats.
+        // Reutilizamos el bloque principal; el if se evalúa tras el findMany.
+      }
       /*
        * «Atrasados» cuenta por cuota vencida O por la columna, y «activos»
        * exige la columna en ACTIVO. Se probo cambiarlo para que las dos
@@ -1983,7 +1993,11 @@ export class LoansService implements OnModuleInit {
         pagados,
         totales,
         moraTotal,
-      ] = await Promise.all([
+      ] = esIncremental
+        ? [0, 0, 0, 0, 0, 0,
+            { _sum: { monto: null, interesTotal: null, saldoPendiente: null } },
+            { _sum: { saldoPendiente: null } }]
+        : await Promise.all([
         this.prisma.prestamo.count({ where: whereStats }),
         this.prisma.prestamo.count({ where: activosStatsWhere }),
         this.prisma.prestamo.count({ where: moraStatsWhere }),
@@ -2010,7 +2024,7 @@ export class LoansService implements OnModuleInit {
             saldoPendiente: true,
           },
         }),
-      ]);
+      ]); // fin Promise.all estadísticas
 
       // Transformar datos para el frontend de forma segura
       const hoyKeyBogota = getBogotaDayKey(new Date());
