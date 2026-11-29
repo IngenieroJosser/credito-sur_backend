@@ -68,3 +68,28 @@ export function unoDeLosPermitidos<T extends string>(
   const texto = textoComparable(valor);
   return permitidos.find((permitido) => permitido === texto);
 }
+
+/**
+ * Repara el nombre de un archivo que quedó mal decodificado.
+ *
+ * El nombre viaja en el multipart en UTF-8, pero busboy (detrás de multer) lo
+ * lee como latin1 cuando el cliente manda el nombre sin codificar: «importación»
+ * se persiste como «importaciÃ³n». Aquí se reintenta la lectura latin1→UTF-8.
+ *
+ * Solo se acepta el resultado si es texto válido; si no, se devuelve el original
+ * intacto. Así un nombre que ya venía bien —o que usa caracteres fuera de
+ * latin1, como emojis o ideogramas— no se corrompe al repararlo.
+ */
+export function repararNombreArchivo(nombre: unknown): string {
+  const original = textoDeValor(nombre);
+  if (!original) return original;
+
+  // Un carácter fuera de latin1 no puede ser producto de una mala lectura
+  // latin1: si ya hay alguno, el nombre ya está en UTF-8.
+  for (const caracter of original) {
+    if ((caracter.codePointAt(0) ?? 0) > 0xff) return original;
+  }
+
+  const decodificado = Buffer.from(original, 'latin1').toString('utf8');
+  return decodificado.includes('\uFFFD') ? original : decodificado;
+}

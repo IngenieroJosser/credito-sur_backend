@@ -1,4 +1,9 @@
-import { textoDeValor, textoRecortado, textoComparable } from './texto.util';
+import {
+  textoDeValor,
+  textoRecortado,
+  textoComparable,
+  repararNombreArchivo,
+} from './texto.util';
 
 /**
  * La guarda que evita que un objeto se convierta en "[object Object]".
@@ -91,5 +96,35 @@ describe('textoComparable', () => {
 
   it('un objeto queda vacio', () => {
     expect(textoComparable({ a: 1 })).toBe('');
+  });
+});
+
+/**
+ * El nombre de un archivo importado llega en UTF-8, pero busboy (detrás de
+ * multer) lo lee como latin1 y lo deja como «importaciÃ³n». Aquí se reintenta la
+ * lectura latin1→UTF-8 para mostrarlo bien.
+ */
+describe('repararNombreArchivo', () => {
+  it('recupera las tildes de un nombre mal decodificado', () => {
+    expect(
+      repararNombreArchivo('Credisur importaciÃ³n de producciÃ³n.xlsx'),
+    ).toBe('Credisur importación de producción.xlsx');
+  });
+
+  it('no toca un nombre que ya venia bien: es idempotente', () => {
+    const bien = 'Credisur importación de producción.xlsx';
+    expect(repararNombreArchivo(bien)).toBe(bien);
+    // Aplicarlo dos veces tampoco lo rompe.
+    expect(repararNombreArchivo(repararNombreArchivo(bien))).toBe(bien);
+  });
+
+  it('no corrompe un nombre con caracteres fuera de latin1', () => {
+    const conEmoji = 'reporte-電器-📦.xlsx';
+    expect(repararNombreArchivo(conEmoji)).toBe(conEmoji);
+  });
+
+  it('null y undefined dan cadena vacia', () => {
+    expect(repararNombreArchivo(null)).toBe('');
+    expect(repararNombreArchivo(undefined)).toBe('');
   });
 });

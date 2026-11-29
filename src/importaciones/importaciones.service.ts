@@ -4,6 +4,7 @@ import { Injectable, BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import { objetoDeJson } from '../common/json.util';
+import { repararNombreArchivo } from '../common/texto.util';
 import { sincronizarAsignacionesCliente } from '../routes/sincronizar-asignaciones';
 
 import { avisoDeClientesSinRuta } from './aviso-clientes-sin-ruta';
@@ -487,7 +488,7 @@ export class ImportacionesService {
         id: lote.id,
         tipo: lote.tipo,
         estado: lote.estado,
-        nombreArchivo: lote.nombreArchivo,
+        nombreArchivo: repararNombreArchivo(lote.nombreArchivo) || null,
         totalFilas: lote.totalFilas,
         filasConError: lote.filasConError,
         advertencias: lote.advertencias,
@@ -550,6 +551,7 @@ export class ImportacionesService {
           estado: true,
           eliminadoEn: true,
           fechaInicio: true,
+          articuloHistoricoId: true,
           cliente: { select: { dni: true, nombres: true, apellidos: true } },
           producto: { select: { codigo: true, nombre: true } },
         },
@@ -582,6 +584,19 @@ export class ImportacionesService {
     const creditos = prestamos.map((p) => {
       const yaBorrado = Boolean(p.eliminadoEn);
       const tienePagos = conPagos.has(p.id);
+      const esArticulo = p.tipoPrestamo === 'ARTICULO';
+
+      // El nombre del artículo. Un crédito de artículo puede no tener producto
+      // comercial: en la carga histórica se vincula por `articuloHistoricoId`
+      // a un artículo sin catálogo. Antes esto quedaba en null y la pantalla lo
+      // pintaba como «Préstamo en efectivo», que es justo lo que no es.
+      const articulo = p.producto
+        ? `${p.producto.codigo} — ${p.producto.nombre}`
+        : p.articuloHistoricoId
+          ? 'Crédito de artículo histórico — producto sin identificar'
+          : esArticulo
+            ? 'Artículo sin identificar'
+            : null;
 
       return {
         id: p.id,
@@ -590,9 +605,7 @@ export class ImportacionesService {
         cliente:
           `${p.cliente?.nombres ?? ''} ${p.cliente?.apellidos ?? ''}`.trim(),
         cedula: p.cliente?.dni ?? '',
-        articulo: p.producto
-          ? `${p.producto.codigo} — ${p.producto.nombre}`
-          : null,
+        articulo,
         articuloCodigo: p.producto?.codigo ?? null,
         monto: Number(p.monto || 0),
         cuotaInicial: Number(p.cuotaInicial || 0),
@@ -657,7 +670,7 @@ export class ImportacionesService {
       id: lote.id,
       tipo: lote.tipo,
       estado: lote.estado,
-      nombreArchivo: lote.nombreArchivo,
+      nombreArchivo: repararNombreArchivo(lote.nombreArchivo) || null,
       creadoEn: lote.creadoEn,
       confirmadoEn: lote.confirmadoEn,
       creadoPor: lote.creadoPor
@@ -673,7 +686,10 @@ export class ImportacionesService {
           (suma, c) => suma + c.devolucionACaja,
           0,
         ),
-        articulosADevolver: deshacibles.filter((c) => c.articulo).length,
+        // Solo cuentan los que devuelven stock de verdad: un crédito de
+        // artículo histórico no tiene producto en catálogo, así que su
+        // `articulo` es un texto, pero no hay unidades que reponer.
+        articulosADevolver: deshacibles.filter((c) => c.articuloCodigo).length,
       },
       ...this.evaluarSiSePuedeDeshacer(lote, creado),
     };
@@ -831,7 +847,7 @@ export class ImportacionesService {
       id: lote.id,
       tipo: lote.tipo,
       estado: lote.estado,
-      nombreArchivo: lote.nombreArchivo,
+      nombreArchivo: repararNombreArchivo(lote.nombreArchivo) || null,
       creadoEn: lote.creadoEn,
       confirmadoEn: lote.confirmadoEn,
       creadoPor: lote.creadoPor
@@ -1566,7 +1582,7 @@ export class ImportacionesService {
         data: {
           tipo: 'INVENTARIO',
           estado: 'FALLIDO',
-          nombreArchivo: file.originalname,
+          nombreArchivo: repararNombreArchivo(file.originalname),
           totalFilas: resultado.resumen.totalFilas,
           filasValidas: resultado.resumen.filasValidas,
           filasConError: resultado.resumen.filasConError,
@@ -1882,7 +1898,7 @@ export class ImportacionesService {
         data: {
           tipo: 'INVENTARIO',
           estado: 'CONFIRMADO',
-          nombreArchivo: resultado.archivo,
+          nombreArchivo: repararNombreArchivo(resultado.archivo),
           totalFilas: resultado.resumen.totalFilas,
           filasValidas: resultado.resumen.filasValidas,
           filasConError: resultado.resumen.filasConError,
@@ -2010,7 +2026,7 @@ export class ImportacionesService {
         data: {
           tipo: 'CLIENTES_CREDITOS',
           estado: 'FALLIDO',
-          nombreArchivo: file.originalname,
+          nombreArchivo: repararNombreArchivo(file.originalname),
           totalFilas: resultado.resumen.totalFilas,
           filasValidas: resultado.resumen.filasValidas,
           filasConError: resultado.resumen.filasConError,
@@ -3051,7 +3067,7 @@ export class ImportacionesService {
         data: {
           tipo: 'CLIENTES_CREDITOS',
           estado: 'CONFIRMADO',
-          nombreArchivo: resultado.archivo,
+          nombreArchivo: repararNombreArchivo(resultado.archivo),
           totalFilas: resultado.resumen.totalFilas,
           filasValidas: resultado.resumen.filasValidas,
           filasConError: resultado.resumen.filasConError,
@@ -3111,7 +3127,7 @@ export class ImportacionesService {
         data: {
           tipo: 'CLIENTES_CREDITOS',
           estado: 'FALLIDO',
-          nombreArchivo: resultado.archivo,
+          nombreArchivo: repararNombreArchivo(resultado.archivo),
           totalFilas: resultado.resumen.totalFilas,
           filasValidas: resultado.resumen.filasValidas,
           filasConError: resultado.resumen.filasConError,
