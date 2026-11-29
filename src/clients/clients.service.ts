@@ -715,8 +715,14 @@ export class ClientsService {
       this.logger.log(`Query where clause: ${JSON.stringify(where)}`);
 
       // En modo incremental solo necesitamos los clientes que cambiaron:
-      // sin estadísticas ni relaciones extra.
+      // sin estadísticas ni relaciones extra. Se aplica el mismo límite de
+      // paginación que el modo normal para no bloquear el pool de conexiones.
       if (esIncremental) {
+        const t0 = Date.now();
+        const mem0 = process.memoryUsage();
+        this.logger.log(
+          `[Clients incremental] inicio — heap: ${Math.round(mem0.heapUsed/1024/1024)}MB RSS: ${Math.round(mem0.rss/1024/1024)}MB`,
+        );
         const clientes = await this.prisma.cliente.findMany({
           where,
           select: {
@@ -733,8 +739,13 @@ export class ClientsService {
             actualizadoEn: true,
           },
           orderBy: { actualizadoEn: 'asc' },
-          take: 2000,
+          take: limit,
+          skip,
         });
+        const mem1 = process.memoryUsage();
+        this.logger.log(
+          `[Clients incremental] fin — ${clientes.length} registros en ${Date.now()-t0}ms, heap: ${Math.round(mem1.heapUsed/1024/1024)}MB RSS: ${Math.round(mem1.rss/1024/1024)}MB`,
+        );
         return { clientes };
       }
 

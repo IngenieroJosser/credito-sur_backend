@@ -25,6 +25,10 @@ const COMMIT = (
 
 const ARRANCADO_EN = new Date().toISOString();
 
+// Configuración del pool: se expone en /health para diagnóstico sin reiniciar
+const POOL_MAX = parseInt(process.env.DATABASE_POOL_MAX ?? '10', 10);
+const POOL_ACQUIRE_MS = parseInt(process.env.DATABASE_POOL_ACQUIRE ?? '10000', 10);
+
 @Controller('health')
 export class HealthController {
   @Get()
@@ -37,8 +41,6 @@ export class HealthController {
       status: 'up',
       service: 'api-credisur',
       timestamp: new Date().toISOString(),
-      // Cadena vacia cuando se corre fuera de Render (local, pruebas): se
-      // informa como `null` para que nadie lea '' como un commit valido.
       commit: COMMIT || null,
       arrancadoEn: ARRANCADO_EN,
       memoria: {
@@ -47,6 +49,15 @@ export class HealthController {
         heapTotal: mb(mem.heapTotal),
         external: mb(mem.external),
         arrayBuffers: mb(mem.arrayBuffers),
+      },
+      // Pool de conexiones: si poolMax es muy bajo (ej. 3) y hay procesos
+      // concurrentes, las conexiones se agotan y las consultas quedan bloqueadas
+      // acumulando memoria hasta que el proceso supera 512 MB.
+      // Valor recomendado: 10. No usar DATABASE_POOL_MAX=3 en producción.
+      pool: {
+        max: POOL_MAX,
+        acquireTimeoutMs: POOL_ACQUIRE_MS,
+        advertencia: POOL_MAX < 5 ? `POOL_MAX=${POOL_MAX} es muy bajo para producción. Puede causar OOM por conexiones bloqueadas.` : null,
       },
     };
   }

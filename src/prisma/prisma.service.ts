@@ -61,7 +61,11 @@ function crearClienteExtendido(eventEmitter: EventEmitter2, colaTrasConfirmar: A
   const poolMax = parseInt(process.env.DATABASE_POOL_MAX ?? '10', 10);
   const poolMin = parseInt(process.env.DATABASE_POOL_MIN ?? '0', 10);
   const poolIdle = parseInt(process.env.DATABASE_POOL_IDLE ?? '10000', 10);
-  const poolAcquire = parseInt(process.env.DATABASE_POOL_ACQUIRE ?? '30000', 10);
+  // 10s por defecto: falla rápido si el pool está exhausto en lugar de acumular
+  // peticiones en espera que consumen memoria. Con DATABASE_POOL_MAX=3 y procesos
+  // concurrentes (mora + loans + clients), 30s era suficiente para que Node
+  // acumulara suficientes peticiones pendientes y superara 512MB.
+  const poolAcquire = parseInt(process.env.DATABASE_POOL_ACQUIRE ?? '10000', 10);
 
   const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
