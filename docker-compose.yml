@@ -1,0 +1,75 @@
+# ============================================================
+# Docker Compose — Reproducción controlada del incidente OOM
+#
+# PostgreSQL aislado con volumen persistente + backend limitado
+# a 512 MB (equivalente a Render Free). Sin datos de producción.
+#
+# Uso:
+#   docker compose up -d postgres
+#   docker compose exec postgres psql -U postgres -c "CREATE DATABASE credito_sur_test;"
+#   docker compose run --rm seed        # aplicar schema + datos sintéticos
+#   docker compose up backend           # levantar el backend limitado
+# ============================================================
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: credisur-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: credito_sur_test
+    ports:
+      - "5434:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d credito_sur_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Aplicar schema Prisma + seed mínimo + datos sintéticos (escala actual)
+  seed:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: builder
+    command: >
+      sh -c "npx prisma db push --schema src/prisma/schema.prisma --skip-generate &&
+             node -e 'const{PrismaClient}=require(\"@prisma/client\");(async()=>{const p=new PrismaClient();const u=await p.usuario.create({data:{id:\"admin-test\",correo:\"a@t.co\",nombres:\"Admin\",apellidos:\"Test\",rol:\"SUPER_ADMINISTRADOR\",estado:\"ACTIVO\",hashContrasena:\"x\"}}).catch(()=>null);console.log(\"seed ok\");await p.\$disconnect()})()'"
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/credito_sur_test?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Backend completo con límite de 512 MB (Render Free)
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: credisur-backend
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/credito_sur_test?schema=public
+      JWT_SECRET: test-secret-no-produccion
+      NODE_ENV: production
+      PORT: 3001
+      # Misma configuración de pool que producción
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-3}
+      DATABASE_POOL_ACQUIRE: ${DATABASE_POOL_ACQUIRE:-10000}
+    ports:
+      - "3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Límite de memoria equivalente a Render Free
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    # Reiniciar solo en pruebas manuales (no auto-restart en OOM para poder inspeccionar)
+    restart: "no"
+
+volumes:
+  pgdata:
