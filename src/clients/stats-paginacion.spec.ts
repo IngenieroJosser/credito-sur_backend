@@ -144,11 +144,16 @@ describe('getAllClients — estadísticas con 143 clientes', () => {
       .mockResolvedValueOnce(idsCompletos)   // 1. scope IDs
       .mockResolvedValueOnce(clientesPagina) // 2. página
 
-    // counts y aggregate (en Promise.all)
+    // counts y aggregate (en Promise.all). Orden de las llamadas al count:
+    //  1. totalFiltrado (where de la página — sin filtros = 143)
+    //  2. totalGlobal   (scope del usuario = 143)
+    //  3. buenComportamiento (VERDE + puntaje>=80)
+    //  4. enRiesgo (ROJO o LISTA_NEGRA)
     prisma.cliente.count
-      .mockResolvedValueOnce(TOTAL) // totalClientes
-      .mockResolvedValueOnce(80)    // buenComportamiento (nivelRiesgo VERDE + puntaje>=80)
-      .mockResolvedValueOnce(20);   // enRiesgo (ROJO o LISTA_NEGRA)
+      .mockResolvedValueOnce(TOTAL) // totalFiltrado
+      .mockResolvedValueOnce(TOTAL) // totalGlobal
+      .mockResolvedValueOnce(80)    // buenComportamiento
+      .mockResolvedValueOnce(20);   // enRiesgo
 
     prisma.cliente.aggregate.mockResolvedValue({ _avg: { puntaje: 85 } });
 
@@ -215,7 +220,8 @@ describe('getAllClients — estadísticas con 143 clientes', () => {
       .mockResolvedValueOnce(clientesPag2);  // página 2
 
     prisma.cliente.count
-      .mockResolvedValueOnce(TOTAL)
+      .mockResolvedValueOnce(TOTAL)  // totalFiltrado
+      .mockResolvedValueOnce(TOTAL)  // totalGlobal
       .mockResolvedValueOnce(80)
       .mockResolvedValueOnce(20);
     prisma.cliente.aggregate.mockResolvedValue({ _avg: { puntaje: 85 } });
@@ -240,7 +246,8 @@ describe('getAllClients — estadísticas con 143 clientes', () => {
       .mockResolvedValueOnce([]); // página vacía
 
     prisma.cliente.count
-      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(0)  // totalFiltrado
+      .mockResolvedValueOnce(0)  // totalGlobal
       .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(0);
     prisma.cliente.aggregate.mockResolvedValue({ _avg: { puntaje: null } });
@@ -255,8 +262,38 @@ describe('getAllClients — estadísticas con 143 clientes', () => {
     expect(result.clientes).toHaveLength(0);
   });
 
+  it('con filtros: paginacion.total es el filtrado, estadisticas.total el global', async () => {
+    // Simular una búsqueda que matchea 1 cliente de los 143
+    const match = [{ id: '42' }]
+    prisma.cliente.findMany
+      .mockResolvedValueOnce(Array.from({ length: 143 }, (_, i) => ({ id: String(i + 1) }))) // scope IDs
+      .mockResolvedValueOnce([mockCliente('42')]); // página: 1 resultado del filtro
+
+    prisma.cliente.count
+      .mockResolvedValueOnce(1)    // totalFiltrado (where con search)
+      .mockResolvedValueOnce(143)  // totalGlobal (scope)
+      .mockResolvedValueOnce(80)
+      .mockResolvedValueOnce(20);
+    prisma.cliente.aggregate.mockResolvedValue({ _avg: { puntaje: 85 } });
+    prisma.$queryRaw.mockResolvedValue([
+      { sin_mora: BigInt(90), riesgo_medio: BigInt(30), alto_riesgo: BigInt(23) },
+    ]);
+
+    const result = await getResult({ search: 'Cliente42', page: 1, limit: 100 });
+
+    // El total de resultados filtrados (lo que ve el usuario)
+    expect(result.paginacion.total).toBe(1);
+    expect(result.paginacion.totalPaginas).toBe(1);
+    expect(result.clientes).toHaveLength(1);
+    // El total global (las tarjetas de indicadores)
+    expect(result.estadisticas.total).toBe(143);
+    // Las estadísticas de mora siguen siendo del scope completo
+    expect(result.estadisticas.sinMora).toBe(90);
+    expect(result.estadisticas.riesgoMedio).toBe(30);
+    expect(result.estadisticas.altoRiesgo).toBe(23);
+  });
+
   it('scope de cobrador aísla clientes a su ruta', async () => {
-    // Con actor cobrador, statsScope restringe por ruta → idsDelScope son solo los suyos
     const idsCobrador = [{ id: '1' }, { id: '2' }, { id: '3' }];
     const clientesCobrador = idsCobrador.map((x) => mockCliente(x.id));
 
@@ -265,7 +302,8 @@ describe('getAllClients — estadísticas con 143 clientes', () => {
       .mockResolvedValueOnce(clientesCobrador); // página
 
     prisma.cliente.count
-      .mockResolvedValueOnce(3)
+      .mockResolvedValueOnce(3)  // totalFiltrado
+      .mockResolvedValueOnce(3)  // totalGlobal
       .mockResolvedValueOnce(2)
       .mockResolvedValueOnce(0);
     prisma.cliente.aggregate.mockResolvedValue({ _avg: { puntaje: 92 } });

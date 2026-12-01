@@ -779,7 +779,8 @@ export class ClientsService {
 
       const [
         clientesRaw,
-        totalClientes,
+        totalFiltrado,
+        totalGlobal,
         buenComportamiento,
         enRiesgo,
         promedioScore,
@@ -809,6 +810,18 @@ export class ClientsService {
           take: limit,
           skip,
         }),
+        /*
+         * Total FILTRADO: el mismo `where` de la página (search, ruta,
+         * nivelRiesgo aplicados). Es el total que corresponde a los
+         * resultados que el usuario está viendo.
+         */
+        this.prisma.cliente.count({
+          where,
+        }),
+        /*
+         * Total GLOBAL del scope del usuario, sin los filtros de la
+         * consulta: es el que alimentan las tarjetas de indicadores.
+         */
         this.prisma.cliente.count({
           where: { eliminadoEn: null, ...statsScope },
         }),
@@ -1187,7 +1200,7 @@ export class ClientsService {
       const resultado = {
         clientes: todosLosClientes,
         estadisticas: {
-          total: totalClientes || 0,
+          total: totalGlobal || 0,
           buenComportamiento: buenComportamiento || 0,
           enRiesgo: enRiesgo || 0,
           scorePromedio: Number(promedioScore._avg?.puntaje?.toFixed(1) || 0),
@@ -1207,10 +1220,10 @@ export class ClientsService {
           altoRiesgo: Number((estadisticasMora[0]?.alto_riesgo) ?? 0),
         },
         paginacion: {
-          total: totalClientes || 0,
+          total: totalFiltrado || 0,
           pagina: page,
           limite: limit,
-          totalPaginas: Math.ceil((totalClientes || 0) / limit),
+          totalPaginas: Math.ceil((totalFiltrado || 0) / limit),
         },
       };
       const mem1 = process.memoryUsage();
