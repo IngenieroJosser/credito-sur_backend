@@ -1,0 +1,133 @@
+# ============================================================
+# docker-compose.comparativo.yml — Comparativa Alpine vs Debian
+#
+# Escenarios A-F del mandato de estabilización.
+# Restricciones equivalentes a Render Free:
+#   - Memoria: 512 MiB
+#   - MemSwap: 512 MiB (= sin swap, ya que swap = total - memory = 0)
+#   - CPU: 0.1
+#
+# Uso:
+#   # Escenario A: Alpine + PG local
+#   docker compose -f docker-compose.comparativo.yml up backend-alpine
+#
+#   # Escenario B: Debian + PG local
+#   docker compose -f docker-compose.comparativo.yml up backend-debian
+#
+#   # Escenario C: Debian + PG local + MALLOC_ARENA_MAX=2
+#   docker compose -f docker-compose.comparativo.yml up backend-debian-malloc
+# ============================================================
+
+services:
+
+  postgres:
+    image: postgres:18-alpine
+    container_name: credisur-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: credito_sur_test
+    ports:
+      - "5434:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d credito_sur_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ── Escenario A: Alpine con musl libc ──────────────────────
+  backend-alpine:
+    build:
+      context: .
+      dockerfile: Dockerfile.alpine
+    container_name: credisur-alpine
+    image: credisur-backend:alpine
+    environment: &env-base
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/credito_sur_test?schema=public
+      JWT_SECRET: ${JWT_SECRET:-test-jwt-secret-minimo-32-caracteres-ok}
+      SETUP_SECRET: ${SETUP_SECRET:-test-setup-secret-minimo-32-caracteres-ok}
+      NODE_ENV: production
+      PORT: "3001"
+      DATABASE_POOL_MAX: "3"
+      DATABASE_POOL_ACQUIRE: "10000"
+    ports:
+      - "3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "0.1"
+    # MemorySwap = Memory para deshabilitar swap (igual que Render Free presumiblemente)
+    mem_swappiness: 0
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3001/api-credisur/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ── Escenario B: Debian slim con glibc ─────────────────────
+  backend-debian:
+    build:
+      context: .
+      dockerfile: Dockerfile.debian
+    container_name: credisur-debian
+    image: credisur-backend:debian
+    environment:
+      <<: *env-base
+    ports:
+      - "3002:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "0.1"
+    mem_swappiness: 0
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3001/api-credisur/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ── Escenario C: Debian + MALLOC_ARENA_MAX=2 ───────────────
+  backend-debian-malloc:
+    build:
+      context: .
+      dockerfile: Dockerfile.debian
+    container_name: credisur-debian-malloc
+    image: credisur-backend:debian
+    environment:
+      <<: *env-base
+      MALLOC_ARENA_MAX: "2"
+    ports:
+      - "3003:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: "0.1"
+    mem_swappiness: 0
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3001/api-credisur/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  pgdata:
