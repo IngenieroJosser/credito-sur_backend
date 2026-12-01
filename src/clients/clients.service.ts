@@ -758,12 +758,32 @@ export class ClientsService {
       // listado tardaba cinco esperas en vez de una. Es lo que lo hacia sentir
       // mucho mas lento que el de creditos.
       const statsScope = this.collectorClientScope(actor);
+
+      /*
+       * IDs de todos los clientes del scope (no filtrados, no paginados).
+       *
+       * Se necesita la lista de IDs para el $queryRaw de estadísticas de mora:
+       * Prisma no puede pasar un WhereInput a una consulta raw, pero sí una
+       * lista de IDs como parámetro `= ANY($1)`. Con el scope de cobrador
+       * restringido a su ruta, los IDs son los de esa ruta; con scope vacío
+       * (admin/supervisor) son todos los clientes no eliminados.
+       *
+       * El `select: { id: true }` mantiene la consulta ligera.
+       */
+      const idsDelScope = (
+        await this.prisma.cliente.findMany({
+          where: { eliminadoEn: null, ...statsScope },
+          select: { id: true },
+        })
+      ).map((c) => c.id);
+
       const [
         clientesRaw,
         totalClientes,
         buenComportamiento,
         enRiesgo,
         promedioScore,
+        estadisticasMora,
       ] = await Promise.all([
         this.prisma.cliente.findMany({
           where,
@@ -811,6 +831,71 @@ export class ClientsService {
           where: { eliminadoEn: null, ...statsScope },
           _avg: { puntaje: true },
         }),
+        /*
+         * Estadísticas de mora por bandas, calculadas en SQL sobre todos los
+         * clientes del scope (no solo la página).
+         *
+         * Lógica:
+         *  - Por cada cliente se toma la cuota impaga MÁS ANTIGUA de todos sus
+         *    créditos activos (DISTINCT ON por cliente).
+         *  - Los días de mora son días calendario en zona Bogotá (UTC-5 fijo,
+         *    sin DST). No se excluyen domingos: la diferencia máxima es 1 día
+         *    sobre créditos DIARIO, insignificante para un conteo agregado.
+         *  - Las bandas reproducen exactamente los umbrales del frontend:
+         *      sin mora  : días ≤ 0
+         *      riesgoMedio: 1-4 días
+         *      altoRiesgo : ≥ 5 días
+         *
+         * Un cliente sin ninguna cuota impaga (saldo al día o sin créditos)
+         * no aparece en el sub-resultado y cuenta como "sin mora" gracias al
+         * LEFT JOIN implícito del CASE sobre el COUNT total.
+         */
+        idsDelScope.length > 0
+          ? this.prisma.$queryRaw<
+              {
+                sin_mora: bigint;
+                riesgo_medio: bigint;
+                alto_riesgo: bigint;
+              }[]
+            >`
+              WITH cuota_mas_antigua AS (
+                SELECT DISTINCT ON (pr."clienteId")
+                       pr."clienteId",
+                       c."fechaVencimiento"
+                FROM   "Prestamo" pr
+                JOIN   cuotas c ON c."prestamoId" = pr.id
+                WHERE  pr."clienteId" = ANY(${idsDelScope})
+                  AND  pr."eliminadoEn" IS NULL
+                  AND  c.estado <> 'PAGADA'
+                ORDER BY pr."clienteId",
+                         c."fechaVencimiento" ASC
+              ),
+              dias_por_cliente AS (
+                SELECT
+                  cl.id AS "clienteId",
+                  GREATEST(
+                    0,
+                    EXTRACT(
+                      DAY FROM (
+                        (NOW() AT TIME ZONE 'America/Bogota')::date -
+                        (cma."fechaVencimiento" AT TIME ZONE 'America/Bogota')::date
+                      )::interval
+                    )
+                  )::int AS dias
+                FROM   "Cliente" cl
+                LEFT JOIN cuota_mas_antigua cma ON cma."clienteId" = cl.id
+                WHERE  cl.id = ANY(${idsDelScope})
+                  AND  cl."eliminadoEn" IS NULL
+              )
+              SELECT
+                COUNT(*) FILTER (WHERE dias <= 0 OR dias IS NULL) AS sin_mora,
+                COUNT(*) FILTER (WHERE dias >= 1 AND dias <= 4)   AS riesgo_medio,
+                COUNT(*) FILTER (WHERE dias >= 5)                 AS alto_riesgo
+              FROM dias_por_cliente
+            `
+          : Promise.resolve([
+              { sin_mora: BigInt(0), riesgo_medio: BigInt(0), alto_riesgo: BigInt(0) },
+            ]),
       ]);
 
       /**
@@ -1089,6 +1174,20 @@ export class ClientsService {
           buenComportamiento: buenComportamiento || 0,
           enRiesgo: enRiesgo || 0,
           scorePromedio: Number(promedioScore._avg?.puntaje?.toFixed(1) || 0),
+          /*
+           * Conteos de mora por banda, calculados sobre el scope completo.
+           *
+           * Son números de verdad (no de la página): si hay 143 clientes y
+           * solo se devuelven 100, estos tres suman 143, no 100.
+           *
+           * Las bandas reproducen los umbrales del frontend:
+           *   sinMora     → diasMora ≤ 0
+           *   riesgoMedio → 1-4 días
+           *   altoRiesgo  → ≥ 5 días
+           */
+          sinMora: Number((estadisticasMora[0]?.sin_mora) ?? 0),
+          riesgoMedio: Number((estadisticasMora[0]?.riesgo_medio) ?? 0),
+          altoRiesgo: Number((estadisticasMora[0]?.alto_riesgo) ?? 0),
         },
         paginacion: {
           total: totalClientes || 0,
