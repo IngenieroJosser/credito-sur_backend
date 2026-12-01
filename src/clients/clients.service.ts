@@ -835,20 +835,14 @@ export class ClientsService {
          * Estadísticas de mora por bandas, calculadas en SQL sobre todos los
          * clientes del scope (no solo la página).
          *
-         * Lógica:
-         *  - Por cada cliente se toma la cuota impaga MÁS ANTIGUA de todos sus
-         *    créditos activos (DISTINCT ON por cliente).
-         *  - Los días de mora son días calendario en zona Bogotá (UTC-5 fijo,
-         *    sin DST). No se excluyen domingos: la diferencia máxima es 1 día
-         *    sobre créditos DIARIO, insignificante para un conteo agregado.
-         *  - Las bandas reproducen exactamente los umbrales del frontend:
-         *      sin mora  : días ≤ 0
-         *      riesgoMedio: 1-4 días
-         *      altoRiesgo : ≥ 5 días
-         *
-         * Un cliente sin ninguna cuota impaga (saldo al día o sin créditos)
-         * no aparece en el sub-resultado y cuenta como "sin mora" gracias al
-         * LEFT JOIN implícito del CASE sobre el COUNT total.
+         * Reproduce exactamente la lógica de calcularDiasMoraOperativos:
+         *  - Por cada cliente, cuota impaga más antigua (DISTINCT ON por cliente).
+         *  - Días de mora en zona Bogotá (UTC-5 fijo, sin DST).
+         *  - Frecuencia DIARIO: se excluyen los domingos del conteo, usando la
+         *    misma fórmula cerrada que calcularDiasMoraOperativos en TypeScript.
+         *    Esto garantiza paridad exacta entre el indicador individual y el global.
+         *  - Resto de frecuencias: días calendario directos.
+         *  - Bandas: sinMora ≤0, riesgoMedio 1-4, altoRiesgo ≥5.
          */
         idsDelScope.length > 0
           ? this.prisma.$queryRaw<
@@ -861,6 +855,7 @@ export class ClientsService {
               WITH cuota_mas_antigua AS (
                 SELECT DISTINCT ON (pr."clienteId")
                        pr."clienteId",
+                       pr."frecuenciaPago"::text AS "frecuenciaPago",
                        c."fechaVencimiento"
                 FROM   "Prestamo" pr
                 JOIN   cuotas c ON c."prestamoId" = pr.id
@@ -870,22 +865,44 @@ export class ClientsService {
                 ORDER BY pr."clienteId",
                          c."fechaVencimiento" ASC
               ),
-              dias_por_cliente AS (
+              raw_dias AS (
                 SELECT
                   cl.id AS "clienteId",
-                  GREATEST(
-                    0,
-                    EXTRACT(
-                      DAY FROM (
-                        (NOW() AT TIME ZONE 'America/Bogota')::date -
-                        (cma."fechaVencimiento" AT TIME ZONE 'America/Bogota')::date
-                      )::interval
-                    )
-                  )::int AS dias
+                  cma."frecuenciaPago",
+                  (NOW() AT TIME ZONE 'America/Bogota')::date -
+                  (cma."fechaVencimiento" AT TIME ZONE 'America/Bogota')::date
+                  AS dias_cal
                 FROM   "Cliente" cl
                 LEFT JOIN cuota_mas_antigua cma ON cma."clienteId" = cl.id
                 WHERE  cl.id = ANY(${idsDelScope})
                   AND  cl."eliminadoEn" IS NULL
+              ),
+              dias_por_cliente AS (
+                SELECT
+                  "clienteId",
+                  CASE
+                    WHEN dias_cal IS NULL OR dias_cal <= 0 THEN 0
+                    WHEN UPPER(COALESCE("frecuenciaPago", 'X')) = 'DIARIO' THEN
+                      -- Excluir domingos: misma fórmula cerrada que
+                      -- calcularDiasMoraOperativos. inicio = dia_semana(venc+1).
+                      GREATEST(0, dias_cal - (
+                        CASE
+                          WHEN EXTRACT(DOW FROM
+                            (NOW() AT TIME ZONE 'America/Bogota')::date - dias_cal + 1
+                          )::int = 0
+                          THEN 1 + FLOOR((dias_cal - 1) / 7.0)::int
+                          ELSE GREATEST(0, FLOOR(
+                            (dias_cal - 1 -
+                              (6 - EXTRACT(DOW FROM
+                                (NOW() AT TIME ZONE 'America/Bogota')::date - dias_cal + 1
+                              )::int)
+                            ) / 7.0 + 1
+                          ))::int
+                        END
+                      ))
+                    ELSE dias_cal
+                  END AS dias
+                FROM raw_dias
               )
               SELECT
                 COUNT(*) FILTER (WHERE dias <= 0 OR dias IS NULL) AS sin_mora,
