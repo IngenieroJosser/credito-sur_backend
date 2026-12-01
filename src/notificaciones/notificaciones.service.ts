@@ -640,37 +640,50 @@ export class NotificacionesService {
     metadata?: Prisma.InputJsonValue;
   }) {
     try {
-      const aprobadores = await this.prisma.usuario.findMany({
-        where: {
-          rol: {
-            in: [
-              RolUsuario.SUPER_ADMINISTRADOR,
-              RolUsuario.ADMIN,
-              RolUsuario.COORDINADOR,
-              RolUsuario.SUPERVISOR,
-            ],
+      // Procesamiento por lotes: sin límite hard que descarte destinatarios.
+      // Con take:50 y >50 aprobadores activos, los restantes nunca recibían
+      // la notificación. Ahora se procesan todos en lotes de 50 para no
+      // saturar el event loop con N creates simultáneos.
+      const LOTE = 50;
+      let cursor: string | undefined;
+      let totalNotificados = 0;
+
+      while (true) {
+        const lote = await this.prisma.usuario.findMany({
+          where: {
+            rol: {
+              in: [
+                RolUsuario.SUPER_ADMINISTRADOR,
+                RolUsuario.ADMIN,
+                RolUsuario.COORDINADOR,
+                RolUsuario.SUPERVISOR,
+              ],
+            },
+            estado: 'ACTIVO',
           },
-          estado: 'ACTIVO',
-        },
-        // Límite explícito: sin esto, con muchos aprobadores activos, el proceso
-        // de mora generaba N×M notificaciones + OutboxEvents fire-and-forget
-        // (N clientes en mora × M aprobadores) acumulándose en el event loop
-        // durante ~13s, contribuyendo al incremento de RSS anónimo observado.
-        take: 50,
-        select: { id: true },
-      });
+          take: LOTE,
+          ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+          orderBy: { id: 'asc' },
+          select: { id: true },
+        });
+
+        if (!lote.length) break;
+        cursor = lote[lote.length - 1].id;
+
+        await Promise.all(
+          lote.map((user) =>
+            this.create({
+              usuarioId: user.id,
+              ...data,
+            }),
+          ),
+        );
+        totalNotificados += lote.length;
+        if (lote.length < LOTE) break;
+      }
 
       this.logger.log(
-        `Notifying ${aprobadores.length} approvers: ${data.titulo}`,
-      );
-
-      await Promise.all(
-        aprobadores.map((user) =>
-          this.create({
-            usuarioId: user.id,
-            ...data,
-          }),
-        ),
+        `Notified ${totalNotificados} approvers: ${data.titulo}`,
       );
     } catch (error) {
       this.logger.error('Error notifying approvers:', error);
