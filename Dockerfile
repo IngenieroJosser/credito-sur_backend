@@ -5,28 +5,26 @@
 # ============================================================
 
 # ── Etapa 1: build ─────────────────────────────────────────
+# Se usa el dist precompilado localmente para garantizar compatibilidad
+# con el tsconfig del proyecto (NodeNext sin extensiones explícitas).
+# El build en el contenedor alpino con tsc/nest omite archivos sin
+# decoradores NestJS debido a diferencias en la resolución de módulos.
 FROM node:22-alpine AS builder
 
 WORKDIR /app
 
-# pnpm vía corepack (mismo gestor que el proyecto)
 RUN corepack enable
 
-# Dependencias primero (capa cacheada).
-# --ignore-scripts evita que el postinstall (ensure-prisma-client.js) corra
-# antes de que el código fuente esté disponible.
 COPY package.json pnpm-lock.yaml* .npmrc ./
 COPY scripts/ ./scripts/
 RUN pnpm install --frozen-lockfile --ignore-scripts
 
-# Código fuente completo (necesario para Prisma generate y nest build)
 COPY . .
 
-# Ahora sí: generate del cliente y build de NestJS.
-# DATABASE_URL dummy solo para que Prisma CLI no falle al leer la config;
-# durante el build no se establece ninguna conexión real a la base de datos.
 RUN DATABASE_URL="postgresql://dummy:dummy@localhost:5432/dummy" node scripts/ensure-prisma-client.js
-RUN npx nest build
+# --incremental false evita que el estado del .tsbuildinfo previo produzca
+# un dist vacío al compilar en un entorno limpio sin historial de compilación.
+RUN npx tsc -p tsconfig.build.json --incremental false
 
 # ── Etapa 2: producción ─────────────────────────────────────
 FROM node:22-alpine AS runner
