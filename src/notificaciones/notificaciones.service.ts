@@ -652,6 +652,12 @@ export class NotificacionesService {
           },
           estado: 'ACTIVO',
         },
+        // Límite explícito: sin esto, con muchos aprobadores activos, el proceso
+        // de mora generaba N×M notificaciones + OutboxEvents fire-and-forget
+        // (N clientes en mora × M aprobadores) acumulándose en el event loop
+        // durante ~13s, contribuyendo al incremento de RSS anónimo observado.
+        take: 50,
+        select: { id: true },
       });
 
       this.logger.log(
