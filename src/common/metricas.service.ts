@@ -87,6 +87,9 @@ export class MetricasService implements OnModuleInit, OnModuleDestroy {
   private pool?: Pool;
   private httpActivas = 0;
 
+  /** Solicitudes HTTP activas — lo lee el proceso de mora para contrapresión. */
+  get httpActuales() { return this.httpActivas; }
+
   /** Registrar el pool pg para leer sus contadores. */
   registrarPool(pool: Pool) {
     this.pool = pool;

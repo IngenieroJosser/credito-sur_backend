@@ -701,6 +701,20 @@ export class MoraService implements OnModuleInit {
         }
 
         if (lote.length < LOTE_CLIENTES) break;
+
+        /*
+         * Contrapresión: si hay solicitudes HTTP activas esperando conexiones
+         * del pool, el siguiente lote espera 200ms para no competir con ellas.
+         * Incidente 8dd0357: pool 3/3 con 29 esperas mientras la mora procesaba
+         * notificaciones + push + OutboxEvents. Sin esta pausa, las 5 HTTP
+         * activas (dashboard con 14+ queries) no conseguían conexión hasta que
+         * terminara toda la mora.
+         */
+        const httpActivas = this.metricas ? this.metricas.httpActuales : 0;
+        if (httpActivas > 0) {
+          this.logger.log(`[MORA] ${httpActivas} HTTP activas — esperando 200ms antes del siguiente lote`);
+          await new Promise((r) => setTimeout(r, 200));
+        }
       }
 
       // Clientes que ya no tienen préstamos EN_MORA aprobados → regresar a VERDE.

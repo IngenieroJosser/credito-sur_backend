@@ -26,6 +26,22 @@ export interface ResultadoEnvioPush {
 export class PushService {
   private readonly logger = new Logger(PushService.name);
   private isInitialized = false;
+  /**
+   * Caché de suscripciones y usuarios-por-rol.
+   *
+   * Incidente 8dd0357: cada cliente en mora que sube de nivel dispara 2
+   * llamadas push; cada una ejecuta findMany de TODAS las suscripciones +
+   * findMany de usuarios cuando hay roleFilter. Con N clientes son 2N pares
+   * de consultas idénticas compitiendo por 3 conexiones del pool mientras
+   * las solicitudes HTTP esperan (29 adquisiciones pendientes observadas).
+   * Con TTL de 30s las consultas se hacen una vez por ráfaga de mora.
+   */
+  private cacheSubs: {
+    datos: { usuarioId: string; endpoint: string; p256dh: string; auth: string }[];
+    expira: number;
+  } | null = null;
+  private cacheUsuariosRol = new Map<string, { ids: string[]; expira: number }>();
+  private static readonly TTL_CACHE_MS = 30_000;
 
   constructor(private prisma: PrismaService) {
     // Configurar llaves VAPID
@@ -65,10 +81,26 @@ export class PushService {
       return resultado;
     }
     try {
-      // Obtener suscripciones de push
-      let subscriptions = await this.prisma.pushSubscription.findMany({
-        where: { activa: true },
-      });
+      // Obtener suscripciones con caché de 30s (ver nota de la declaración)
+      let subscriptions;
+      const ahora = Date.now();
+      if (this.cacheSubs && this.cacheSubs.expira > ahora) {
+        subscriptions = [...this.cacheSubs.datos];
+      } else {
+        const filas = await this.prisma.pushSubscription.findMany({
+          where: { activa: true },
+        });
+        this.cacheSubs = {
+          datos: filas.map((f) => ({
+            usuarioId: f.usuarioId,
+            endpoint: f.endpoint,
+            p256dh: f.p256dh,
+            auth: f.auth,
+          })),
+          expira: ahora + PushService.TTL_CACHE_MS,
+        };
+        subscriptions = [...this.cacheSubs.datos];
+      }
 
       // Filtrar por usuario si se especifica
       if (data.userId) {
@@ -77,15 +109,27 @@ export class PushService {
         );
       }
 
-      // Filtrar por rol si se especifica
+      // Filtrar por rol si se especifica — con caché por combinación de roles
       if (data.roleFilter && data.roleFilter.length > 0) {
-        const usuarios = await this.prisma.usuario.findMany({
-          where: {
-            rol: { in: data.roleFilter },
-            estado: 'ACTIVO',
-          },
-        });
-        const usuarioIds = usuarios.map((u) => u.id);
+        const claveRol = [...data.roleFilter].sort().join(',');
+        let usuarioIds: string[];
+        const cache = this.cacheUsuariosRol.get(claveRol);
+        if (cache && cache.expira > ahora) {
+          usuarioIds = cache.ids;
+        } else {
+          const usuarios = await this.prisma.usuario.findMany({
+            where: {
+              rol: { in: data.roleFilter },
+              estado: 'ACTIVO',
+            },
+            select: { id: true },
+          });
+          usuarioIds = usuarios.map((u) => u.id);
+          this.cacheUsuariosRol.set(claveRol, {
+            ids: usuarioIds,
+            expira: ahora + PushService.TTL_CACHE_MS,
+          });
+        }
         subscriptions = subscriptions.filter((sub) =>
           usuarioIds.includes(sub.usuarioId),
         );
@@ -149,6 +193,8 @@ export class PushService {
           where: { endpoint: subscription.endpoint },
           data: { activa: false },
         });
+        // Invalidar caché: esta suscripción ya no debe volver a enviarse
+        this.cacheSubs = null;
         return 'desactivadas';
       }
       this.logger.error(`Error enviando a ${subscription.endpoint}:`, error);
@@ -205,6 +251,8 @@ export class PushService {
       });
 
       this.logger.log(`User ${userId} subscribed to push notifications`);
+      // Invalidar caché para que la nueva suscripción reciba el próximo push
+      this.cacheSubs = null;
       return {
         id: saved.id,
         userId: saved.usuarioId,
