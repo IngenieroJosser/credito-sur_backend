@@ -37,10 +37,12 @@ describe('el delta de creditos va ordenado para el cursor', () => {
   function montar() {
     const llamadas: Record<string, unknown>[] = [];
     const prestamo: MetodosDeModelo = {
-      findMany: jest.fn().mockImplementation((args: Record<string, unknown>) => {
-        llamadas.push(args);
-        return Promise.resolve([]);
-      }),
+      findMany: jest
+        .fn()
+        .mockImplementation((args: Record<string, unknown>) => {
+          llamadas.push(args);
+          return Promise.resolve([]);
+        }),
       count: jest.fn().mockResolvedValue(0),
       aggregate: jest.fn().mockResolvedValue({ _sum: {}, _count: { id: 0 } }),
       groupBy: jest.fn().mockResolvedValue([]),
@@ -62,7 +64,7 @@ describe('el delta de creditos va ordenado para el cursor', () => {
       usuario: vacio,
       producto: vacio,
       $queryRaw: jest.fn().mockResolvedValue([]),
-    } as unknown as DobleDePrisma;
+    };
 
     const servicio = new PrestamosParaPrueba(
       comoPrisma(doble),
@@ -114,10 +116,7 @@ describe('el delta de creditos va ordenado para el cursor', () => {
      */
     const { servicio, ordenDelListado } = montar();
 
-    await servicio.getAllLoans(
-      { limit: 100, page: 1, desde: 'vaya' },
-      actor,
-    );
+    await servicio.getAllLoans({ limit: 100, page: 1, desde: 'vaya' }, actor);
 
     expect(ordenDelListado()).toEqual({ creadoEn: 'desc' });
   });

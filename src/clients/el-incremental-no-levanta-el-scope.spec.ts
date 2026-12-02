@@ -162,7 +162,10 @@ describe('el incremental no levanta el acotado por ruta', () => {
      * varias pantallas leyendo el campo del otro sitio.
      */
     prisma.cliente.findMany.mockImplementationOnce(
-      (args: { where?: Record<string, unknown>; select?: Record<string, unknown> }) => {
+      (args: {
+        where?: Record<string, unknown>;
+        select?: Record<string, unknown>;
+      }) => {
         wheres.push(args?.where ?? {});
         expect(args?.select).toHaveProperty('asignacionesRuta');
         return Promise.resolve([
@@ -224,7 +227,9 @@ describe('el incremental no levanta el acotado por ruta', () => {
       cobrador,
     );
 
-    expect((r as { clientes: Record<string, unknown>[] }).clientes[0].rutaId).toBeNull();
+    expect(
+      (r as { clientes: Record<string, unknown>[] }).clientes[0].rutaId,
+    ).toBeNull();
   });
 
   it('un administrador no queda acotado por esto', async () => {
