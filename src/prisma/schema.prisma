@@ -226,6 +226,10 @@ model Cliente {
   loteImportacionId String?
   loteImportacion   ImportacionLote? @relation(fields: [loteImportacionId], references: [id])
 
+  // El cursor del delta offline ordena por esta columna en ascendente.
+  // Medido con EXPLAIN ANALYZE sobre el juego de pruebas: sin indice es un
+  // Seq Scan + top-N heapsort de la tabla ENTERA en CADA lote.
+  @@index([actualizadoEn])
   @@index([dni])
   @@index([nivelRiesgo])
   @@index([enListaNegra])
@@ -368,6 +372,10 @@ model Prestamo {
   loteImportacionId String?
   loteImportacion   ImportacionLote? @relation(fields: [loteImportacionId], references: [id])
 
+  // El cursor del delta offline ordena por esta columna en ascendente.
+  // Medido con EXPLAIN ANALYZE sobre el juego de pruebas: sin indice es un
+  // Seq Scan + top-N heapsort de la tabla ENTERA en CADA lote.
+  @@index([actualizadoEn])
   @@index([numeroPrestamo])
   @@index([articuloHistoricoId])
   @@index([rutaId])
