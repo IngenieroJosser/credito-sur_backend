@@ -94,6 +94,12 @@ export class ClientsController {
     @Query('desde') desde: string,
     @Query('page') page: string,
     @Query('limit') limit: string,
+    /**
+     * Banda de mora operativa. Se evalúa en SQL sobre el scope completo y
+     * ANTES de paginar: el navegador lo hacía sobre la página cargada y un
+     * cliente crítico en la posición 101 no aparecía nunca.
+     */
+    @Query('bandaMora') bandaMora: string,
     @Request() req: RequestConUsuario,
   ) {
     return this.clientsService.getAllClients(
@@ -105,6 +111,7 @@ export class ClientsController {
         desde: desde || undefined,
         page: page ? Number(page) : 1,
         limit: limit ? Number(limit) : 100,
+        bandaMora: bandaMora || undefined,
       },
       req.user,
     );

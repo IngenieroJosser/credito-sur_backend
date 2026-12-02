@@ -13,6 +13,13 @@ import { UpdateClientDto } from './dto/update-client.dto';
 import { PrismaService } from '../prisma/prisma.service';
 import { getBogotaDayKey } from '../utils/date-utils';
 import { calcularDiasMoraCliente } from './dias-mora-cliente';
+import {
+  UMBRALES_DE_MORA,
+  bandaDeMora,
+  esClaveDeMora,
+  nivelDeMora,
+  rangoDeDias,
+} from '../common/clasificacion-de-mora';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
 import { ConfiguracionService } from '../configuracion/configuracion.service';
@@ -571,6 +578,83 @@ export class ClientsService {
     return clienteRestaurado;
   }
 
+  /**
+   * Los días de mora de cada cliente del scope, en SQL.
+   *
+   * ── Por qué es un fragmento compartido y no dos consultas ─────────────
+   *
+   * Este mismo cálculo lo necesitan dos cosas: el conteo de las tarjetas de
+   * indicadores y el FILTRO por banda del listado. Mientras el conteo era
+   * global y el filtro se aplicaba en el navegador sobre la página cargada, la
+   * tarjeta podía decir 40 críticos y la lista mostrar 7 —los que cayeron en
+   * los primeros 100—. Que las dos salgan del mismo texto es lo que hace que
+   * la cifra y la lista digan lo mismo.
+   *
+   * Reproduce exactamente `calcularDiasMoraOperativos`:
+   *  - cuota impaga más antigua por cliente (`DISTINCT ON`);
+   *  - días en zona Bogotá;
+   *  - frecuencia DIARIO sin domingos, con la misma fórmula cerrada;
+   *  - resto de frecuencias, días calendario.
+   *
+   * Los ids van como parámetro (`= ANY($1)`), no interpolados en el texto.
+   */
+  private cteDiasDeMora(ids: string[]): Prisma.Sql {
+    return Prisma.sql`
+      WITH cuota_mas_antigua AS (
+                      SELECT DISTINCT ON (pr."clienteId")
+                             pr."clienteId",
+                             pr."frecuenciaPago"::text AS "frecuenciaPago",
+                             c."fechaVencimiento"
+                      FROM   "Prestamo" pr
+                      JOIN   cuotas c ON c."prestamoId" = pr.id
+                      WHERE  pr."clienteId" = ANY(${ids})
+                        AND  pr."eliminadoEn" IS NULL
+                        AND  c.estado <> 'PAGADA'
+                      ORDER BY pr."clienteId",
+                               c."fechaVencimiento" ASC
+                    ),
+                    raw_dias AS (
+                      SELECT
+                        cl.id AS "clienteId",
+                        cma."frecuenciaPago",
+                        (NOW() AT TIME ZONE 'America/Bogota')::date -
+                        (cma."fechaVencimiento" AT TIME ZONE 'America/Bogota')::date
+                        AS dias_cal
+                      FROM   "Cliente" cl
+                      LEFT JOIN cuota_mas_antigua cma ON cma."clienteId" = cl.id
+                      WHERE  cl.id = ANY(${ids})
+                        AND  cl."eliminadoEn" IS NULL
+                    ),
+                    dias_por_cliente AS (
+                      SELECT
+                        "clienteId",
+                        CASE
+                          WHEN dias_cal IS NULL OR dias_cal <= 0 THEN 0
+                          WHEN UPPER(COALESCE("frecuenciaPago", 'X')) = 'DIARIO' THEN
+                            -- Excluir domingos: misma fórmula cerrada que
+                            -- calcularDiasMoraOperativos. inicio = dia_semana(venc+1).
+                            GREATEST(0, dias_cal - (
+                              CASE
+                                WHEN EXTRACT(DOW FROM
+                                  (NOW() AT TIME ZONE 'America/Bogota')::date - dias_cal + 1
+                                )::int = 0
+                                THEN 1 + FLOOR((dias_cal - 1) / 7.0)::int
+                                ELSE GREATEST(0, FLOOR(
+                                  (dias_cal - 1 -
+                                    (6 - EXTRACT(DOW FROM
+                                      (NOW() AT TIME ZONE 'America/Bogota')::date - dias_cal + 1
+                                    )::int)
+                                  ) / 7.0 + 1
+                                ))::int
+                              END
+                            ))
+                          ELSE dias_cal
+                        END AS dias
+                      FROM raw_dias
+                    )
+    `;
+  }
+
   async getAllClients(
     filters: {
       nivelRiesgo?: string;
@@ -592,6 +676,18 @@ export class ClientsService {
       page?: number;
       /** Registros por página. Default: 100. Máximo: 200. */
       limit?: number;
+      /**
+       * Banda de mora operativa: `minimo`, `leve`, `precaucion`, `moderado`,
+       * `critico`, o la agrupación gruesa `sinMora` / `riesgoMedio` /
+       * `altoRiesgo`.
+       *
+       * Se evalúa en SQL sobre el scope COMPLETO y antes de paginar. Antes no
+       * existía y el navegador filtraba sobre la página cargada: un cliente
+       * crítico en la posición 101 no aparecía nunca, mientras la tarjeta de
+       * indicadores —que sí contaba sobre todo el scope— lo incluía. La cifra
+       * y la lista decían cosas distintas.
+       */
+      bandaMora?: string;
     },
     actor?: { id?: string; rol?: RolUsuario } | null,
   ) {
@@ -610,6 +706,7 @@ export class ClientsService {
         desde,
         page: pageRaw = 1,
         limit: limitRaw = 100,
+        bandaMora,
       } = filters;
 
       // Paginación: tope en 200 para evitar cargar toda la tabla en memoria.
@@ -777,6 +874,57 @@ export class ClientsService {
         })
       ).map((c) => c.id);
 
+      /*
+       * El filtro por banda de mora, en SQL y ANTES de paginar.
+       *
+       * ── Lo que pasaba ──────────────────────────────────────────────────
+       *
+       * Este criterio no existía en el backend y el navegador lo aplicaba
+       * sobre la página ya cargada —100 clientes—. Un cliente crítico en la
+       * posición 101 no aparecía nunca, mientras la tarjeta de indicadores sí
+       * lo contaba, porque esa sí se calcula sobre el scope completo. O sea
+       * que la tarjeta decía una cifra y la lista enseñaba otra.
+       *
+       * ── Cómo se hace ───────────────────────────────────────────────────
+       *
+       * Se piden los ids de la banda con el MISMO fragmento SQL que alimenta
+       * los conteos (`cteDiasDeMora`), y se añaden al `where`. Así el total
+       * filtrado, la paginación y los registros de la página salen todos del
+       * mismo criterio, y las estadísticas globales siguen siendo globales
+       * porque se calculan con `statsScope`, no con `where`.
+       *
+       * Una clave desconocida se ignora en vez de devolver cero resultados:
+       * una lista vacía se lee como «no hay clientes en ese estado», que es
+       * indistinguible de la verdad.
+       */
+      if (bandaMora && bandaMora !== 'all') {
+        if (!esClaveDeMora(bandaMora)) {
+          this.logger.warn(
+            `Banda de mora desconocida recibida: ${bandaMora}. Se ignora el filtro.`,
+          );
+        } else if (idsDelScope.length === 0) {
+          where.id = { in: [] };
+        } else {
+          const rango = rangoDeDias(bandaMora);
+          const condicion =
+            rango === null
+              ? Prisma.sql`TRUE`
+              : rango.hasta === null
+                ? Prisma.sql`dias >= ${rango.desde}`
+                : Prisma.sql`dias >= ${rango.desde} AND dias <= ${rango.hasta}`;
+
+          const filas = await this.prisma.$queryRaw<{ clienteId: string }[]>(
+            Prisma.sql`
+              ${this.cteDiasDeMora(idsDelScope)}
+              SELECT "clienteId"
+              FROM dias_por_cliente
+              WHERE ${condicion}
+            `,
+          );
+          where.id = { in: filas.map((f) => f.clienteId) };
+        }
+      }
+
       const [
         clientesRaw,
         totalFiltrado,
@@ -864,65 +1012,14 @@ export class ClientsService {
                 riesgo_medio: bigint;
                 alto_riesgo: bigint;
               }[]
-            >`
-              WITH cuota_mas_antigua AS (
-                SELECT DISTINCT ON (pr."clienteId")
-                       pr."clienteId",
-                       pr."frecuenciaPago"::text AS "frecuenciaPago",
-                       c."fechaVencimiento"
-                FROM   "Prestamo" pr
-                JOIN   cuotas c ON c."prestamoId" = pr.id
-                WHERE  pr."clienteId" = ANY(${idsDelScope})
-                  AND  pr."eliminadoEn" IS NULL
-                  AND  c.estado <> 'PAGADA'
-                ORDER BY pr."clienteId",
-                         c."fechaVencimiento" ASC
-              ),
-              raw_dias AS (
-                SELECT
-                  cl.id AS "clienteId",
-                  cma."frecuenciaPago",
-                  (NOW() AT TIME ZONE 'America/Bogota')::date -
-                  (cma."fechaVencimiento" AT TIME ZONE 'America/Bogota')::date
-                  AS dias_cal
-                FROM   "Cliente" cl
-                LEFT JOIN cuota_mas_antigua cma ON cma."clienteId" = cl.id
-                WHERE  cl.id = ANY(${idsDelScope})
-                  AND  cl."eliminadoEn" IS NULL
-              ),
-              dias_por_cliente AS (
-                SELECT
-                  "clienteId",
-                  CASE
-                    WHEN dias_cal IS NULL OR dias_cal <= 0 THEN 0
-                    WHEN UPPER(COALESCE("frecuenciaPago", 'X')) = 'DIARIO' THEN
-                      -- Excluir domingos: misma fórmula cerrada que
-                      -- calcularDiasMoraOperativos. inicio = dia_semana(venc+1).
-                      GREATEST(0, dias_cal - (
-                        CASE
-                          WHEN EXTRACT(DOW FROM
-                            (NOW() AT TIME ZONE 'America/Bogota')::date - dias_cal + 1
-                          )::int = 0
-                          THEN 1 + FLOOR((dias_cal - 1) / 7.0)::int
-                          ELSE GREATEST(0, FLOOR(
-                            (dias_cal - 1 -
-                              (6 - EXTRACT(DOW FROM
-                                (NOW() AT TIME ZONE 'America/Bogota')::date - dias_cal + 1
-                              )::int)
-                            ) / 7.0 + 1
-                          ))::int
-                        END
-                      ))
-                    ELSE dias_cal
-                  END AS dias
-                FROM raw_dias
-              )
+            >(Prisma.sql`
+              ${this.cteDiasDeMora(idsDelScope)}
               SELECT
                 COUNT(*) FILTER (WHERE dias <= 0 OR dias IS NULL) AS sin_mora,
-                COUNT(*) FILTER (WHERE dias >= 1 AND dias <= 4)   AS riesgo_medio,
-                COUNT(*) FILTER (WHERE dias >= 5)                 AS alto_riesgo
+                COUNT(*) FILTER (WHERE dias >= ${UMBRALES_DE_MORA.leve} AND dias <= ${UMBRALES_DE_MORA.moderado - 1})   AS riesgo_medio,
+                COUNT(*) FILTER (WHERE dias >= ${UMBRALES_DE_MORA.moderado})                 AS alto_riesgo
               FROM dias_por_cliente
-            `
+            `)
           : Promise.resolve([
               { sin_mora: BigInt(0), riesgo_medio: BigInt(0), alto_riesgo: BigInt(0) },
             ]),
@@ -1105,6 +1202,13 @@ export class ClientsService {
             .filter((p) => p.estado === 'EN_MORA')
             .reduce((sum, p) => sum + Number(p.saldoPendiente || 0), 0);
 
+          /*
+           * Los dias de mora se calculan UNA vez: de aqui salen el campo,
+           * la banda fina y la agrupacion gruesa, asi que no pueden
+           * discrepar entre si.
+           */
+          const diasDeMora = calcularDiasMoraCliente(cliente.prestamos);
+
           return {
             id: cliente.id,
             codigo: cliente.codigo,
@@ -1134,7 +1238,22 @@ export class ClientsService {
             montoMora,
             // `null` cuando no se puede saber, nunca 0: un cero se pinta en verde
             // como "al dia" y taparia a un cliente con meses de atraso.
-            diasMora: calcularDiasMoraCliente(cliente.prestamos),
+            diasMora: diasDeMora,
+            /*
+             * La banda ya clasificada, para que el frontend no vuelva a
+             * elegir umbrales.
+             *
+             * El componente del listado tenía su propio `calcularNivelMora`
+             * con los cortes escritos a mano, y el SQL de las tarjetas los
+             * tenía otra vez. Tres copias de los mismos cuatro números. Los
+             * dos campos salen ahora de `clasificacion-de-mora.ts`:
+             * `nivelMora` es la banda fina para el distintivo de la fila y
+             * `bandaMora` la agrupación gruesa que cuentan las tarjetas.
+             *
+             * Siguen siendo `null` cuando no se sabe, igual que `diasMora`.
+             */
+            nivelMora: nivelDeMora(diasDeMora),
+            bandaMora: bandaDeMora(diasDeMora),
             prestamosActivos: prestamosActivos.length,
           };
         } catch (error) {
@@ -1168,6 +1287,8 @@ export class ClientsService {
             // Aqui la transformacion fallo: no se sabe nada de este cliente, asi
             // que tampoco se afirma que este al dia.
             diasMora: null,
+            nivelMora: null,
+            bandaMora: null,
             prestamosActivos: 0,
           };
         }
