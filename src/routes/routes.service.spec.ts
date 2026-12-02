@@ -612,19 +612,29 @@ describe('RoutesService role scoping', () => {
   it('rechaza un resumen incompleto en vez de presentar una ruta con cifras cero', async () => {
     const prisma = {
       ruta: {
-        findMany: jest.fn().mockResolvedValue([
-          { id: 'norte', asignaciones: [{ clienteId: 'c1' }] },
-        ]),
+        findMany: jest
+          .fn()
+          .mockResolvedValue([
+            { id: 'norte', asignaciones: [{ clienteId: 'c1' }] },
+          ]),
         count: jest.fn().mockResolvedValue(1),
       },
       caja: { findMany: jest.fn().mockResolvedValue([]) },
       transaccion: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const service = makeService(prisma);
-    jest.spyOn(conPrivados(service), 'getCierresPendientesRutasMap').mockResolvedValue(new Map());
-    jest.spyOn(conPrivados(service), 'proyectarRutas').mockResolvedValue(new Map());
-    await expect(service.findAll({ take: 10 })).rejects.toThrow(InternalServerErrorException);
-    await expect(service.findAll({ take: 10 })).rejects.toThrow('No se pudo calcular el resumen operativo');
+    jest
+      .spyOn(conPrivados(service), 'getCierresPendientesRutasMap')
+      .mockResolvedValue(new Map());
+    jest
+      .spyOn(conPrivados(service), 'proyectarRutas')
+      .mockResolvedValue(new Map());
+    await expect(service.findAll({ take: 10 })).rejects.toThrow(
+      InternalServerErrorException,
+    );
+    await expect(service.findAll({ take: 10 })).rejects.toThrow(
+      'No se pudo calcular el resumen operativo',
+    );
   });
 
   it('consulta las visitas una vez y mantiene la ausencia en su propia ruta', async () => {
@@ -679,15 +689,31 @@ describe('RoutesService role scoping', () => {
       'proyectarVisitas',
     );
     await service.findAll({ take: 2 });
-    expect(prisma.registroVisita.findMany).toHaveBeenCalledTimes(1);
-    expect(prisma.registroVisita.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          rutaId: { in: ['norte', 'sur'] },
-          fechaVisita: expect.any(String),
-        },
-      }),
-    );
+    /*
+     * ── Por que aqui ya son DOS consultas, y no una (2026-12-02) ──────────
+     *
+     * Esta prueba afirmaba una sola consulta para las dos rutas. El listado
+     * cargaba la jornada de 50 rutas por pagina, y eso es exactamente lo que
+     * agotaba el heap: medido en el contenedor con los limites de Render, con
+     * las 5 rutas del juego de pruebas en una sola pagina, TRES peticiones
+     * concurrentes a /routes mataban el proceso -`Reached heap limit`, exit
+     * 139, a los 3 min 48 s de carga sostenida-, porque el pico es toda la
+     * cartera de la empresa materializada a la vez.
+     *
+     * Ahora el LISTADO va de una ruta por pagina: el pico es la jornada de UNA
+     * ruta. Medido con la misma sonda, 6 rondas de 3 concurrentes con el heap
+     * plano en 100-149 MB, donde antes moria en la ronda 2.
+     *
+     * El precio es este: una consulta por ruta en vez de una por cada 50. Se
+     * paga a sabiendas. Lo que sigue prohibido -y lo vigila el bloque de
+     * abajo- es RECONTAR la meta por su cuenta, que era el defecto original.
+     * El agrupado entre rutas se vigila aqui y, con las 50 por pagina, en
+     * `getDailyVisitsBatch`.
+     */
+    expect(prisma.registroVisita.findMany).toHaveBeenCalledTimes(2);
+    expect(
+      prisma.registroVisita.findMany.mock.calls.map(([c]) => c.where.rutaId.in),
+    ).toEqual([['norte'], ['sur']]);
     /*
      * Y la ausencia se queda en SU ruta.
      *
@@ -3147,6 +3173,67 @@ describe('getDailyVisitsBatch', () => {
       expect(mapa[rutaId]).toHaveProperty('visitas');
       expect(mapa[rutaId]).toHaveProperty('resumen');
     }
+  });
+
+  it('no cruza los registros de una ruta con los de otra', async () => {
+    /*
+     * ── El agrupado por ruta, en el camino que de verdad agrupa (2026-12-02) ─
+     *
+     * La costura es esta: `cargarVisitas` trae los registros de varias rutas en
+     * UNA consulta y luego los reparte por `rutaId`. El listado dejo de ejercer
+     * ese reparto de verdad -ahora carga una ruta por pagina para no agotar el
+     * heap-, asi que la unica llamada que sigue pidiendo 50 rutas de golpe es
+     * esta: `getDailyVisitsBatch`, cuyos ids ya vienen acotados a lo que el
+     * actor puede ver.
+     *
+     * Comprobada al reves, metiendo `agrupar(registros, () => ids[0])`
+     * -«todo a la primera ruta»- en `datos-visitas.ts`: la ausencia de
+     * «ruta-2» aparece tambien en «ruta-1» y esta prueba falla.
+     *
+     * De paso, lo medido corrige lo que supuse: la prueba del listado
+     * (`consulta las visitas una vez...`) TAMBIEN sigue cazando ese defecto,
+     * aunque vaya de una ruta por pagina, porque su doble devuelve la misma
+     * fila en las dos paginas y respeta el `rutaId` escrito a mano. No se
+     * quito nada de alli.
+     */
+    const registroVisita = {
+      findMany: jest.fn().mockResolvedValue([
+        {
+          // La ausencia es de la SEGUNDA ruta a proposito: si fuera de la
+          // primera, «todo a la primera» daria el resultado correcto por
+          // casualidad.
+          rutaId: 'ruta-2',
+          clienteId: 'compartido',
+          estadoVisita: 'ausente',
+        },
+      ]),
+    };
+    const { service } = servicioParaLote(['ruta-1', 'ruta-2'], {
+      registroVisita,
+    });
+    const espiaProyeccion = jest.spyOn(
+      conPrivados(service),
+      'proyectarVisitas',
+    );
+
+    await service.getDailyVisitsBatch(['ruta-1', 'ruta-2'], '2026-11-12');
+
+    // Una sola consulta para las dos rutas: el lote NO va de una en una.
+    expect(registroVisita.findMany).toHaveBeenCalledTimes(1);
+    const registrosPorRuta = new Map<string, unknown[]>(
+      espiaProyeccion.mock.calls.map(([rutaId, , datos]) => [
+        String(rutaId),
+        (datos as { registrosVisitas?: unknown[] })?.registrosVisitas ?? [],
+      ]),
+    );
+
+    expect(registrosPorRuta.get('ruta-2')).toEqual([
+      expect.objectContaining({
+        clienteId: 'compartido',
+        estadoVisita: 'ausente',
+      }),
+    ]);
+    expect(registrosPorRuta.get('ruta-1')).toEqual([]);
   });
 
   it('aplica el alcance del actor en la consulta, no despues', async () => {

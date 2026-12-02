@@ -3377,8 +3377,33 @@ export class RoutesService {
     opciones?: { cuotasSoloParaElResumen?: boolean },
   ) {
     const resultado = new Map<string, T>();
-    for (let inicio = 0; inicio < ids.length; inicio += 50) {
-      const pagina = ids.slice(inicio, inicio + 50);
+    /*
+     * De cuántas rutas se carga la jornada a la vez.
+     *
+     * ── Por qué el listado va de una en una ───────────────────────────────
+     *
+     * Lo que sobrevive entre vueltas del bucle es `resultado`, que por ruta
+     * guarda solo el resumen y la mora: unos bytes. Lo grande -los clientes,
+     * sus créditos y sus cuotas- vive en `obtener`, que sale de alcance al
+     * final de cada vuelta. Así que el tamaño de la página ES el pico de
+     * memoria de la petición.
+     *
+     * Medido en el contenedor con los límites de Render: con las 5 rutas en
+     * una sola página, el pico son las 62.400 cuotas de toda la empresa a la
+     * vez, y TRES peticiones concurrentes volvían a agotar el heap -el proceso
+     * murió a los 3 min 48 s de carga sostenida, con el mismo
+     * `Reached heap limit`- aunque una sola petición ya pasara.
+     *
+     * De una en una, el pico es la jornada de UNA ruta. Cuesta una consulta
+     * por ruta en vez de una por cada 50, y el listado de rutas de una
+     * financiera se cuenta por decenas, no por miles.
+     *
+     * El camino del cobrador (`getDailyVisitsBatch`) sigue de 50 en 50: ahí
+     * los ids ya vienen acotados a lo que ese actor puede ver.
+     */
+    const porPagina = opciones?.cuotasSoloParaElResumen ? 1 : 50;
+    for (let inicio = 0; inicio < ids.length; inicio += porPagina) {
+      const pagina = ids.slice(inicio, inicio + porPagina);
       const obtener = await cargarVisitas(
         this.prisma,
         pagina,
