@@ -33,15 +33,35 @@ WORKDIR /app
 ENV NODE_ENV=production
 
 # Usuario no privilegiado
+# OpenSSL para Prisma: sin el avisa en cada arranque de que no detecta libssl.
+RUN apk add --no-cache openssl ca-certificates
+
 RUN addgroup -S credisur && adduser -S credisur -G credisur
 
 # Copiar node_modules completo del builder (ya incluye .prisma generado)
 # y los artefactos de build
-COPY --from=builder /app/node_modules ./node_modules
+# node_modules con dueño el usuario sin privilegios.
+#
+# Sin el `--chown`, la carpeta es de root y `prisma migrate deploy` corta con
+# "Can't write to .../@prisma/engines please make sure you install prisma with
+# the right permissions": la CLI de Prisma comprueba el motor de migraciones y
+# necesita poder escribir ahi. El build corre con `--ignore-scripts`, asi que
+# el motor no queda descargado y la CLI lo resuelve en el arranque.
+#
+# Es la segunda mitad del mismo fallo que el `prisma.config.ts` que falta: con
+# las dos cosas, el contenedor moria tras tres intentos de migrar.
+COPY --from=builder --chown=credisur:credisur /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/scripts ./scripts
 COPY --from=builder /app/src/prisma/migrations ./src/prisma/migrations
 COPY --from=builder /app/src/prisma/schema.prisma ./src/prisma/schema.prisma
+# La configuracion de Prisma 7. Sin ella, `prisma migrate deploy` corta con
+# "The datasource.url property is required in your Prisma config file": la CLI
+# de Prisma 7 ya no lee DATABASE_URL del entorno por su cuenta, la lee de aqui.
+# Faltaba, y la imagen no arrancaba -el contenedor moria tras tres intentos de
+# migrar-. En Render no se notaba porque alla se arranca desde el repo, donde
+# el archivo si esta.
+COPY prisma.config.ts ./
 COPY package.json ./
 
 USER credisur
