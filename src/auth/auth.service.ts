@@ -5,6 +5,10 @@ import {
   type OpcionesDeCupo,
 } from './argon2-con-cupo';
 import {
+  accionesDePermisos,
+  permisosEfectivosDeUsuario,
+} from './permisos-efectivos';
+import {
   InternalServerErrorException,
   ServiceUnavailableException,
   Injectable,
@@ -89,35 +93,27 @@ export class AuthService {
     nombreUsuario?: string | null;
     rol: RolUsuario;
   }) {
-    // Primera etapa: asignaciones de rol y permisos personalizados en paralelo
-    const [asignaciones, permisosPersonalizados] = await Promise.all([
+    /*
+     * Los permisos salen de `permisosEfectivosDeUsuario`, el mismo sitio del
+     * que los lee `PermisosGuard`.
+     *
+     * El cálculo estaba escrito aquí y el guardia autorizaba con lo que este
+     * token llevara dentro. Teniéndolo en un solo sitio, lo que se firma y lo
+     * que se comprueba no pueden divergir.
+     */
+    const [permisosEfectivos, asignaciones] = await Promise.all([
+      permisosEfectivosDeUsuario(this.prisma, usuario.id),
       this.prisma.asignacionRolUsuario.findMany({
         where: { usuarioId: usuario.id },
         include: { rol: true },
       }),
-      this.prisma.asignacionPermisoUsuario.findMany({
-        where: { usuarioId: usuario.id },
-        include: { permiso: true },
-      }),
     ]);
-
-    // Segunda etapa: permisos del rol (necesita los rolIds de la primera etapa)
-    const rolPermisos = await this.prisma.rolPermiso.findMany({
-      where: { rolId: { in: asignaciones.map((a) => a.rolId) } },
-      include: { permiso: true },
-    });
 
     const rolDinamico = asignaciones[0]?.rol;
     const rutaDefault = rolDinamico?.rutaDefault || '/admin';
 
-    // Fusionar permisos del rol + permisos personalizados (ambas fuentes, sin reemplazar)
-    const permisosEfectivos = [
-      ...rolPermisos.map((rp) => rp.permiso),
-      ...permisosPersonalizados.map((p) => p.permiso),
-    ];
-
     // Aplanar permisos (solo acciones para JWT)
-    const uniquePermisos = [...new Set(permisosEfectivos.map((p) => p.accion))];
+    const uniquePermisos = accionesDePermisos(permisosEfectivos);
 
     // Construir sidebar agrupado por módulo
     const permisosUnicos = permisosEfectivos.filter(
