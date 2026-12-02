@@ -11,6 +11,7 @@ import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/commo
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import type { Pool } from 'pg';
+import { metricasDeArgon2 } from '../auth/argon2-con-cupo';
 
 function leerCgroup(archivo: string): string | null {
   try { return readFileSync(archivo, 'utf8').trim(); } catch { return null; }
@@ -149,13 +150,26 @@ export class MetricasService implements OnModuleInit, OnModuleDestroy {
     const poolIdle    = pool?.idleCount ?? -1;
     const poolWaiting = pool?.waitingCount ?? -1;
 
+    // ── argon2 ──────────────────────────────────────────────────────────────
+    // Solo se imprime cuando hay algo que contar: en reposo no aporta nada y
+    // esta línea sale cada segundo durante los dos primeros minutos.
+    const ar = metricasDeArgon2();
+    const segmentoArgon2 =
+      ar.totalOperaciones > 0 || ar.enCurso > 0 || ar.enEspera > 0
+        ? ` argon2.cupo=${ar.cupo} argon2.curso=${ar.enCurso}` +
+          ` argon2.espera=${ar.enEspera} argon2.total=${ar.totalOperaciones}` +
+          ` argon2.maxEspera=${ar.esperaMaximaMs}ms` +
+          ` argon2.rechazos=${ar.rechazosPorColaLlena + ar.rechazosPorEspera}`
+        : '';
+
     // ── línea principal ──────────────────────────────────────────────────────
     this.logger.log(
       `[${etiqueta}]` +
       ` rss=${mb(mem.rss)}MB heap=${mb(mem.heapUsed)}/${mb(mem.heapTotal)}MB ext=${mb(mem.external)}MB` +
       ` el=${elDelay}ms http=${this.httpActivas}` +
       ` pool.max=${poolMax} pool.total=${poolTotal} pool.idle=${poolIdle} pool.wait=${poolWaiting}` +
-      (cgCurrentMB !== null ? ` cgroup=${cgCurrentMB}/${cgMaxMB ?? '?'}MB peak=${cgPeakMB ?? '?'}MB` : ''),
+      (cgCurrentMB !== null ? ` cgroup=${cgCurrentMB}/${cgMaxMB ?? '?'}MB peak=${cgPeakMB ?? '?'}MB` : '') +
+      segmentoArgon2,
     );
 
     // ── desglose memory.stat (solo cuando cgroup disponible) ─────────────────
@@ -306,6 +320,14 @@ export class MetricasService implements OnModuleInit, OnModuleDestroy {
       },
       eventLoopDelayMs: this.monitorEL ? Math.round(this.monitorEL.mean / 1_000_000) : -1,
       httpActivas: this.httpActivas,
+      /*
+       * El cupo de argon2: la causa medida del pico de 256 MB. Aquí se ve si
+       * está estorbando (espera y rechazos) sin tener que reiniciar nada.
+       *
+       * Solo recuentos y tiempos. Ni contraseñas, ni hashes, ni identificadores
+       * de usuario: lo vigila `argon2-cupo-limites.spec.ts`.
+       */
+      argon2: metricasDeArgon2(),
     };
   }
 }

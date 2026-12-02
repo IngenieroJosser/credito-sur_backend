@@ -1,3 +1,4 @@
+import { calcularHash, verificarHash } from '../auth/argon2-con-cupo';
 import {
   Injectable,
   ConflictException,
@@ -10,7 +11,6 @@ import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
-import * as argon2 from 'argon2';
 import { randomBytes } from 'node:crypto';
 import {
   EstadoAprobacion,
@@ -195,7 +195,7 @@ export class UsersService {
       ...datosUsuario
     } = usuarioDto;
 
-    const hashContrasena = await argon2.hash(password);
+    const hashContrasena = await calcularHash(password);
 
     // Buscar el rol dinámico correspondiente
     const rolDinamico = await this.prisma.rol.findUnique({
@@ -616,7 +616,7 @@ export class UsersService {
     // Hashear contraseña si se proporciona
     let hashContrasena: string | undefined;
     if (updateUserDto.password) {
-      hashContrasena = await argon2.hash(updateUserDto.password);
+      hashContrasena = await calcularHash(updateUserDto.password);
     }
 
     // Si cambia el rol, actualizar también la tabla relacional
@@ -1506,10 +1506,15 @@ export class UsersService {
       (byte) => ALFABETO[byte % ALFABETO.length],
     ).join('');
 
+    // El hash va ANTES de la escritura, no dentro de su argumento: asi la
+    // espera del cupo de argon2 no coincide con una conexion de PostgreSQL
+    // abierta. Lo vigila `argon2-no-retiene-conexiones.spec.ts`.
+    const hashTemporal = await calcularHash(contrasenaTemporal);
+
     await this.prisma.usuario.update({
       where: { id },
       data: {
-        hashContrasena: await argon2.hash(contrasenaTemporal),
+        hashContrasena: hashTemporal,
         debeCambiarContrasena: true,
       },
     });
@@ -1558,7 +1563,7 @@ export class UsersService {
       changePasswordDto.contrasenaActual.trim() !== ''
     ) {
       try {
-        const passwordValid = await argon2.verify(
+        const passwordValid = await verificarHash(
           usuario.hashContrasena,
           changePasswordDto.contrasenaActual,
         );
@@ -1579,7 +1584,7 @@ export class UsersService {
     }
 
     try {
-      const hashContrasena = await argon2.hash(
+      const hashContrasena = await calcularHash(
         changePasswordDto.contrasenaNueva,
       );
 

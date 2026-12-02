@@ -14,7 +14,10 @@ import { AuthService } from './auth.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import { UsersService } from '../users/users.service';
-import { UnauthorizedException } from '@nestjs/common';
+import {
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import * as argon2 from 'argon2';
 
 // Mockear argon2 para no hacer hash real en tests
@@ -260,6 +263,58 @@ describe('AuthService', () => {
       (argon2.verify as jest.Mock).mockRejectedValue(new Error('crypto error'));
       const result = await service.validarUsuario('Admin', 'pass');
       expect(result).toBeNull();
+    });
+
+    /*
+     * Un servidor saturado NO es una contraseña mala.
+     *
+     * ── Lo que pasaba, medido ───────────────────────────────────────────
+     *
+     * El cupo de argon2 responde 503 cuando no puede atender. Pero el
+     * `.catch(() => false)` del señuelo y el `catch {}` del bucle se tragaban
+     * ese 503 y devolvían `null`, o sea 401 «Credenciales invalidas».
+     *
+     * Medido en un contenedor igual al de Render (512 MiB, 0,1 vCPU) con 16
+     * inicios de sesión a la vez: siete rechazados por saturación, y los
+     * dieciséis respondieron 401. A siete personas con la contraseña correcta
+     * se les decía que la tenían mal.
+     *
+     * Y el daño no acaba ahí: el guardia de `rate-limit` devuelve el cupo
+     * cuando la respuesta sale bien, pero un 401 cuenta como intento fallido.
+     * La saturación del servidor gastaba el cupo de autenticación de la
+     * oficina —diez por minuto y por IP— y podía dejarla bloqueada de verdad.
+     *
+     * ── Lo que esta prueba cubre y lo que no ────────────────────────────
+     *
+     * Cubre que un 503 que venga de la capa de hashing suba tal cual en vez
+     * de volverse `null`. No ejercita la fila del cupo en sí: eso lo hace
+     * `argon2-cupo-limites.spec.ts` con argon2 de verdad.
+     */
+    it('un 503 por saturacion NO se convierte en credencial invalida', async () => {
+      (argon2.verify as jest.Mock).mockRejectedValue(
+        new ServiceUnavailableException('saturado'),
+      );
+
+      await expect(
+        service.validarUsuario('Admin', 'pass'),
+      ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+
+    it('tampoco cuando el usuario no existe: el senuelo pasa por el mismo cupo', async () => {
+      /*
+       * Importa que sea igual en los dos casos. Si solo subiera el 503 para
+       * usuarios existentes, el codigo de respuesta diria cuales existen:
+       * seria una via de enumeracion abierta justo donde se cerro la del
+       * tiempo con el hash senuelo.
+       */
+      prisma.usuario.findFirst.mockResolvedValue(null);
+      (argon2.verify as jest.Mock).mockRejectedValue(
+        new ServiceUnavailableException('saturado'),
+      );
+
+      await expect(
+        service.validarUsuario('no-existe-esta-cuenta', 'pass'),
+      ).rejects.toBeInstanceOf(ServiceUnavailableException);
     });
 
     it('retorna el usuario SIN hashContrasena si las credenciales son válidas', async () => {

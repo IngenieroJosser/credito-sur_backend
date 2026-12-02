@@ -1,4 +1,6 @@
+import { calcularHash, verificarHash } from './argon2-con-cupo';
 import {
+  ServiceUnavailableException,
   Injectable,
   UnauthorizedException,
   BadRequestException,
@@ -8,7 +10,6 @@ import {
 import { RolUsuario } from '@prisma/client';
 import { UsersService } from '../users/users.service';
 import { JwtService } from '@nestjs/jwt';
-import * as argon2 from 'argon2';
 import { randomInt } from 'node:crypto';
 import { LoginAuthDto } from './dto/login-auth.dto';
 import { CreateAuthDto } from './dto/create-auth.dto';
@@ -193,25 +194,58 @@ export class AuthService {
     // error sea el mismo. Se verifica siempre contra un hash señuelo para que
     // el coste de argon2 sea igual exista o no la cuenta.
     if (!candidatos.length) {
-      await argon2
-        .verify(AuthService.HASH_SENUELO, contrasena)
-        .catch(() => false);
+      await verificarHash(AuthService.HASH_SENUELO, contrasena).catch(
+        AuthService.salvoSiElServidorNoPuede,
+      );
       return null;
     }
 
     try {
       for (const usuario of candidatos) {
-        const matches = await argon2.verify(usuario.hashContrasena, contrasena);
+        const matches = await verificarHash(usuario.hashContrasena, contrasena);
         if (matches) {
           const { hashContrasena: _hashContrasena, ...resultado } = usuario;
           return resultado;
         }
       }
-    } catch {
-      // Error al verificar contrasena
+    } catch (error) {
+      // Un hash ilegible es cosa de esa cuenta: se trata como credencial mala.
+      // Que el servidor esté saturado NO lo es, y eso sí sube.
+      AuthService.salvoSiElServidorNoPuede(error);
     }
 
     return null;
+  }
+
+  /**
+   * Tragarse el fallo de argon2, MENOS cuando es que el servidor no puede.
+   *
+   * ── Lo que pasaba, medido ─────────────────────────────────────────────
+   *
+   * El cupo de argon2 responde 503 cuando la fila está llena o se agota la
+   * espera. Pero aquí había un `.catch(() => false)` y un `catch {}` vacíos,
+   * así que ese 503 se convertía en `null` y el login contestaba 401
+   * «Credenciales invalidas».
+   *
+   * Medido en el contenedor de 0,1 vCPU con 16 inicios de sesión a la vez:
+   * siete fueron rechazados por saturación y los dieciséis respondieron 401.
+   * O sea que a siete personas con la contraseña correcta se les decía que la
+   * tenían mal.
+   *
+   * Y hacía daño doble: el guardia de `rate-limit` devuelve el cupo cuando la
+   * respuesta sale bien, pero un 401 cuenta como intento fallido. Así que la
+   * saturación del servidor gastaba el cupo de autenticación de la oficina
+   * —diez por minuto y por IP— y podía dejarla bloqueada de verdad.
+   *
+   * ── Que esto no delata cuentas ────────────────────────────────────────
+   *
+   * El cupo rechaza antes de mirar si el usuario existe, y el señuelo pasa
+   * por el mismo cupo que el hash real. Así que el 503 sale igual exista o no
+   * la cuenta: no se filtra nada que el 401 no filtrara ya.
+   */
+  private static salvoSiElServidorNoPuede(error: unknown): false {
+    if (error instanceof ServiceUnavailableException) throw error;
+    return false;
   }
 
   async login(loginAuthDto: LoginAuthDto) {
@@ -373,7 +407,7 @@ export class AuthService {
     // secreto y Math.random es predecible.
     const codigo = randomInt(100000, 1000000).toString();
     const expiracion = new Date(Date.now() + 15 * 60 * 1000); // 15 minutos
-    const codigoHash = await argon2.hash(codigo);
+    const codigoHash = await calcularHash(codigo);
 
     // Guardar el código hasheado en la base de datos
     await this.prisma.usuario.update({
@@ -422,7 +456,7 @@ export class AuthService {
 
     let codigoValido = false;
     try {
-      codigoValido = await argon2.verify(token, dto.codigo);
+      codigoValido = await verificarHash(token, dto.codigo);
     } catch {
       throw new BadRequestException('Código inválido o expirado');
     }
@@ -451,7 +485,7 @@ export class AuthService {
     }
 
     // Cambiar la contraseña
-    const nuevoHash = await argon2.hash(dto.nuevaContrasena);
+    const nuevoHash = await calcularHash(dto.nuevaContrasena);
     await this.prisma.usuario.update({
       where: { id: usuario.id },
       data: {

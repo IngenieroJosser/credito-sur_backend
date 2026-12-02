@@ -52,6 +52,13 @@ services:
       PORT: "3001"
       DATABASE_POOL_MAX: "3"
       DATABASE_POOL_ACQUIRE: "10000"
+      # El cupo de argon2. 1 es el valor de produccion; 4 reproduce el
+      # comportamiento de ANTES del cupo, porque el threadpool de libuv
+      # tiene cuatro hilos y ese era el techo real.
+      ARGON2_MAX_CONCURRENTE: "${ARGON2_MAX_CONCURRENTE:-1}"
+      # Para las pruebas de carga: sin esto el guardia de rate-limit corta
+      # en 10 intentos por minuto y por IP, y no se llegaria a medir argon2.
+      RATE_LIMIT_AUTH_MAX: "${RATE_LIMIT_AUTH_MAX:-10}"
     ports:
       - "3001:3001"
     depends_on:
