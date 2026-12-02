@@ -1727,7 +1727,10 @@ export class LoansService implements OnModuleInit {
        * lo borrado seguia vivo en el aparato.
        */
       const desdeFecha = desde ? new Date(desde) : null;
-      if (desdeFecha && !Number.isNaN(desdeFecha.getTime())) {
+      const esIncremental = Boolean(
+        desdeFecha && !Number.isNaN(desdeFecha.getTime()),
+      );
+      if (esIncremental) {
         delete (where as Record<string, unknown>).eliminadoEn;
         (where as Record<string, unknown>).actualizadoEn = { gt: desdeFecha };
       }
@@ -1912,7 +1915,24 @@ export class LoansService implements OnModuleInit {
           },
           skip,
           take: limit,
-          orderBy: { creadoEn: 'desc' },
+          /*
+           * Con `desde`, ordenar por `actualizadoEn` ASCENDENTE.
+           *
+           * Es lo que convierte el delta en un PREFIJO y permite paginar por
+           * cursor: la copia local pide `> ultima marca recibida` y avanza sin
+           * `skip`. Con `creadoEn desc` —el orden del listado para la
+           * pantalla— lo recibido no es un prefijo de nada, así que cualquier
+           * cursor sacado de una página intermedia se salta filas, y paginar
+           * con `skip` sobre un conjunto que cambia a mitad de la descarga se
+           * las salta igual.
+           *
+           * El orden solo cambia cuando viene `desde`, que es el camino de la
+           * sincronización offline; la pantalla sigue viendo lo más reciente
+           * primero.
+           */
+          orderBy: esIncremental
+            ? { actualizadoEn: 'asc' }
+            : { creadoEn: 'desc' },
         }),
         this.prisma.prestamo.count({ where }),
       ]);
@@ -1955,7 +1975,8 @@ export class LoansService implements OnModuleInit {
       // Con `desde`, el cliente solo quiere el delta. Las estadísticas cuestan
       // 8 queries extra contra Neon (~1-2s de latencia de red). Se marcan como
       // null y el frontend que llama con `desde` ya sabe que no son válidas.
-      const esIncremental = Boolean(desdeFecha);
+      // `esIncremental` ya se calculo arriba, junto a `desdeFecha`: antes se
+      // declaraba dos veces en el mismo ambito.
       if (esIncremental) {
         // Usar el findMany normal (ya ejecutado abajo) pero retornar antes de stats.
         // Reutilizamos el bloque principal; el if se evalúa tras el findMany.
