@@ -190,6 +190,46 @@ export class RateLimitGuard implements CanActivate {
    * mueve. Lo que deja de pasar es que la gente se bloquee entre ella
    * trabajando bien.
    */
+  /**
+   * Qué respuestas NO gastan cupo de autenticación.
+   *
+   * ── La regla, y por qué es esa ────────────────────────────────────────
+   *
+   * El cupo del perfil `auth` existe para limitar INTENTOS DE ADIVINAR una
+   * contraseña. Se cuenta por IP —en el login quien llama todavía no es
+   * nadie, así que contar por usuario no protegería de la fuerza bruta— y en
+   * este negocio la oficina entera sale por una sola IP pública.
+   *
+   * Un éxito (< 400) no es un intento de adivinar, así que devuelve su cupo.
+   * Eso ya estaba.
+   *
+   * Lo que se añade: un **503 por saturación** tampoco lo es. Es el servidor
+   * diciendo que no pudo procesar la petición; penalizar por eso al que
+   * quería entrar es cobrarle al usuario un fallo del servidor. Y medido en
+   * el contenedor de Render con 16 inicios de sesión a la vez, siete
+   * recibieron ese 503: con el cupo en 10 por minuto y por IP, la saturación
+   * podía dejar a la oficina bloqueada de verdad.
+   *
+   * ── Por qué esto no abre una puerta ──────────────────────────────────
+   *
+   * El guardia cuenta ANTES de que corra el controlador, así que una petición
+   * que acaba en 503 ya ocupó su turno mientras el servidor estaba saturado.
+   * Devolverle el cupo no le da intentos extra: no hubo intento, porque el
+   * 503 se responde sin llegar a comprobar ninguna contraseña. Un atacante
+   * que saturara el servidor a propósito conseguiría exactamente lo mismo que
+   * sin saturarlo —cero comprobaciones— y además el 429 sigue contando.
+   *
+   * El 500 SÍ gasta cupo, a propósito: ahí no se sabe qué pasó, y en la duda
+   * se protege el límite.
+   */
+  private static noGastaCupo(estado: number): boolean {
+    if (estado < 400) return true;
+    // `Number(...)` porque `estado` viene de `response.statusCode`, que es un
+    // numero suelto: comparar un numero con el enum directamente es lo que
+    // avisa `no-unsafe-enum-comparison`.
+    return estado === Number(HttpStatus.SERVICE_UNAVAILABLE);
+  }
+
   private async devolverCupo(key: string): Promise<void> {
     const redis = this.obtenerRedis();
     if (redis && this.redisSano) {
@@ -245,7 +285,7 @@ export class RateLimitGuard implements CanActivate {
     if (profile.name === 'auth' && conteo.count <= profile.max) {
       response?.once?.('finish', () => {
         const estado = Number(response?.statusCode || 0);
-        if (estado > 0 && estado < 400) {
+        if (estado > 0 && RateLimitGuard.noGastaCupo(estado)) {
           void this.devolverCupo(key);
         }
       });

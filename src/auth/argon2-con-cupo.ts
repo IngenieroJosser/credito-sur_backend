@@ -204,6 +204,8 @@ Log.log(
 
 type Turno = {
   continuar: () => void;
+  /** Salir de la fila sin despertar a nadie más. */
+  rendirse: (motivo: Error) => void;
 };
 
 let enCurso = 0;
@@ -220,21 +222,110 @@ const metricas = {
   totalOperaciones: 0,
   rechazosPorColaLlena: 0,
   rechazosPorEspera: 0,
+  /** Peticiones que el cliente abandonó mientras hacían fila. */
+  abandonosEnLaFila: 0,
   maxConcurrenciaVista: 0,
   maxEnEsperaVisto: 0,
+  /*
+   * Las esperas de las SERVIDAS y las de las RECHAZADAS van aparte.
+   *
+   * Mezcladas no sirven de nada: una espera media de 20 s puede ser «la gente
+   * tarda 20 s en entrar» o «a la mitad la rechazamos a los 45 s y la otra
+   * mitad entró al instante». Son dos problemas distintos y se arreglan de
+   * forma distinta.
+   */
   esperaTotalMs: 0,
   esperaMaximaMs: 0,
+  esperaDeRechazadasTotalMs: 0,
+  esperaDeRechazadasMaximaMs: 0,
   ejecucionTotalMs: 0,
   ejecucionMaximaMs: 0,
 };
 
-const saturado = () =>
-  new ServiceUnavailableException(
-    'El servidor está procesando otros inicios de sesión. Vuelve a intentarlo en unos segundos.',
-  );
+/**
+ * Cuánto conviene esperar antes de reintentar, en segundos.
+ *
+ * La fila que hay delante por lo que ha costado de media una operación. No es
+ * un número fijo a propósito: en el contenedor de Render un hash cuesta unos
+ * 4 s medidos y en una máquina de desarrollo unos 60 ms, así que un valor
+ * escrito a mano sería inútil en uno de los dos sitios.
+ *
+ * Sin ninguna operación medida todavía —el primer rechazo tras arrancar— se
+ * usa un segundo por puesto: conservador en una máquina rápida, optimista en
+ * Render, y se corrige en cuanto hay una medición real.
+ */
+function segundosParaReintentar(): number {
+  const mediaMs =
+    metricas.totalOperaciones > 0
+      ? metricas.ejecucionTotalMs / metricas.totalOperaciones
+      : 1_000;
+  const delante = enEspera.length + enCurso;
+  return Math.max(1, Math.ceil((delante * mediaMs) / 1000));
+}
 
-async function conCupo<T>(operacion: () => Promise<T>): Promise<T> {
+/**
+ * El 503 de saturación, con `retryAfterSeconds`.
+ *
+ * El dato va en el cuerpo y la cabecera `Retry-After` la pone el filtro de
+ * errores: sin él, un cliente que recibe 503 reintenta a ciegas y empeora
+ * justo lo que causó el rechazo.
+ */
+const saturado = () =>
+  new ServiceUnavailableException({
+    statusCode: 503,
+    error: 'Service Unavailable',
+    message:
+      'El servidor está procesando otros inicios de sesión. Vuelve a intentarlo en unos segundos.',
+    retryAfterSeconds: segundosParaReintentar(),
+  });
+
+/**
+ * El error de una petición que el cliente ya no espera.
+ *
+ * No es un fallo del servidor ni una credencial mala: no hay nadie al otro
+ * lado. Se distingue para que no se cuente como ninguna de las dos cosas.
+ */
+export class PeticionAbandonada extends Error {
+  constructor() {
+    super('La petición se canceló antes de poder procesarla.');
+    this.name = 'PeticionAbandonada';
+  }
+}
+
+/**
+ * Opciones de una operación con cupo.
+ *
+ * `senal` cubre el caso de una petición HTTP que el cliente abandona —cierra
+ * la pestaña, pierde la red, se cansa de esperar— mientras hace fila. Sin
+ * esto su turno seguía en la cola ocupándole el sitio a alguien que sí
+ * espera, y al llegarle el turno se gastaba una operación de 64 MB cuyo
+ * resultado nadie iba a leer.
+ *
+ * ── Lo que NO hace, y es deliberado ──────────────────────────────────────
+ *
+ * Si el aborto llega cuando la operación ya está CORRIENDO, el cupo no se
+ * libera. Argon2 no se puede cancelar a mitad: su memoria sigue ocupada hasta
+ * que termina, y soltar el cupo antes dejaría entrar a otra operación encima
+ * de la que todavía no ha liberado nada. Eso es exactamente el pico de
+ * memoria que el cupo vino a evitar.
+ */
+export type OpcionesDeCupo = {
+  /** Se aborta cuando el cliente ya no espera la respuesta. */
+  senal?: AbortSignal;
+};
+
+async function conCupo<T>(
+  operacion: () => Promise<T>,
+  opciones?: OpcionesDeCupo,
+): Promise<T> {
   const t0 = Date.now();
+  const senal = opciones?.senal;
+
+  // Abandonada antes incluso de pedir turno: no se gasta nada.
+  if (senal?.aborted) {
+    metricas.abandonosEnLaFila += 1;
+    throw new PeticionAbandonada();
+  }
 
   if (enCurso >= CUPO) {
     if (enEspera.length >= COLA_MAXIMA) {
@@ -243,24 +334,46 @@ async function conCupo<T>(operacion: () => Promise<T>): Promise<T> {
     }
 
     await new Promise<void>((resolve, reject) => {
-      const turno: Turno = {
-        continuar: () => {
-          clearTimeout(reloj);
-          resolve();
-        },
-      };
-
-      const reloj = setTimeout(() => {
+      const salirDeLaFila = () => {
         /*
-         * Sacarse de la fila al rendirse. Sin esto, su turno llegaría más
-         * tarde y despertaría a un `resolve` que ya nadie escucha: el cupo se
-         * quedaría ocupado por una operación que nunca va a correr.
+         * Sin esto, su turno llegaría más tarde y despertaría a un `resolve`
+         * que ya nadie escucha: el cupo se quedaría ocupado por una operación
+         * que nunca va a correr.
          */
         const i = enEspera.indexOf(turno);
         if (i >= 0) enEspera.splice(i, 1);
+      };
+
+      const turno: Turno = {
+        continuar: () => {
+          clearTimeout(reloj);
+          senal?.removeEventListener('abort', alAbortar);
+          resolve();
+        },
+        rendirse: (motivo: Error) => {
+          clearTimeout(reloj);
+          senal?.removeEventListener('abort', alAbortar);
+          salirDeLaFila();
+          reject(motivo);
+        },
+      };
+
+      const alAbortar = () => {
+        metricas.abandonosEnLaFila += 1;
+        turno.rendirse(new PeticionAbandonada());
+      };
+
+      const reloj = setTimeout(() => {
+        const esperado = Date.now() - t0;
         metricas.rechazosPorEspera += 1;
-        reject(saturado());
+        metricas.esperaDeRechazadasTotalMs += esperado;
+        if (esperado > metricas.esperaDeRechazadasMaximaMs) {
+          metricas.esperaDeRechazadasMaximaMs = esperado;
+        }
+        turno.rendirse(saturado());
       }, ESPERA_MAXIMA_MS);
+
+      senal?.addEventListener('abort', alAbortar, { once: true });
 
       enEspera.push(turno);
       if (enEspera.length > metricas.maxEnEsperaVisto) {
@@ -301,12 +414,21 @@ async function conCupo<T>(operacion: () => Promise<T>): Promise<T> {
 }
 
 /** Verificar una contraseña contra su hash, respetando el cupo. */
-export const verificarHash = (hash: string, texto: string): Promise<boolean> =>
-  conCupo(() => argon2.verify(hash, texto));
+export const verificarHash = (
+  hash: string,
+  texto: string,
+  opciones?: OpcionesDeCupo,
+): Promise<boolean> => conCupo(() => argon2.verify(hash, texto), opciones);
 
 /** Calcular el hash de una contraseña, respetando el cupo. */
-export const calcularHash = (texto: string): Promise<string> =>
-  conCupo(() => argon2.hash(texto));
+export const calcularHash = (
+  texto: string,
+  opciones?: OpcionesDeCupo,
+): Promise<string> => conCupo(() => argon2.hash(texto), opciones);
+
+/** Si un error es una petición que el cliente abandonó. */
+export const esPeticionAbandonada = (error: unknown): boolean =>
+  error instanceof PeticionAbandonada;
 
 /** El estado de la fila, para las pruebas y para `/health`. */
 export const estadoDelCupo = () => ({
@@ -325,6 +447,22 @@ export const metricasDeArgon2 = () => {
     totalOperaciones: metricas.totalOperaciones,
     rechazosPorColaLlena: metricas.rechazosPorColaLlena,
     rechazosPorEspera: metricas.rechazosPorEspera,
+    abandonosEnLaFila: metricas.abandonosEnLaFila,
+    /*
+     * Rechazadas y servidas se cuentan y se cronometran APARTE.
+     *
+     * Una espera media de 20 s mezclando las dos no dice nada: puede ser «la
+     * gente tarda 20 s en entrar» o «a la mitad la rechazamos a los 45 s y la
+     * otra entró al instante». Son dos problemas y se arreglan distinto.
+     */
+    totalRechazadas: metricas.rechazosPorColaLlena + metricas.rechazosPorEspera,
+    esperaDeRechazadasMediaMs:
+      metricas.rechazosPorEspera > 0
+        ? Math.round(
+            metricas.esperaDeRechazadasTotalMs / metricas.rechazosPorEspera,
+          )
+        : 0,
+    esperaDeRechazadasMaximaMs: metricas.esperaDeRechazadasMaximaMs,
     maxConcurrenciaVista: metricas.maxConcurrenciaVista,
     maxEnEsperaVisto: metricas.maxEnEsperaVisto,
     esperaMediaMs: Math.round(metricas.esperaTotalMs / n),
@@ -339,6 +477,9 @@ export const reiniciarMetricasDeArgon2 = () => {
   metricas.totalOperaciones = 0;
   metricas.rechazosPorColaLlena = 0;
   metricas.rechazosPorEspera = 0;
+  metricas.abandonosEnLaFila = 0;
+  metricas.esperaDeRechazadasTotalMs = 0;
+  metricas.esperaDeRechazadasMaximaMs = 0;
   metricas.maxConcurrenciaVista = 0;
   metricas.maxEnEsperaVisto = 0;
   metricas.esperaTotalMs = 0;

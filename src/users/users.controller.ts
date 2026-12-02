@@ -12,6 +12,10 @@ import {
   Query,
   ForbiddenException,
 } from '@nestjs/common';
+import {
+  conSenalDelCliente,
+  type PeticionEscuchable,
+} from '../common/senal-del-cliente';
 import { UsersService } from './users.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -132,22 +136,28 @@ export class UsersController {
   cambiarContrasena(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ChangePasswordDto,
-    // No se usa (el guard ya valido), pero el decorador lo exige.
-    @Request() _req: unknown,
+    @Request() req: PeticionEscuchable,
   ) {
-    return this.usersService.changePassword(id, dto);
+    /*
+     * Con señal: esto pasa por el cupo de argon2 y el cliente por omisión se
+     * rinde a los 30 s, antes del tope de espera de 45 s. Sin la señal, el
+     * hash corría igual para una respuesta que nadie iba a leer.
+     */
+    return conSenalDelCliente(req, (senal) =>
+      this.usersService.changePassword(id, dto, { senal }),
+    );
   }
 
   @Post(':id/reset-password')
   @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.ADMIN)
   resetearContrasena(
     @Param('id', ParseUUIDPipe) id: string,
-    @Request() req: RequestConUsuario,
+    @Request() req: RequestConUsuario & PeticionEscuchable,
   ) {
-    return this.usersService.resetearContrasena(
-      id,
-      req.user?.rol,
-      req.user?.id,
+    return conSenalDelCliente(req, (senal) =>
+      this.usersService.resetearContrasena(id, req.user?.rol, req.user?.id, {
+        senal,
+      }),
     );
   }
 

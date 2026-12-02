@@ -12,7 +12,8 @@ import {
   Res,
 } from '@nestjs/common';
 
-import type { Response } from 'express';
+import type { Request as PeticionExpress, Response } from 'express';
+import { conSenalDelCliente } from '../common/senal-del-cliente';
 import { AuthService } from './auth.service';
 import { LoginAuthDto } from './dto/login-auth.dto';
 import { CreateAuthDto } from './dto/create-auth.dto';
@@ -75,10 +76,19 @@ export class AuthController {
   async login(
     @Body() dto: LoginAuthDto,
     @Res({ passthrough: true }) res: Response,
+    @Request() req: PeticionExpress,
   ) {
-    const result = await this.authService.login(dto);
-    this.setAuthCookie(res, result.access_token);
-    return result;
+    /*
+     * Con una señal atada al cierre de la petición: si el cliente deja de
+     * esperar, su turno sale de la fila del cupo de argon2 en vez de
+     * ocuparle el sitio a alguien que sí espera. Ver
+     * `common/senal-del-cliente.ts`.
+     */
+    return conSenalDelCliente(req, async (senal) => {
+      const result = await this.authService.login(dto, { senal });
+      this.setAuthCookie(res, result.access_token);
+      return result;
+    });
   }
 
   @Publico()

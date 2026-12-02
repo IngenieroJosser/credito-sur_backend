@@ -1,5 +1,11 @@
-import { calcularHash, verificarHash } from './argon2-con-cupo';
 import {
+  calcularHash,
+  esPeticionAbandonada,
+  verificarHash,
+  type OpcionesDeCupo,
+} from './argon2-con-cupo';
+import {
+  InternalServerErrorException,
   ServiceUnavailableException,
   Injectable,
   UnauthorizedException,
@@ -171,7 +177,16 @@ export class AuthService {
     };
   }
 
-  async validarUsuario(identificadorEntrada: string, contrasena: string) {
+  async validarUsuario(
+    identificadorEntrada: string,
+    contrasena: string,
+    /*
+     * Se pasa tal cual al cupo de argon2. Lleva la señal que se aborta cuando
+     * el cliente deja de esperar la respuesta, para que su turno salga de la
+     * fila en vez de ocuparle el sitio a alguien que sí espera.
+     */
+    opciones?: OpcionesDeCupo,
+  ) {
     const identificador =
       this.normalizarIdentificadorLogin(identificadorEntrada);
 
@@ -194,31 +209,41 @@ export class AuthService {
     // error sea el mismo. Se verifica siempre contra un hash señuelo para que
     // el coste de argon2 sea igual exista o no la cuenta.
     if (!candidatos.length) {
-      await verificarHash(AuthService.HASH_SENUELO, contrasena).catch(
-        AuthService.salvoSiElServidorNoPuede,
+      await verificarHash(AuthService.HASH_SENUELO, contrasena, opciones).catch(
+        AuthService.salvoSiNoSePudoProcesar,
       );
       return null;
     }
 
-    try {
-      for (const usuario of candidatos) {
-        const matches = await verificarHash(usuario.hashContrasena, contrasena);
-        if (matches) {
-          const { hashContrasena: _hashContrasena, ...resultado } = usuario;
-          return resultado;
-        }
+    for (const usuario of candidatos) {
+      let matches: boolean;
+      try {
+        matches = await verificarHash(
+          usuario.hashContrasena,
+          contrasena,
+          opciones,
+        );
+      } catch (error) {
+        /*
+         * Lo que no se pudo procesar NO se contesta como contraseña mala.
+         * `salvoSiNoSePudoProcesar` sube el 503 de saturación, el aborto del
+         * cliente y cualquier otro fallo del hash.
+         */
+        AuthService.salvoSiNoSePudoProcesar(error);
+        return null;
       }
-    } catch (error) {
-      // Un hash ilegible es cosa de esa cuenta: se trata como credencial mala.
-      // Que el servidor esté saturado NO lo es, y eso sí sube.
-      AuthService.salvoSiElServidorNoPuede(error);
+
+      if (matches) {
+        const { hashContrasena: _hashContrasena, ...resultado } = usuario;
+        return resultado;
+      }
     }
 
     return null;
   }
 
   /**
-   * Tragarse el fallo de argon2, MENOS cuando es que el servidor no puede.
+   * Nunca decir «contraseña incorrecta» cuando no se pudo comprobar.
    *
    * ── Lo que pasaba, medido ─────────────────────────────────────────────
    *
@@ -243,12 +268,30 @@ export class AuthService {
    * por el mismo cupo que el hash real. Así que el 503 sale igual exista o no
    * la cuenta: no se filtra nada que el 401 no filtrara ya.
    */
-  private static salvoSiElServidorNoPuede(error: unknown): false {
+  private static salvoSiNoSePudoProcesar(error: unknown): false {
+    // El servidor está saturado: 503, no 401.
     if (error instanceof ServiceUnavailableException) throw error;
-    return false;
+
+    // El cliente ya se fue: no hay nada que contestar y no es culpa de nadie.
+    if (esPeticionAbandonada(error)) throw error;
+
+    /*
+     * Cualquier otro fallo del hash es un problema interno: un hash guardado
+     * ilegible, la biblioteca nativa que no carga. Antes esto se tragaba y
+     * salía 401, o sea que a esa persona se le decía que su contraseña está
+     * mal cuando lo que está mal es su registro. Ahora sube como 500 y queda
+     * en el log con el id del usuario.
+     *
+     * Sube igual exista o no la cuenta, porque el hash señuelo pasa por el
+     * mismo camino: si la biblioteca falla, falla para los dos. No se filtra
+     * nada que el 401 no filtrara ya.
+     */
+    throw new InternalServerErrorException(
+      'No se pudo verificar la credencial. Intenta de nuevo en un momento.',
+    );
   }
 
-  async login(loginAuthDto: LoginAuthDto) {
+  async login(loginAuthDto: LoginAuthDto, opciones?: OpcionesDeCupo) {
     const identificador = String(
       loginAuthDto.identificador ||
         loginAuthDto.nombreUsuario ||
@@ -266,6 +309,7 @@ export class AuthService {
     const usuario = await this.validarUsuario(
       identificador,
       loginAuthDto.contrasena,
+      opciones,
     );
 
     if (!usuario) {

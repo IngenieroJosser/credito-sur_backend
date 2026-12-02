@@ -66,6 +66,24 @@ export class ErroresClarosFilter implements ExceptionFilter {
       );
     }
 
+    /*
+     * `Retry-After`, cuando el error dice cuánto esperar.
+     *
+     * Sin esta cabecera, un cliente que recibe 503 reintenta a ciegas y
+     * empeora justo lo que causó el rechazo. El dato lo pone quien lanza el
+     * error -el cupo de argon2 lo calcula con la fila que hay delante y lo que
+     * cuesta una operación medido en el propio proceso- y aquí solo se
+     * traslada a la cabecera, que es donde la busca un cliente HTTP.
+     *
+     * El guardia de `rate-limit` ya la ponía por su cuenta para el 429; esto
+     * cubre los demás casos sin tocar aquel.
+     */
+    const reintentarEn =
+      ErroresClarosFilter.segundosDeReintento(cuerpoOriginal);
+    if (reintentarEn !== null) {
+      res.setHeader?.('Retry-After', String(reintentarEn));
+    }
+
     if (cuerpoOriginal && typeof cuerpoOriginal === 'object') {
       // Se conserva la forma que ya devolvía el endpoint (los errores de
       // validación traen su lista de campos, y el frontend la usa), pero con el
@@ -80,6 +98,20 @@ export class ErroresClarosFilter implements ExceptionFilter {
       path: req?.url,
       timestamp: new Date().toISOString(),
     });
+  }
+
+  /**
+   * Los segundos de `retryAfterSeconds` del cuerpo, si los trae.
+   *
+   * Solo acepta un entero positivo y razonable: un valor absurdo en la
+   * cabecera haría que el cliente esperara horas o la ignorara del todo.
+   */
+  private static segundosDeReintento(cuerpo: unknown): number | null {
+    if (!cuerpo || typeof cuerpo !== 'object') return null;
+    const valor = (cuerpo as { retryAfterSeconds?: unknown }).retryAfterSeconds;
+    const n = Number(valor);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return Math.min(3600, Math.ceil(n));
   }
 
   private traducir(exception: unknown, donde: string) {

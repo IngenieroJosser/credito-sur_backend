@@ -15,6 +15,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import { UsersService } from '../users/users.service';
 import {
+  InternalServerErrorException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -259,10 +260,24 @@ describe('AuthService', () => {
       expect(prisma.usuario.findFirst).not.toHaveBeenCalled();
     });
 
-    it('retorna null si argon2.verify lanza error inesperado', async () => {
+    /*
+     * Un fallo inesperado del hash es un 500, NO un 401.
+     *
+     * Esta prueba decía antes que devolvía `null`, o sea 401 «Credenciales
+     * invalidas». Eso es decirle a alguien que su contraseña está mal cuando
+     * lo que está mal es su registro —un hash guardado ilegible— o la
+     * biblioteca nativa. La persona reintenta, la escribe otra vez, y nadie se
+     * entera nunca de que hay un dato roto.
+     *
+     * No delata cuentas: el hash señuelo pasa por el mismo camino, así que si
+     * la biblioteca falla, falla igual exista o no la cuenta.
+     */
+    it('un fallo inesperado del hash es un 500, no una credencial invalida', async () => {
       (argon2.verify as jest.Mock).mockRejectedValue(new Error('crypto error'));
-      const result = await service.validarUsuario('Admin', 'pass');
-      expect(result).toBeNull();
+
+      await expect(
+        service.validarUsuario('Admin', 'pass'),
+      ).rejects.toBeInstanceOf(InternalServerErrorException);
     });
 
     /*

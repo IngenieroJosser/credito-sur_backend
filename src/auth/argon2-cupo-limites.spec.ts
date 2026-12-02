@@ -24,7 +24,7 @@
 type Modulo = typeof import('./argon2-con-cupo');
 
 /** Cargar una copia nueva del limitador con el entorno dado. */
-async function conEntorno<T>(
+async function conEntornoDeLimites<T>(
   entorno: Record<string, string>,
   prueba: (modulo: Modulo) => Promise<T>,
 ): Promise<T> {
@@ -44,7 +44,7 @@ async function conEntorno<T>(
 
 describe('los topes del cupo de argon2', () => {
   it('lee la configuración del entorno', async () => {
-    const estado = await conEntorno(
+    const estado = await conEntornoDeLimites(
       {
         ARGON2_MAX_CONCURRENTE: '2',
         ARGON2_COLA_MAXIMA: '7',
@@ -59,7 +59,7 @@ describe('los topes del cupo de argon2', () => {
   });
 
   it('por omisión la concurrencia es 1', async () => {
-    const estado = await conEntorno({}, async ({ estadoDelCupo }) => {
+    const estado = await conEntornoDeLimites({}, async ({ estadoDelCupo }) => {
       delete process.env.ARGON2_MAX_CONCURRENTE;
       return estadoDelCupo();
     });
@@ -73,7 +73,7 @@ describe('los topes del cupo de argon2', () => {
   });
 
   it('un valor que no es entero no deja el cupo en algo raro', async () => {
-    const estado = await conEntorno(
+    const estado = await conEntornoDeLimites(
       { ARGON2_MAX_CONCURRENTE: 'cuatro' },
       async ({ estadoDelCupo }) => estadoDelCupo(),
     );
@@ -88,13 +88,13 @@ describe('los topes del cupo de argon2', () => {
      * no es cosmético: por encima de 4 no se gana nada —el threadpool tiene
      * cuatro hilos— y cada unidad cuesta 64 MB.
      */
-    const arriba = await conEntorno(
+    const arriba = await conEntornoDeLimites(
       { ARGON2_MAX_CONCURRENTE: '64' },
       async ({ estadoDelCupo }) => estadoDelCupo(),
     );
     expect(arriba.cupo).toBe(4);
 
-    const abajo = await conEntorno(
+    const abajo = await conEntornoDeLimites(
       { ARGON2_MAX_CONCURRENTE: '0' },
       async ({ estadoDelCupo }) => estadoDelCupo(),
     );
@@ -102,7 +102,7 @@ describe('los topes del cupo de argon2', () => {
   });
 
   it('rechaza cuando la fila está llena, en vez de dejarla crecer', async () => {
-    const resultado = await conEntorno(
+    const resultado = await conEntornoDeLimites(
       {
         ARGON2_MAX_CONCURRENTE: '1',
         ARGON2_COLA_MAXIMA: '1',
@@ -133,7 +133,7 @@ describe('los topes del cupo de argon2', () => {
   }, 60_000);
 
   it('rechaza al pasar la espera máxima, y se saca de la fila', async () => {
-    const medido = await conEntorno(
+    const medido = await conEntornoDeLimites(
       {
         ARGON2_MAX_CONCURRENTE: '1',
         ARGON2_COLA_MAXIMA: '16',
@@ -204,7 +204,7 @@ describe('los topes del cupo de argon2', () => {
   }, 60_000);
 
   it('las métricas no llevan ni contraseñas ni hashes', async () => {
-    const metricas = await conEntorno(
+    const metricas = await conEntornoDeLimites(
       {},
       async ({ calcularHash, metricasDeArgon2 }) => {
         await calcularHash('una-contrasena-muy-reconocible-12345');

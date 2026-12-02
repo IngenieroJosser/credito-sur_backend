@@ -1,4 +1,8 @@
-import { calcularHash, verificarHash } from '../auth/argon2-con-cupo';
+import {
+  calcularHash,
+  verificarHash,
+  type OpcionesDeCupo,
+} from '../auth/argon2-con-cupo';
 import {
   Injectable,
   ConflictException,
@@ -1473,6 +1477,7 @@ export class UsersService {
     id: string,
     rolActor?: RolUsuario,
     idActor?: string,
+    opciones?: OpcionesDeCupo,
   ) {
     const usuario = await this.prisma.usuario.findFirst({
       where: { id, eliminadoEn: null },
@@ -1509,7 +1514,7 @@ export class UsersService {
     // El hash va ANTES de la escritura, no dentro de su argumento: asi la
     // espera del cupo de argon2 no coincide con una conexion de PostgreSQL
     // abierta. Lo vigila `argon2-no-retiene-conexiones.spec.ts`.
-    const hashTemporal = await calcularHash(contrasenaTemporal);
+    const hashTemporal = await calcularHash(contrasenaTemporal, opciones);
 
     await this.prisma.usuario.update({
       where: { id },
@@ -1538,7 +1543,17 @@ export class UsersService {
     return { contrasenaTemporal };
   }
 
-  async changePassword(id: string, changePasswordDto: ChangePasswordDto) {
+  async changePassword(
+    id: string,
+    changePasswordDto: ChangePasswordDto,
+    /*
+     * Lleva la señal que se aborta cuando el cliente deja de esperar. Importa
+     * aquí más que en el login: el cliente por omisión se rinde a los 30 s y
+     * el tope de espera del cupo es de 45 s, así que sin la señal el hash
+     * corría para una respuesta que nadie iba a leer.
+     */
+    opciones?: OpcionesDeCupo,
+  ) {
     // Validar que se tenga la nueva contraseña
     if (
       !changePasswordDto.contrasenaNueva ||
@@ -1566,6 +1581,7 @@ export class UsersService {
         const passwordValid = await verificarHash(
           usuario.hashContrasena,
           changePasswordDto.contrasenaActual,
+          opciones,
         );
 
         if (!passwordValid) {
@@ -1586,6 +1602,7 @@ export class UsersService {
     try {
       const hashContrasena = await calcularHash(
         changePasswordDto.contrasenaNueva,
+        opciones,
       );
 
       await this.prisma.usuario.update({
