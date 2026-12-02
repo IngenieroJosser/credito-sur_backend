@@ -1,4 +1,5 @@
 import {
+  Res,
   Controller,
   Get,
   Post,
@@ -14,7 +15,7 @@ import {
 } from '@nestjs/common';
 import {
   conSenalDelCliente,
-  type PeticionEscuchable,
+  type RespuestaEscuchable,
 } from '../common/senal-del-cliente';
 import { UsersService } from './users.service';
 import { CreateUserDto } from './dto/create-user.dto';
@@ -136,14 +137,17 @@ export class UsersController {
   cambiarContrasena(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ChangePasswordDto,
-    @Request() req: PeticionEscuchable,
+    @Res({ passthrough: true }) res: RespuestaEscuchable,
   ) {
     /*
      * Con señal: esto pasa por el cupo de argon2 y el cliente por omisión se
      * rinde a los 30 s, antes del tope de espera de 45 s. Sin la señal, el
      * hash corría igual para una respuesta que nadie iba a leer.
+     *
+     * Se escucha la RESPUESTA: el `close` de la petición salta al acabar de
+     * leer su cuerpo, antes de que exista el controlador.
      */
-    return conSenalDelCliente(req, (senal) =>
+    return conSenalDelCliente(res, (senal) =>
       this.usersService.changePassword(id, dto, { senal }),
     );
   }
@@ -152,9 +156,10 @@ export class UsersController {
   @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.ADMIN)
   resetearContrasena(
     @Param('id', ParseUUIDPipe) id: string,
-    @Request() req: RequestConUsuario & PeticionEscuchable,
+    @Request() req: RequestConUsuario,
+    @Res({ passthrough: true }) res: RespuestaEscuchable,
   ) {
-    return conSenalDelCliente(req, (senal) =>
+    return conSenalDelCliente(res, (senal) =>
       this.usersService.resetearContrasena(id, req.user?.rol, req.user?.id, {
         senal,
       }),

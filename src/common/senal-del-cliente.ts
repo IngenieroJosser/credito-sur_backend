@@ -9,18 +9,26 @@
  * la cola ocupándole el sitio a alguien que sí espera, y al llegarle el turno
  * se gastaba una operación de 64 MB cuyo resultado nadie iba a leer.
  *
- * ── Lo que esto destapó, medido ───────────────────────────────────────────
+ * ── Por qué se escucha la RESPUESTA y no la petición ─────────────────────
  *
- * La cadena de tiempos no cuadra para todos los endpoints:
+ * La primera versión escuchaba `peticion.on('close')`, y NO FUNCIONABA. Se
+ * vio en una prueba contra HTTP real: con 150 inicios de sesión a la vez y
+ * una fila de 96 esperando, se abandonó una petición cuyo turno estaba a unos
+ * quince segundos y su hash corrió igual. `abandonosEnLaFila` se quedó en 0.
  *
- *     navegador, login .................. 65 s  (lo sube a mano `login/page`)
- *     navegador, resto ................... 30 s  (el valor de `apiClient`)
- *     espera máxima del cupo ............. 45 s
- *     ejecución de un hash en Render .... 4-7 s  (medido en el contenedor)
+ * La causa, aislada con una sonda: el `close` de la PETICIÓN salta en cuanto
+ * se termina de leer su cuerpo, no cuando el cliente se va. Medido:
  *
- * Para el login, 45 + 7 = 52 s cabe en los 65. Pero cambiar o resetear una
- * contraseña va con los 30 s por omisión: bajo saturación el navegador se
- * rinde ANTES de que el turno llegue, y sin esta señal el hash corría igual.
+ *     cuerpo leído (38 bytes) ....... 1 ms
+ *     req.close ..................... 1 ms      ← aquí, no al desconectar
+ *     res.close ..................... 808 ms    ← el cliente se fue
+ *
+ * Y el controlador corre DESPUÉS del body-parser, así que cuando engancha su
+ * oyente el evento ya pasó: no vuelve a saltar y el aborto nunca ocurre.
+ *
+ * El `close` de la RESPUESTA sí marca que el cliente se fue. Pero también
+ * salta en una respuesta normal, así que hay que distinguirlo: si
+ * `writableEnded` es `true`, la respuesta se envió y no hay nada que abortar.
  *
  * ── Lo que NO hace ────────────────────────────────────────────────────────
  *
@@ -30,31 +38,39 @@
  * `argon2-peticion-abandonada.spec.ts`.
  */
 
-/** Lo que hace falta de la petición: poder escuchar su cierre. */
-export type PeticionEscuchable = {
+/** Lo que hace falta de la respuesta: escuchar su cierre y saber si se envió. */
+export type RespuestaEscuchable = {
   on?: (evento: string, fn: () => void) => unknown;
   off?: (evento: string, fn: () => void) => unknown;
+  /** `true` cuando la respuesta ya se envió: entonces el cierre es normal. */
+  writableEnded?: boolean;
 };
 
 /**
- * Correr algo con una señal atada al cierre de la petición.
+ * Correr algo con una señal atada a que el cliente abandone.
  *
- * El `close` va en la PETICIÓN, no en la respuesta: salta cuando el socket del
- * cliente se cierra. Se desengancha siempre al terminar, porque `close`
- * también salta en una respuesta normal y quedarse escuchando acumularía un
- * oyente por petición servida.
+ * El oyente se desengancha siempre al terminar, porque `close` también salta
+ * en una respuesta normal y quedarse escuchando acumularía uno por petición
+ * servida.
  */
 export async function conSenalDelCliente<T>(
-  peticion: PeticionEscuchable | null | undefined,
+  respuesta: RespuestaEscuchable | null | undefined,
   ejecutar: (senal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const abortar = new AbortController();
-  const alCerrarse = () => abortar.abort();
+  const alCerrarse = () => {
+    /*
+     * Solo es un abandono si la respuesta NO se había enviado. En una
+     * respuesta normal este mismo evento salta con `writableEnded` en `true`,
+     * y abortar entonces no significa nada.
+     */
+    if (!respuesta?.writableEnded) abortar.abort();
+  };
 
-  peticion?.on?.('close', alCerrarse);
+  respuesta?.on?.('close', alCerrarse);
   try {
     return await ejecutar(abortar.signal);
   } finally {
-    peticion?.off?.('close', alCerrarse);
+    respuesta?.off?.('close', alCerrarse);
   }
 }

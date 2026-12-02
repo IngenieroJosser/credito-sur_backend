@@ -76,15 +76,18 @@ export class AuthController {
   async login(
     @Body() dto: LoginAuthDto,
     @Res({ passthrough: true }) res: Response,
-    @Request() req: PeticionExpress,
   ) {
     /*
-     * Con una señal atada al cierre de la petición: si el cliente deja de
-     * esperar, su turno sale de la fila del cupo de argon2 en vez de
-     * ocuparle el sitio a alguien que sí espera. Ver
-     * `common/senal-del-cliente.ts`.
+     * Con una señal atada a que el cliente abandone: si deja de esperar, su
+     * turno sale de la fila del cupo de argon2 en vez de ocuparle el sitio a
+     * alguien que sí espera.
+     *
+     * Se escucha la RESPUESTA, no la petición. El `close` de la petición
+     * salta al terminar de leer su cuerpo —medido: 1 ms—, antes de que el
+     * controlador exista, así que un oyente puesto aquí no volvía a saltar y
+     * el aborto no ocurría nunca. Ver `common/senal-del-cliente.ts`.
      */
-    return conSenalDelCliente(req, async (senal) => {
+    return conSenalDelCliente(res, async (senal) => {
       const result = await this.authService.login(dto, { senal });
       this.setAuthCookie(res, result.access_token);
       return result;

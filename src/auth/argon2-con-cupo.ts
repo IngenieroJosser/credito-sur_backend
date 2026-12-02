@@ -430,11 +430,22 @@ export const calcularHash = (
 export const esPeticionAbandonada = (error: unknown): boolean =>
   error instanceof PeticionAbandonada;
 
-/** El estado de la fila, para las pruebas y para `/health`. */
+/**
+ * El estado de la fila, para las pruebas y para `/health`.
+ *
+ * `esperaMaximaConfiguradaMs` es el TOPE, no una medición.
+ *
+ * Se llamaba `esperaMaximaMs`, igual que la espera observada más larga de las
+ * métricas, y como `metricasDeArgon2` extiende este objeto antes de añadir las
+ * suyas, la medición TAPABA al tope. En `/health` de un proceso recién
+ * arrancado se leía `esperaMaximaMs: 0`, que parece «no se permite esperar»
+ * cuando el tope real son 45 segundos. Es la clase de dato que engaña justo
+ * cuando se está mirando por un incidente.
+ */
 export const estadoDelCupo = () => ({
   cupo: CUPO,
   colaMaxima: COLA_MAXIMA,
-  esperaMaximaMs: ESPERA_MAXIMA_MS,
+  esperaMaximaConfiguradaMs: ESPERA_MAXIMA_MS,
   enCurso,
   enEspera: enEspera.length,
 });
@@ -466,7 +477,8 @@ export const metricasDeArgon2 = () => {
     maxConcurrenciaVista: metricas.maxConcurrenciaVista,
     maxEnEsperaVisto: metricas.maxEnEsperaVisto,
     esperaMediaMs: Math.round(metricas.esperaTotalMs / n),
-    esperaMaximaMs: metricas.esperaMaximaMs,
+    /** La espera más larga OBSERVADA, no el tope. */
+    esperaMasLargaVistaMs: metricas.esperaMaximaMs,
     ejecucionMediaMs: Math.round(metricas.ejecucionTotalMs / n),
     ejecucionMaximaMs: metricas.ejecucionMaximaMs,
   };

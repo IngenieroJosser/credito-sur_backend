@@ -158,7 +158,7 @@ export class MetricasService implements OnModuleInit, OnModuleDestroy {
       ar.totalOperaciones > 0 || ar.enCurso > 0 || ar.enEspera > 0
         ? ` argon2.cupo=${ar.cupo} argon2.curso=${ar.enCurso}` +
           ` argon2.espera=${ar.enEspera} argon2.total=${ar.totalOperaciones}` +
-          ` argon2.maxEspera=${ar.esperaMaximaMs}ms` +
+          ` argon2.maxEspera=${ar.esperaMasLargaVistaMs}ms` +
           ` argon2.rechazos=${ar.rechazosPorColaLlena + ar.rechazosPorEspera}`
         : '';
 

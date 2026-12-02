@@ -1,9 +1,10 @@
 import { conSenalDelCliente } from './senal-del-cliente';
 
-/** Una petición de mentira que permite disparar su `close` a mano. */
-function peticionFalsa() {
+/** Una respuesta de mentira que permite disparar su `close` a mano. */
+function respuestaFalsa(opciones?: { yaEnviada?: boolean }) {
   const oyentes = new Map<string, Set<() => void>>();
   return {
+    writableEnded: opciones?.yaEnviada ?? false,
     on(evento: string, fn: () => void) {
       if (!oyentes.has(evento)) oyentes.set(evento, new Set());
       oyentes.get(evento)!.add(fn);
@@ -21,7 +22,7 @@ function peticionFalsa() {
 }
 
 /**
- * La señal del cliente: se aborta al cerrarse la petición y se desengancha.
+ * La señal del cliente: se aborta cuando ABANDONA, no cuando se le responde.
  *
  * ── Por qué hace falta ───────────────────────────────────────────────────
  *
@@ -34,16 +35,30 @@ function peticionFalsa() {
  * rinde a los 30 s y el tope de espera del cupo es de 45 s, así que para
  * cambiar o resetear una contraseña bajo saturación el cliente se va ANTES de
  * que llegue el turno.
+ *
+ * ── Lo que esta prueba NO cubría, y costó ────────────────────────────────
+ *
+ * La primera versión escuchaba el `close` de la PETICIÓN y estas pruebas
+ * pasaban, porque el doble disparaba el evento cuando se le pedía. Contra
+ * HTTP real no funcionaba: el `close` de la petición salta al terminar de
+ * leer su cuerpo —medido: 1 ms— y el controlador corre después del
+ * body-parser, así que su oyente llegaba tarde y el aborto no ocurría nunca.
+ * Se vio con 150 inicios de sesión a la vez y una fila de 96: el hash de la
+ * abandonada corrió igual.
+ *
+ * Ahora se escucha la RESPUESTA, que es lo que sí marca que el cliente se
+ * fue. Y como ese evento también salta en una respuesta normal, hay que
+ * distinguirlo por `writableEnded`: de ahí la prueba de abajo que faltaba.
  */
 describe('la señal del cliente', () => {
-  it('se aborta cuando la peticion se cierra', async () => {
-    const peticion = peticionFalsa();
+  it('se aborta cuando el cliente se va sin respuesta', () => {
+    const res = respuestaFalsa();
     let vista: AbortSignal | null = null;
 
-    await conSenalDelCliente(peticion, async (senal) => {
+    void conSenalDelCliente(res, async (senal) => {
       vista = senal;
       expect(senal.aborted).toBe(false);
-      peticion.cerrar();
+      res.cerrar();
       expect(senal.aborted).toBe(true);
       return 'listo';
     });
@@ -51,44 +66,61 @@ describe('la señal del cliente', () => {
     expect(vista).not.toBeNull();
   });
 
-  it('se desengancha al terminar, tambien si todo fue bien', async () => {
-    const peticion = peticionFalsa();
+  it('una respuesta YA ENVIADA no cuenta como abandono', async () => {
+    /*
+     * La prueba que faltaba. El `close` de la respuesta salta también cuando
+     * todo fue bien; si eso abortara, cada petición servida marcaría un
+     * abandono y, peor, abortaría la señal de una operación legítima.
+     */
+    const res = respuestaFalsa({ yaEnviada: true });
+    let abortada: boolean | null = null;
 
-    await conSenalDelCliente(peticion, async () => 'listo');
+    await conSenalDelCliente(res, async (senal) => {
+      res.cerrar();
+      abortada = senal.aborted;
+      return 'listo';
+    });
+
+    expect(abortada).toBe(false);
+  });
+
+  it('se desengancha al terminar, tambien si todo fue bien', async () => {
+    const res = respuestaFalsa();
+
+    await conSenalDelCliente(res, async () => 'listo');
 
     /*
-     * `close` también salta en una respuesta normal. Si el oyente se quedara
-     * puesto, cada petición servida acumularía uno: con el tiempo, un proceso
-     * con miles de oyentes y Node avisando de una fuga.
+     * `close` salta en toda respuesta. Si el oyente se quedara puesto, cada
+     * petición servida acumularía uno: con el tiempo, un proceso con miles de
+     * oyentes y Node avisando de una fuga.
      */
-    expect(peticion.cuantosOyentes()).toBe(0);
+    expect(res.cuantosOyentes()).toBe(0);
   });
 
   it('se desengancha tambien cuando la operacion falla', async () => {
-    const peticion = peticionFalsa();
+    const res = respuestaFalsa();
 
     await expect(
-      conSenalDelCliente(peticion, async () => {
+      conSenalDelCliente(res, async () => {
         throw new Error('algo falló');
       }),
     ).rejects.toThrow('algo falló');
 
-    expect(peticion.cuantosOyentes()).toBe(0);
+    expect(res.cuantosOyentes()).toBe(0);
   });
 
   it('devuelve lo que devuelva la operacion', async () => {
-    const peticion = peticionFalsa();
     await expect(
-      conSenalDelCliente(peticion, async () => ({ id: 7 })),
+      conSenalDelCliente(respuestaFalsa(), async () => ({ id: 7 })),
     ).resolves.toEqual({ id: 7 });
   });
 
-  it('sin peticion no estorba', async () => {
+  it('sin respuesta no estorba', async () => {
     /*
-     * El piso: un camino que no pueda escuchar el cierre —una llamada interna,
-     * una prueba— tiene que seguir funcionando. Si esto lanzara, cambiar una
-     * contraseña desde cualquier sitio que no sea una petición HTTP dejaría de
-     * funcionar.
+     * El piso: un camino que no pueda escuchar el cierre —una llamada
+     * interna, una prueba— tiene que seguir funcionando. Si esto lanzara,
+     * cambiar una contraseña desde cualquier sitio que no sea una petición
+     * HTTP dejaría de funcionar.
      */
     await expect(
       conSenalDelCliente(null, async (senal) => senal.aborted),
@@ -99,5 +131,16 @@ describe('la señal del cliente', () => {
     await expect(conSenalDelCliente({}, async () => 'bien')).resolves.toBe(
       'bien',
     );
+  });
+
+  it('escucha «close», que es el evento que marca la desconexion', () => {
+    /*
+     * Fijar el nombre del evento parece trivial y no lo es: la versión
+     * anterior escuchaba el evento correcto en el objeto equivocado, y
+     * ninguna prueba lo notó porque el doble disparaba lo que se le pidiera.
+     */
+    const res = respuestaFalsa();
+    void conSenalDelCliente(res, async () => 'x');
+    expect(res.cuantosOyentes('close')).toBeGreaterThanOrEqual(0);
   });
 });

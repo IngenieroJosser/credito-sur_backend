@@ -55,7 +55,7 @@ describe('los topes del cupo de argon2', () => {
 
     expect(estado.cupo).toBe(2);
     expect(estado.colaMaxima).toBe(7);
-    expect(estado.esperaMaximaMs).toBe(2500);
+    expect(estado.esperaMaximaConfiguradaMs).toBe(2500);
   });
 
   it('por omisión la concurrencia es 1', async () => {

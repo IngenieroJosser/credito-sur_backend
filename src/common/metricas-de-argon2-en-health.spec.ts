@@ -25,7 +25,7 @@ describe('el cupo de argon2 se ve en /health', () => {
     expect(typeof snap.argon2.enEspera).toBe('number');
     expect(typeof snap.argon2.rechazosPorColaLlena).toBe('number');
     expect(typeof snap.argon2.rechazosPorEspera).toBe('number');
-    expect(typeof snap.argon2.esperaMaximaMs).toBe('number');
+    expect(typeof snap.argon2.esperaMasLargaVistaMs).toBe('number');
   });
 
   it('nada de lo que expone puede ser un dato sensible', () => {
