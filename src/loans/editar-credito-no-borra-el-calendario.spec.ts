@@ -237,14 +237,55 @@ describe('la correccion de intereses no deja un credito a medio ajustar', () => 
 describe('la mora automatica se queda sin transaccion', () => {
   const MORA = fs.readFileSync(path.join(__dirname, 'mora.service.ts'), 'utf8');
 
+  /**
+   * Sin comentarios: una explicacion que mencione `$transaction` no es una
+   * transaccion.
+   */
+  const CODIGO = MORA.replace(/\/\*[\s\S]*?\*\//g, '').replace(
+    /(^|[^:])\/\/[^\n]*/g,
+    '$1',
+  );
+
+  it('NO hay ninguna transaccion en el proceso de mora', () => {
+    /*
+     * Esta es la comprobacion que le da nombre a la prueba, y NO EXISTIA.
+     *
+     * La prueba se llamaba «se queda sin transaccion» y lo unico que miraba
+     * era que apareciesen dos metodos de escritura concretos. O sea que si
+     * alguien envolvia la corrida en un `$transaction` —justo lo que la
+     * decision medida descarta— esta prueba seguia en verde.
+     */
+    expect(CODIGO).not.toMatch(/\$transaction/);
+  });
+
   it('cada paso sigue siendo una escritura independiente', () => {
-    expect(MORA).toMatch(/await this\.prisma\.cuota\.updateMany\(/);
-    expect(MORA).toMatch(/await this\.prisma\.prestamo\.update\(/);
+    /*
+     * Lo que importa es que sean escrituras SUELTAS sobre cuotas y prestamos,
+     * no el nombre exacto del metodo.
+     *
+     * La version anterior exigia `prisma.prestamo.update(` en singular, y el
+     * servicio paso a `updateMany` —una sentencia en vez de N, que es mejor y
+     * no cambia la independencia—. La prueba llevaba fallando desde entonces
+     * por pinchar un detalle en vez de la propiedad.
+     */
+    expect(CODIGO).toMatch(/await this\.prisma\.cuota\.update(?:Many)?\(/);
+    expect(CODIGO).toMatch(/await this\.prisma\.prestamo\.update(?:Many)?\(/);
   });
 
   it('y cada fallo se anota sin tumbar la corrida', () => {
     // Es lo que hace segura la ausencia de transaccion: un prestamo que falla
     // se apunta en `errores` y los demas siguen.
-    expect(MORA).toMatch(/resultado\.errores\.push\(/);
+    expect(CODIGO).toMatch(/resultado\.errores\.push\(/);
+  });
+
+  it('la centinela esta leyendo el servicio de verdad', () => {
+    /*
+     * El piso. Si la ruta del archivo cambiara, `readFileSync` lanzaria; pero
+     * si el servicio se vaciara o se renombrara su contenido, las
+     * comprobaciones de arriba podrian pasar sobre un texto que no es el
+     * proceso de mora.
+     */
+    expect(CODIGO.length).toBeGreaterThan(2000);
+    expect(CODIGO).toMatch(/class MoraService/);
   });
 });
