@@ -108,6 +108,34 @@ export class ClientsService {
   }
 
   /**
+   * El mismo acotado por ruta, sin exigir que la asignación esté ACTIVA.
+   *
+   * Solo para la sincronización incremental. Lo que cambia es `activa`, nada
+   * más: sigue exigiendo que la asignación sea de este cobrador o de una ruta
+   * suya, que es la autorización. Sin esto, un cliente movido a otra ruta
+   * nunca volvería a aparecer en el delta del cobrador anterior y su copia
+   * local se quedaría con un cliente que ya no le toca.
+   *
+   * Devuelve `null` cuando no hay nada que acotar (admin, coordinador), para
+   * que quien llama borre la clave en vez de dejar un filtro vacío que
+   * Prisma interpretaría como «tiene al menos una asignación».
+   */
+  private scopeSinExigirAsignacionActiva(
+    acotado: Prisma.ClienteWhereInput['asignacionesRuta'],
+  ): Prisma.ClienteWhereInput['asignacionesRuta'] | null {
+    const some = acotado?.some;
+    if (!some) return null;
+
+    /*
+     * `activa` se quita por nombre, y el resto del criterio se conserva tal
+     * cual. Reconstruirlo a mano aquí habría duplicado la regla de quién ve
+     * qué, que es exactamente la clase de copia que luego diverge.
+     */
+    const { activa: _activa, ...sinActiva } = some;
+    return { some: sinActiva };
+  }
+
+  /**
    * Scope para creación de crédito: el cobrador puede ver todos los clientes
    * disponibles (no eliminados, no en lista negra) igual que el supervisor.
    * Esto le permite asignar un crédito a cualquier cliente activo.
@@ -736,12 +764,46 @@ export class ClientsService {
        * Con `desde` se devuelve solo lo que cambió después de esa hora, y se
        * LEVANTA el filtro de borrados: un cliente eliminado en el servidor
        * tiene que llegar al teléfono para que lo quite de su copia.
+       *
+       * ── Lo que aquí NO se puede levantar ─────────────────────────────────
+       *
+       * Esta rama borraba también `asignacionesRuta`, que para un COBRADOR y
+       * un SUPERVISOR no es un filtro de conveniencia: es SU AUTORIZACIÓN. Sin
+       * él, el `where` quedaba en un solo `OR` de fechas y la consulta
+       * devolvía la cartera entera de la empresa.
+       *
+       * Y era el camino normal, no un caso raro: la primera sincronización es
+       * completa y respeta el scope, pero de la segunda en adelante todas
+       * llevan `desde`. O sea que a partir del segundo arranque la copia local
+       * de un cobrador se llenaba con nombres, documentos, teléfonos y
+       * direcciones de clientes que no son suyos.
+       *
+       * ── Por qué alguien lo borró, y qué se hace en su lugar ──────────────
+       *
+       * Porque el scope exige `activa: true`, y hay un caso donde eso estorba:
+       * al mover un cliente a otra ruta, su asignación vieja se desactiva, así
+       * que con `activa: true` el cliente desaparece del delta y el teléfono
+       * del cobrador anterior se queda con una copia vieja para siempre.
+       * (Archivar un cliente NO desactiva su asignación —`remove()` no toca
+       * `asignaciones_rutas`—, así que para los borrados el filtro nunca
+       * estorbaba.)
+       *
+       * La salida es relajar `activa`, no quitar el acotado: se sigue
+       * exigiendo que la asignación sea DE ESTE cobrador, activa o no. Los
+       * borrados llegan, los movidos llegan, y los de otra ruta no.
        */
       const desdeFecha = desde ? new Date(desde) : null;
       const esIncremental = Boolean(desdeFecha && !Number.isNaN(desdeFecha.getTime()));
       if (esIncremental) {
         delete (where as Record<string, unknown>).eliminadoEn;
-        delete (where as Record<string, unknown>).asignacionesRuta;
+        const scopeDeSincronizacion = this.scopeSinExigirAsignacionActiva(
+          where.asignacionesRuta,
+        );
+        if (scopeDeSincronizacion) {
+          where.asignacionesRuta = scopeDeSincronizacion;
+        } else {
+          delete (where as Record<string, unknown>).asignacionesRuta;
+        }
         (where as Record<string, unknown>).OR = [
           { actualizadoEn: { gt: desdeFecha } },
           { eliminadoEn: { gt: desdeFecha } },
@@ -836,6 +898,27 @@ export class ClientsService {
             nivelRiesgo: true,
             eliminadoEn: true,
             actualizadoEn: true,
+            /*
+             * La ruta tiene que viajar en el delta.
+             *
+             * La pantalla del cobrador sin conexión arma su jornada filtrando
+             * los clientes de su copia local por `rutaId`
+             * (`VistaCobrador`: `offlineClientes.filter(c => c.rutaId === miRuta.id)`).
+             * Este `select` no la traía, así que cada cliente que llegaba por
+             * un delta se guardaba sin ruta y DESAPARECÍA de la jornada: el
+             * cobrador se quedaba sin ese cliente justo cuando no tiene red
+             * para volver a bajarlo todo.
+             *
+             * Y hace falta que venga aunque el teléfono ya la tenga guardada,
+             * porque es el único modo de que un cambio de ruta se propague:
+             * con la copia local fusionando campos, sin este dato el cliente
+             * se quedaría en la ruta vieja para siempre.
+             */
+            asignacionesRuta: {
+              where: { activa: true },
+              select: { rutaId: true },
+              take: 1,
+            },
           },
           orderBy: { actualizadoEn: 'asc' },
           take: limit,
@@ -845,7 +928,20 @@ export class ClientsService {
         this.logger.log(
           `[Clients incremental] fin — ${clientes.length} registros en ${Date.now()-t0}ms, heap: ${Math.round(mem1.heapUsed/1024/1024)}MB RSS: ${Math.round(mem1.rss/1024/1024)}MB`,
         );
-        return { clientes };
+        /*
+         * `rutaId` plano, igual que en el listado completo.
+         *
+         * Devolverlo anidado en `asignacionesRuta[0].rutaId` dejaría dos
+         * formas distintas para el mismo campo según el endpoint, que es
+         * exactamente el error que ya costó varias pantallas leyendo el campo
+         * del otro sitio y un `|| 0` tragándose el `undefined`.
+         */
+        return {
+          clientes: clientes.map(({ asignacionesRuta, ...cliente }) => ({
+            ...cliente,
+            rutaId: asignacionesRuta[0]?.rutaId ?? null,
+          })),
+        };
       }
 
       // Obtener clientes con relaciones necesarias
