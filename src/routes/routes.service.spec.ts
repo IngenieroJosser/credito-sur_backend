@@ -340,6 +340,12 @@ describe('RoutesService role scoping', () => {
       registroVisita: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      // `cargarVisitas` suma el total de la deuda con un `groupBy` cuando el
+      // listado trae las cuotas acotadas por fecha. Aqui no se mira esa
+      // cifra: el doble solo tiene que existir.
+      cuota: {
+        groupBy: jest.fn().mockResolvedValue([]),
+      },
       pago: {
         findMany: jest.fn().mockResolvedValue([]),
       },
@@ -539,6 +545,12 @@ describe('RoutesService role scoping', () => {
       registroVisita: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      // `cargarVisitas` suma el total de la deuda con un `groupBy` cuando el
+      // listado trae las cuotas acotadas por fecha. Aqui no se mira esa
+      // cifra: el doble solo tiene que existir.
+      cuota: {
+        groupBy: jest.fn().mockResolvedValue([]),
+      },
       pago: {
         findMany: jest.fn().mockResolvedValue([]),
       },
@@ -626,6 +638,12 @@ describe('RoutesService role scoping', () => {
       ruta: {
         findMany: jest.fn().mockResolvedValue(rutas),
         count: jest.fn().mockResolvedValue(2),
+      },
+      // `cargarVisitas` suma el total de la deuda con un `groupBy` cuando el
+      // listado trae las cuotas acotadas por fecha. Aqui no se mira esa
+      // cifra: el doble solo tiene que existir.
+      cuota: {
+        groupBy: jest.fn().mockResolvedValue([]),
       },
       registroVisita: {
         findMany: jest.fn().mockResolvedValue([
@@ -965,6 +983,12 @@ describe('RoutesService role scoping', () => {
       registroVisita: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      // `cargarVisitas` suma el total de la deuda con un `groupBy` cuando el
+      // listado trae las cuotas acotadas por fecha. Aqui no se mira esa
+      // cifra: el doble solo tiene que existir.
+      cuota: {
+        groupBy: jest.fn().mockResolvedValue([]),
+      },
       pago: {
         findMany: jest.fn().mockResolvedValue([
           {
@@ -1057,6 +1081,12 @@ describe('RoutesService role scoping', () => {
       },
       registroVisita: {
         findMany: jest.fn().mockResolvedValue([]),
+      },
+      // `cargarVisitas` suma el total de la deuda con un `groupBy` cuando el
+      // listado trae las cuotas acotadas por fecha. Aqui no se mira esa
+      // cifra: el doble solo tiene que existir.
+      cuota: {
+        groupBy: jest.fn().mockResolvedValue([]),
       },
       pago: {
         findMany: jest.fn().mockResolvedValue([
@@ -1281,6 +1311,12 @@ describe('RoutesService role scoping', () => {
       registroVisita: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      // `cargarVisitas` suma el total de la deuda con un `groupBy` cuando el
+      // listado trae las cuotas acotadas por fecha. Aqui no se mira esa
+      // cifra: el doble solo tiene que existir.
+      cuota: {
+        groupBy: jest.fn().mockResolvedValue([]),
+      },
       aprobacion: {
         findMany: jest.fn().mockResolvedValue([
           {
@@ -1399,6 +1435,12 @@ describe('RoutesService role scoping', () => {
       },
       registroVisita: {
         findMany: jest.fn().mockResolvedValue([]),
+      },
+      // `cargarVisitas` suma el total de la deuda con un `groupBy` cuando el
+      // listado trae las cuotas acotadas por fecha. Aqui no se mira esa
+      // cifra: el doble solo tiene que existir.
+      cuota: {
+        groupBy: jest.fn().mockResolvedValue([]),
       },
       aprobacion: {
         findMany: jest.fn().mockResolvedValue([

@@ -3601,10 +3601,19 @@ export class RoutesService {
         const prestamosConCuotaObjetivo = prestamosOperativos.map(
           ({ prestamo, cuotaObjetivoBase }) => {
             const estadoRevision = getEstadoRevisionOperacion(prestamo);
-            const montoTotalCuotas = prestamo.cuotas.reduce(
-              (sum, c) => sum + Number(c.monto),
-              0,
-            );
+            /*
+             * El total de la deuda del crédito.
+             *
+             * Cuando las cuotas vienen acotadas por fecha -el camino del
+             * LISTADO, ver `cuotasHastaLaFecha`-, sumar el arreglo daría MENOS
+             * de lo que el cliente debe, porque faltan las cuotas futuras. En
+             * ese caso la cifra sale del `SUM` de la base, que es exacta. En el
+             * camino del cobrador, que trae todas las cuotas, no hay mapa y se
+             * suma el arreglo como siempre.
+             */
+            const montoTotalCuotas =
+              datos.totalCuotasPorPrestamo?.get(prestamo.id) ??
+              prestamo.cuotas.reduce((sum, c) => sum + Number(c.monto), 0);
             const cuotaObjetivo = {
               ...cuotaObjetivoBase,
               montoCuota: Number(

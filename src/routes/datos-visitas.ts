@@ -33,6 +33,70 @@ const CUOTA_PARA_EL_RESUMEN = {
   estado: true,
 } as const;
 
+/**
+ * Las cuotas que el LISTADO puede llegar a mirar: ninguna futura.
+ *
+ * ── Lo que mataba el proceso ──────────────────────────────────────────────
+ *
+ * Medido en el contenedor con los límites de Render (512 MB, 0,5 CPU) y el
+ * juego de pruebas (5 rutas, 5.000 clientes, 8.000 créditos, 168.000 cuotas):
+ * **`GET /routes` tiraba el proceso en la PRIMERA petición**, con
+ * `FATAL ERROR: Reached heap limit — JavaScript heap out of memory`. El cgroup
+ * estaba en 314 de 512 MB: no lo mató el contenedor, lo mató el tope de heap
+ * de V8, que sin configurar se queda en 259 MB.
+ *
+ * Contado con `pg_stat_user_tables` antes y después de UNA petición, para
+ * devolver 4 KB de listado:
+ *
+ *     cuotas ................ 168.000 filas
+ *     asignaciones_rutas ..... 10.000
+ *     Prestamo ................ 8.000
+ *     Cliente ................. 5.000
+ *     ───────────────────────────────
+ *     total ................. 191.489 filas
+ *
+ * Y no es la base: `explain (analyze)` las lee sin tocar disco. Es Prisma
+ * materializando 168.000 objetos.
+ *
+ * ── Por qué este filtro NO cambia nada de lo que se ve ────────────────────
+ *
+ * Se rastrearon los CUATRO lectores de `prestamo.cuotas` en el camino del
+ * listado, y ninguno mira una cuota futura:
+ *
+ *   1. `resolveCuotaObjetivoOperativa` → `isCuotaOperativaParaFechaRuta`, que
+ *      exige `fechaEfectiva <= fechaOperativa`. Su propio comentario lo dice:
+ *      la ruta de hoy arrastra lo que venció antes.
+ *   2. El respaldo de `proyectarVisitas`, que busca
+ *      `getCuotaFechaEfectivaKeyRuta(c) <= fechaKey`.
+ *   3. `moraDelListado`, que cuenta `estado !== 'PAGADA'` y
+ *      `fechaVencimiento < inicio del día`.
+ *   4. `montoTotalCuotas`, la suma de TODAS las cuotas del crédito. Este sí
+ *      las necesita todas, y por eso no se calcula ya sumando el arreglo: sale
+ *      de `totalCuotasPorPrestamo`, un `SUM` en la base que da la MISMA cifra
+ *      exacta sin traer una fila por cuota.
+ *
+ * El filtro es la UNIÓN de las dos fechas y no un `COALESCE`, a propósito: el
+ * lector 3 compara contra `fechaVencimiento` y los lectores 1 y 2 contra la
+ * fecha efectiva, que es la prórroga cuando existe. Con un `COALESCE` se
+ * perdería una cuota vencida cuya prórroga cae en el futuro, y esa es
+ * exactamente la que la mora tiene que contar.
+ *
+ * ── Lo medido después ─────────────────────────────────────────────────────
+ *
+ * De 168.000 cuotas a 62.400 (un 63% menos). Lo que NO se hizo, y por qué,
+ * sigue en el comentario de `cuotasSoloParaElResumen`: excluir las PAGADA
+ * cambiaría la cuota objetivo de un crédito ya pagado, y eso mueve cifras de
+ * dinero en pantalla.
+ */
+function cuotasHastaLaFecha(fin: Date) {
+  return {
+    OR: [
+      { fechaVencimiento: { lte: fin } },
+      { fechaVencimientoProrroga: { lte: fin } },
+    ],
+  };
+}
+
 export async function cargarVisitas(
   // `Prisma.TransactionClient` es el cliente SIN extender, y el de este
   // proyecto lleva la extension que intercepta las escrituras: con ese tipo,
@@ -204,6 +268,13 @@ export async function cargarVisitas(
                     ? {
                         orderBy: { fechaVencimiento: 'asc' },
                         select: CUOTA_PARA_EL_RESUMEN,
+                        /*
+                         * Solo las cuotas que el LISTADO puede llegar a mirar.
+                         * Ver `CUOTAS_HASTA_LA_FECHA` abajo: el total de la
+                         * deuda ya no se calcula sumando este arreglo, sino con
+                         * `totalCuotasPorPrestamo`.
+                         */
+                        where: cuotasHastaLaFecha(fFin),
                       }
                     : { orderBy: { fechaVencimiento: 'asc' } },
                 },
@@ -293,6 +364,48 @@ export async function cargarVisitas(
   const gastosRuta = new Map(gastos.map((g) => [g.rutaId, Number(g.monto)]));
   const clientesPorId = new Map(clientes.map((c) => [c.id, c]));
 
+  /**
+   * El total de la deuda de cada crédito, sumado en la base.
+   *
+   * Solo hace falta cuando las cuotas vienen acotadas por fecha (ver
+   * `cuotasHastaLaFecha`): el único lector que necesitaba TODAS las cuotas era
+   * la suma de `montoTotalDeuda`, y un `SUM` da la misma cifra exacta con una
+   * fila por crédito en vez de una por cuota. En el camino del cobrador, que
+   * trae todas las cuotas, el mapa no se calcula y la suma del arreglo sigue
+   * siendo la de siempre.
+   */
+  const totalCuotasPorPrestamo = opciones?.cuotasSoloParaElResumen
+    ? new Map(
+        (
+          await db.cuota.groupBy({
+            by: ['prestamoId'],
+            where: {
+              prestamoId: {
+                in: [
+                  ...new Set(
+                    asignaciones.flatMap((a) =>
+                      /*
+                       * `?.` a propósito, y medido: el recorrido de abajo
+                       * (`a.cliente.prestamos.filter`) es perezoso y vive
+                       * dentro del `try` por ruta de `proyectarRutas`, así que
+                       * una asignación sin cliente salía como aviso y las
+                       * demás rutas seguían. Esta consulta, en cambio, es
+                       * eager: sin la guarda, esa misma asignación tumbaba el
+                       * listado completo con un 500. Dos pruebas de
+                       * `routes.service.spec.ts` lo cazaron.
+                       */
+                      (a.cliente?.prestamos ?? []).map((p) => p.id),
+                    ),
+                  ),
+                ],
+              },
+            },
+            _sum: { monto: true },
+          })
+        ).map((fila) => [fila.prestamoId, Number(fila._sum.monto ?? 0)]),
+      )
+    : null;
+
   return (rutaId: string) => ({
     jornada: jornadaRuta.get(rutaId),
     pagosDeHoy: pagosRuta.get(rutaId) ?? [],
@@ -307,6 +420,7 @@ export async function cargarVisitas(
     })),
     reprogramacionesJornada,
     gastosFinal: gastosRuta.get(rutaId) ?? 0,
+    totalCuotasPorPrestamo,
     clienteRegularizado: (id: string) => {
       const c = clientesPorId.get(id);
       return (
