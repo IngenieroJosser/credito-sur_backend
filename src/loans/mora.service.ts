@@ -330,7 +330,9 @@ export class MoraService implements OnModuleInit {
         );
       })
       .catch((err) => {
-        this.logger.error(`❌ [MORA] Error al arranque: ${mensajeDeError(err)}`);
+        this.logger.error(
+          `❌ [MORA] Error al arranque: ${mensajeDeError(err)}`,
+        );
       });
     this.logger.log('⏰ [MORA] Procesando mora automática en background...');
   }
@@ -349,10 +351,32 @@ export class MoraService implements OnModuleInit {
     if (process.env.NODE_ENV !== 'production') return;
     try {
       const result = await this.procesarMoraAutomatica();
-      this.logger.log(
-        `[MORA] Corrida diaria: ${result.cuotasVencidas} cuotas vencidas, ` +
-          `${result.notificacionesEnviadas} notificaciones enviadas`,
-      );
+      /*
+       * Una corrida A MEDIAS no se puede ver igual que una completa.
+       *
+       * Los cinco pasos tienen su propio `try`, asi que un fallo no tumba el
+       * proceso: se apunta en `resultado.errores` y el siguiente paso sigue.
+       * Eso esta bien -que falle el nivel de riesgo no es razon para dejar las
+       * cuotas sin vencer-, pero `errores` no lo miraba NADIE: el endpoint lo
+       * devuelve y el cron lo tiraba. Visto en los registros de la prueba de
+       * carga: «Error en Paso 4: Connection terminated due to connection
+       * timeout» y, dos lineas mas abajo, «Fin» y el aviso a las pantallas
+       * para que refrescaran. Nada decia que el nivel de riesgo de los
+       * clientes se habia quedado sin actualizar ese dia.
+       */
+      if (result.errores.length) {
+        this.logger.error(
+          `[MORA] Corrida diaria INCOMPLETA (${result.errores.length} de 5 ` +
+            `pasos con error): ${result.errores.join(' | ')}. Lo que si se ` +
+            `hizo: ${result.cuotasVencidas} cuotas vencidas, ` +
+            `${result.notificacionesEnviadas} notificaciones enviadas`,
+        );
+      } else {
+        this.logger.log(
+          `[MORA] Corrida diaria: ${result.cuotasVencidas} cuotas vencidas, ` +
+            `${result.notificacionesEnviadas} notificaciones enviadas`,
+        );
+      }
     } catch (err) {
       this.logger.error(
         `[MORA] Error en la corrida diaria: ${mensajeDeError(err)}`,
@@ -374,11 +398,16 @@ export class MoraService implements OnModuleInit {
    */
   async procesarMoraAutomatica(): Promise<ResultadoProcesarMora> {
     if (this.procesando) {
-      this.logger.warn('[MORA] Ya hay un proceso de mora en curso. Se omite esta ejecución.');
+      this.logger.warn(
+        '[MORA] Ya hay un proceso de mora en curso. Se omite esta ejecución.',
+      );
       return {
-        cuotasVencidas: 0, prestamosEnMoraActualizados: 0,
-        prestamosActivosRecuperados: 0, clientesRiesgoActualizado: 0,
-        notificacionesEnviadas: 0, errores: ['Ejecución omitida: proceso ya en curso'],
+        cuotasVencidas: 0,
+        prestamosEnMoraActualizados: 0,
+        prestamosActivosRecuperados: 0,
+        clientesRiesgoActualizado: 0,
+        notificacionesEnviadas: 0,
+        errores: ['Ejecución omitida: proceso ya en curso'],
         procesadoEn: formatBogotaOffsetIso(new Date()),
       };
     }
@@ -399,7 +428,7 @@ export class MoraService implements OnModuleInit {
     const memInicio = process.memoryUsage();
     this.logger.log(
       `[MORA] Inicio — heap: ${Math.round(memInicio.heapUsed / 1024 / 1024)} MB / ` +
-      `${Math.round(memInicio.heapTotal / 1024 / 1024)} MB, RSS: ${Math.round(memInicio.rss / 1024 / 1024)} MB`,
+        `${Math.round(memInicio.heapTotal / 1024 / 1024)} MB, RSS: ${Math.round(memInicio.rss / 1024 / 1024)} MB`,
     );
     // snapRss por paso: identifica cuál paso produce el incremento de RSS anónimo
     // observado (224 → 466 MB en 13 segundos según logs de Render)
@@ -477,7 +506,9 @@ export class MoraService implements OnModuleInit {
         data: { estado: 'ACTIVO' },
       });
       resultado.prestamosActivosRecuperados = paso3.count;
-      this.logger.log(`[MORA] Paso 3: ${paso3.count} préstamos recuperados → ACTIVO`);
+      this.logger.log(
+        `[MORA] Paso 3: ${paso3.count} préstamos recuperados → ACTIVO`,
+      );
     } catch (err) {
       resultado.errores.push(`Paso 3: ${mensajeDeError(err)}`);
       this.logger.error('[MORA] Error en Paso 3:', mensajeDeError(err));
@@ -588,16 +619,22 @@ export class MoraService implements OnModuleInit {
             const esNuevoEnMora =
               nivelNumericoAnterior === 1 && nuevoNivelNumerico > 1;
             const cambioRiesgo = cliente.nivelRiesgo !== nuevoNivelPrisma;
-            const cambioNivelMora = nivelNumericoAnterior !== nuevoNivelNumerico;
+            const cambioNivelMora =
+              nivelNumericoAnterior !== nuevoNivelNumerico;
 
             if (cambioRiesgo || cambioNivelMora) {
               await this.prisma.cliente.update({
                 where: { id: cliente.id },
                 data: {
                   ...(cambioRiesgo
-                    ? { nivelRiesgo: nuevoNivelPrisma, ultimaActualizacionRiesgo: new Date() }
+                    ? {
+                        nivelRiesgo: nuevoNivelPrisma,
+                        ultimaActualizacionRiesgo: new Date(),
+                      }
                     : {}),
-                  ...(cambioNivelMora ? { nivelMoraNotificado: nuevoNivelNumerico } : {}),
+                  ...(cambioNivelMora
+                    ? { nivelMoraNotificado: nuevoNivelNumerico }
+                    : {}),
                 },
               });
               if (cambioRiesgo) resultado.clientesRiesgoActualizado++;
@@ -614,8 +651,12 @@ export class MoraService implements OnModuleInit {
               const mensajeNotif =
                 `${nombreCliente} (C.C. ${cliente.dni}) tiene ${diasMoraMax} día${diasMoraMax !== 1 ? 's' : ''} en mora` +
                 ` y está en nivel ${nuevaEtiqueta}.` +
-                (ruta ? ` Ruta: ${ruta.nombre} (${ruta.zona}).` : ' Sin ruta asignada.') +
-                (cobrador ? ` Cobrador: ${cobrador.nombres} ${cobrador.apellidos}.` : '');
+                (ruta
+                  ? ` Ruta: ${ruta.nombre} (${ruta.zona}).`
+                  : ' Sin ruta asignada.') +
+                (cobrador
+                  ? ` Cobrador: ${cobrador.nombres} ${cobrador.apellidos}.`
+                  : '');
 
               const metadataNotif = {
                 clienteId: cliente.id,
@@ -628,7 +669,9 @@ export class MoraService implements OnModuleInit {
                 rutaNombre: ruta?.nombre,
                 rutaZona: ruta?.zona,
                 cobradorId: cobrador?.id,
-                cobradorNombre: cobrador ? `${cobrador.nombres} ${cobrador.apellidos}` : null,
+                cobradorNombre: cobrador
+                  ? `${cobrador.nombres} ${cobrador.apellidos}`
+                  : null,
               };
 
               try {
@@ -642,7 +685,9 @@ export class MoraService implements OnModuleInit {
                 });
                 resultado.notificacionesEnviadas++;
               } catch (err) {
-                this.logger.warn(`[MORA] Error notif interna cliente ${cliente.id}: ${mensajeDeError(err)}`);
+                this.logger.warn(
+                  `[MORA] Error notif interna cliente ${cliente.id}: ${mensajeDeError(err)}`,
+                );
               }
 
               if (cobrador?.id) {
@@ -660,7 +705,9 @@ export class MoraService implements OnModuleInit {
                   });
                   resultado.notificacionesEnviadas++;
                 } catch (err) {
-                  this.logger.warn(`[MORA] Error notif cobrador ${cobrador.id}: ${mensajeDeError(err)}`);
+                  this.logger.warn(
+                    `[MORA] Error notif cobrador ${cobrador.id}: ${mensajeDeError(err)}`,
+                  );
                 }
               }
 
@@ -668,12 +715,25 @@ export class MoraService implements OnModuleInit {
                 await this.pushService.sendPushNotification({
                   title: tituloNotif,
                   body: mensajeNotif,
-                  roleFilter: ['ADMIN', 'SUPER_ADMINISTRADOR', 'COORDINADOR', 'SUPERVISOR'],
-                  data: { type: 'MORA_NIVEL', clienteId: cliente.id, etiqueta: nuevaEtiqueta, diasEnMora: diasMoraMax, rutaNombre: ruta?.nombre ?? null },
+                  roleFilter: [
+                    'ADMIN',
+                    'SUPER_ADMINISTRADOR',
+                    'COORDINADOR',
+                    'SUPERVISOR',
+                  ],
+                  data: {
+                    type: 'MORA_NIVEL',
+                    clienteId: cliente.id,
+                    etiqueta: nuevaEtiqueta,
+                    diasEnMora: diasMoraMax,
+                    rutaNombre: ruta?.nombre ?? null,
+                  },
                 });
                 resultado.notificacionesEnviadas++;
               } catch (err) {
-                this.logger.warn(`[MORA] Error push admins: ${mensajeDeError(err)}`);
+                this.logger.warn(
+                  `[MORA] Error push admins: ${mensajeDeError(err)}`,
+                );
               }
 
               if (cobrador?.id) {
@@ -682,21 +742,30 @@ export class MoraService implements OnModuleInit {
                     title: tituloNotif,
                     body: `${nombreCliente} lleva ${diasMoraMax} días sin pagar. Nivel: ${nuevaEtiqueta}. Gestiona el cobro hoy.`,
                     userId: cobrador.id,
-                    data: { type: 'MORA_NIVEL', clienteId: cliente.id, etiqueta: nuevaEtiqueta, diasEnMora: diasMoraMax },
+                    data: {
+                      type: 'MORA_NIVEL',
+                      clienteId: cliente.id,
+                      etiqueta: nuevaEtiqueta,
+                      diasEnMora: diasMoraMax,
+                    },
                   });
                   resultado.notificacionesEnviadas++;
                 } catch (err) {
-                  this.logger.warn(`[MORA] Error push cobrador ${cobrador.id}: ${mensajeDeError(err)}`);
+                  this.logger.warn(
+                    `[MORA] Error push cobrador ${cobrador.id}: ${mensajeDeError(err)}`,
+                  );
                 }
               }
 
               this.logger.log(
                 `[MORA] 🔔 Notificado: ${nombreCliente} → ${nuevaEtiqueta} (${diasMoraMax} días)` +
-                (ruta ? ` | Ruta: ${ruta.nombre}` : ''),
+                  (ruta ? ` | Ruta: ${ruta.nombre}` : ''),
               );
             }
           } catch (err) {
-            resultado.errores.push(`Cliente ${cliente.id}: ${mensajeDeError(err)}`);
+            resultado.errores.push(
+              `Cliente ${cliente.id}: ${mensajeDeError(err)}`,
+            );
           }
         }
 
@@ -712,7 +781,9 @@ export class MoraService implements OnModuleInit {
          */
         const httpActivas = this.metricas ? this.metricas.httpActuales : 0;
         if (httpActivas > 0) {
-          this.logger.log(`[MORA] ${httpActivas} HTTP activas — esperando 200ms antes del siguiente lote`);
+          this.logger.log(
+            `[MORA] ${httpActivas} HTTP activas — esperando 200ms antes del siguiente lote`,
+          );
           await new Promise((r) => setTimeout(r, 200));
         }
       }
@@ -778,9 +849,15 @@ export class MoraService implements OnModuleInit {
     }
 
     const memFin = process.memoryUsage();
+    // «Fin» a secas se lee como «termino bien». Si algun paso fallo, lo dice
+    // aqui tambien: este es el renglon que se busca en los registros cuando se
+    // pregunta si la mora de anoche corrio.
+    const comoAcabo = resultado.errores.length
+      ? `Fin CON ${resultado.errores.length} ERROR(ES) — ${resultado.errores.join(' | ')}`
+      : 'Fin';
     this.logger.log(
-      `[MORA] Fin — heap: ${Math.round(memFin.heapUsed / 1024 / 1024)} MB / ` +
-      `${Math.round(memFin.heapTotal / 1024 / 1024)} MB, RSS: ${Math.round(memFin.rss / 1024 / 1024)} MB`,
+      `[MORA] ${comoAcabo} — heap: ${Math.round(memFin.heapUsed / 1024 / 1024)} MB / ` +
+        `${Math.round(memFin.heapTotal / 1024 / 1024)} MB, RSS: ${Math.round(memFin.rss / 1024 / 1024)} MB`,
     );
     this.metricas.snapRss('mora-fin');
 
