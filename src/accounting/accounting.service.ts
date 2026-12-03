@@ -1680,16 +1680,31 @@ export class AccountingService {
             : sum,
         0,
       );
-      const resultadoEgresosCostos = entry.lines.reduce(
-        (sum: number, line) =>
-          String(line.accountCode || '').startsWith('4.') ||
-          String(line.accountCode || '').startsWith('5.')
-            ? sum +
-              Number(line.debitAmount || 0) -
-              Number(line.creditAmount || 0)
-            : sum,
-        0,
-      );
+      /*
+       * ── Los componentes, por separado y además del neto ────────────────
+       *
+       * `impactoResultado` es un neto, y un neto esconde de qué está hecho:
+       * una venta de artículo reconoce INGRESO (3.4) y COSTO (5.1) en el mismo
+       * asiento, y al restarlos sólo queda el margen. La pantalla, que además
+       * recibía una sola `accountCode` -la primera 3.x que encontrara-,
+       * clasificaba el asiento entero como ingreso y el costo desaparecía: no
+       * faltaba de la utilidad, pero no había dónde leerlo.
+       *
+       * Así que el movimiento lleva los tres componentes. `impactoResultado`
+       * se queda igual, calculado a partir de ellos, para no mover el suelo a
+       * lo que ya lo consume: `direction`, las tarjetas y los reportes.
+       */
+      const sumaPorPrefijo = (prefijo: string, debeMenosHaber: boolean) =>
+        entry.lines.reduce((sum: number, line) => {
+          if (!String(line.accountCode || '').startsWith(prefijo)) return sum;
+          const debe = Number(line.debitAmount || 0);
+          const haber = Number(line.creditAmount || 0);
+          return sum + (debeMenosHaber ? debe - haber : haber - debe);
+        }, 0);
+
+      const costoDeVentas = sumaPorPrefijo('5.', true);
+      const gastosOperativos = sumaPorPrefijo('4.', true);
+      const resultadoEgresosCostos = gastosOperativos + costoDeVentas;
       const impactoResultado = resultadoIngresos - resultadoEgresosCostos;
       const cuentaPrincipal =
         (entry.referenceType === 'AJUSTE' && impactoCaja !== 0
@@ -1726,6 +1741,17 @@ export class AccountingService {
                 : 'OUT',
         impactoCaja,
         impactoResultado,
+        /*
+         * El desglose del neto de arriba. Un asiento de venta de artículo
+         * trae `ingresos` y `costoDeVentas` a la vez, y así la pantalla puede
+         * enseñar los dos en vez de quedarse con la clasificación de la
+         * cuenta principal.
+         */
+        resultado: {
+          ingresos: resultadoIngresos,
+          costoDeVentas,
+          gastosOperativos,
+        },
         accountCode: cuentaPrincipal?.accountCode || null,
         accountName:
           cuentaPrincipal?.account?.name ||
