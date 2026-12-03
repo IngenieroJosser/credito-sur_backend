@@ -64,6 +64,15 @@ COPY --from=builder /app/src/prisma/schema.prisma ./src/prisma/schema.prisma
 COPY prisma.config.ts ./
 COPY package.json ./
 
+# La carpeta de respaldos, escribible por el usuario sin privilegios.
+#
+# `BACKUP_DIR` cae por omision en `<cwd>/backups`, o sea `/app/backups`, y
+# `/app` es de root mientras el proceso corre como `credisur`. Medido:
+# `POST /backup/run` devolvia 500 con «EACCES: permission denied, mkdir
+# '/app/backups'» antes de empezar, y de paso dejaba la fila del respaldo en
+# `EN_PROCESO`, que bloqueaba todos los intentos siguientes.
+RUN mkdir -p /app/backups && chown credisur:credisur /app/backups
+
 USER credisur
 
 # El arranque corre migraciones y luego el servidor directamente con node

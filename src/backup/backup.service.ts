@@ -181,13 +181,64 @@ export class BackupService {
       throw new BadRequestException('DATABASE_URL no está configurada');
     }
 
+    /*
+     * El candado, con fecha de caducidad.
+     *
+     * ── Lo que pasaba ─────────────────────────────────────────────────────
+     *
+     * Esta consulta buscaba cualquier fila `EN_PROCESO`, sin mirar de cuándo
+     * era. Una fila que se queda así -porque el proceso murió a mitad, o
+     * porque falló antes de entrar al `try` que la marca- bloquea el respaldo
+     * PARA SIEMPRE, y desde la aplicación no hay forma de desatascarlo: hay
+     * que entrar a la base a mano.
+     *
+     * Visto los dos: con `BACKUP_DIR` apuntando a una carpeta no escribible,
+     * el `mkdir` fallaba fuera del `try` y dejaba la fila puesta; y el camino
+     * del Excel agota el heap y mata el proceso a los 23 segundos, que deja
+     * la fila igual.
+     *
+     * ── Por qué una hora ──────────────────────────────────────────────────
+     *
+     * Medido: el respaldo de la base de prueba (168.000 cuotas, 64.000 pagos)
+     * muere a los 23 segundos; cuando no muere, es cuestión de minutos. Una
+     * hora es dos órdenes de magnitud por encima, así que no puede cortar un
+     * respaldo que de verdad esté corriendo, y a la vez desatasca solo el
+     * candado de un proceso que ya no existe.
+     *
+     * El de menos de una hora SIGUE bloqueando: dos respaldos a la vez
+     * escriben el mismo archivo y se pisan.
+     */
+    const HORA_MS = 60 * 60 * 1000;
     const running = await this.prisma.backupRun.findFirst({
-      where: { estado: 'EN_PROCESO' },
+      where: {
+        estado: 'EN_PROCESO',
+        startedAt: { gte: new Date(Date.now() - HORA_MS) },
+      },
       orderBy: { startedAt: 'desc' },
     });
 
     if (running) {
       throw new ConflictException('Ya hay un backup en ejecución');
+    }
+
+    // Y las que quedaron colgadas se cierran, para que el historial no diga
+    // que hay un respaldo corriendo desde hace tres días.
+    const colgadas = await this.prisma.backupRun.updateMany({
+      where: {
+        estado: 'EN_PROCESO',
+        startedAt: { lt: new Date(Date.now() - HORA_MS) },
+      },
+      data: {
+        estado: 'FALLIDO',
+        finishedAt: new Date(),
+        error:
+          'Quedó EN_PROCESO más de una hora: el proceso que lo inició ya no existe.',
+      },
+    });
+    if (colgadas.count) {
+      this.logger.warn(
+        `[backup] ${colgadas.count} respaldo(s) quedaron colgados y se cerraron como FALLIDO`,
+      );
     }
 
     const startedAt = new Date();
@@ -201,12 +252,16 @@ export class BackupService {
     });
 
     const filePath = this.buildBackupFilePath(run.id);
-    await this.ensureDir(dirname(filePath));
-
     const excelPath = this.buildExcelFilePath(run.id);
-    await this.ensureDir(dirname(excelPath));
 
     try {
+      // Crear las carpetas va DENTRO del `try`. Estaba fuera, y por eso un
+      // `EACCES` sobre la carpeta de respaldos dejaba la fila `EN_PROCESO` sin
+      // cerrar: el `catch` que la marca como FALLIDO ni se ejecutaba. Calcular
+      // las rutas sí va fuera, porque el `catch` las nombra.
+      await this.ensureDir(dirname(filePath));
+      await this.ensureDir(dirname(excelPath));
+
       const startedMs = Date.now();
 
       const dumpStartedMs = Date.now();
