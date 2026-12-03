@@ -23,11 +23,7 @@ import {
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
 import { ConfiguracionService } from '../configuracion/configuracion.service';
-import {
-  EstadoAprobacion,
-  NivelRiesgo,
-  RolUsuario,
-} from '@prisma/client';
+import { EstadoAprobacion, NivelRiesgo, RolUsuario } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { Prisma } from '@prisma/client';
 import { generarPDFClientes } from '../templates/exports/clientes.template';
@@ -159,7 +155,8 @@ export class ClientsService {
   ) {}
 
   async create(createClientDto: CreateClientDto) {
-    if (!createClientDto.creadoPorId) throw new UnauthorizedException('Usuario autenticado requerido');
+    if (!createClientDto.creadoPorId)
+      throw new UnauthorizedException('Usuario autenticado requerido');
     // Validar si ya existe un cliente con ese documento
     const clienteExistente = await this.prisma.cliente.findFirst({
       where: { dni: createClientDto.dni },
@@ -180,7 +177,6 @@ export class ClientsService {
     // Generar código único (simple por ahora)
     const count = await this.prisma.cliente.count();
     const codigo = `C-${(count + 1).toString().padStart(4, '0')}`;
-
 
     // Extraer campos que no están en el modelo Cliente o necesitan mapeo
     const {
@@ -683,6 +679,42 @@ export class ClientsService {
     `;
   }
 
+  /**
+   * Los ids de los clientes que este actor PUEDE tener en su copia local.
+   *
+   * ── Por qué hace falta ────────────────────────────────────────────────────
+   *
+   * El delta (`?desde=`) solo sabe decir dos cosas: «esto cambió» y «esto se
+   * borró» (`eliminadoEn`). Hay un tercer caso que no cubre y que es de
+   * aislamiento, no de comodidad: **un registro puede dejar de estar
+   * autorizado sin haber sido borrado**. Un cliente que se reasigna a otra
+   * ruta sale del alcance del cobrador anterior, deja de aparecer en su delta
+   * —porque ya no está en su scope— y nunca se borra, así que su nombre, su
+   * dirección, su teléfono y su deuda se quedan en ese dispositivo para
+   * siempre.
+   *
+   * Y no basta con que el servidor avise de las bajas: cuando se cambia el
+   * cobrador de una ruta, las filas de `asignaciones_rutas` pasan a apuntar al
+   * NUEVO cobrador (`routes.service.ts`, al actualizar `cobradorId`), así que
+   * del anterior no queda rastro que consultar. La única comprobación fiable
+   * es al revés: que el dispositivo pregunte qué le corresponde y borre todo
+   * lo demás.
+   *
+   * Se devuelven solo ids, con el mismo `collectorClientScope` que gobierna
+   * todas las demás lecturas, para que no haya dos definiciones de alcance.
+   */
+  async idsAutorizados(actor?: { id?: string; rol?: RolUsuario } | null) {
+    const filas = await this.prisma.cliente.findMany({
+      where: { eliminadoEn: null, ...this.collectorClientScope(actor) },
+      select: { id: true },
+    });
+    return {
+      ids: filas.map((c) => c.id),
+      total: filas.length,
+      generadoEn: new Date().toISOString(),
+    };
+  }
+
   async getAllClients(
     filters: {
       nivelRiesgo?: string;
@@ -723,7 +755,7 @@ export class ClientsService {
     const mem0 = process.memoryUsage();
     try {
       this.logger.log(
-        `[Clients] inicio — RSS=${Math.round(mem0.rss/1024/1024)}MB heap=${Math.round(mem0.heapUsed/1024/1024)}MB filtros=${JSON.stringify(filters)}`,
+        `[Clients] inicio — RSS=${Math.round(mem0.rss / 1024 / 1024)}MB heap=${Math.round(mem0.heapUsed / 1024 / 1024)}MB filtros=${JSON.stringify(filters)}`,
       );
 
       const {
@@ -741,8 +773,8 @@ export class ClientsService {
       // Una sola petición sin paginación con 10.000 clientes sube el RSS
       // en +191 MB; con 5 simultáneas supera el límite de 512 MB de Render.
       const limit = Math.min(Math.max(1, Number(limitRaw) || 100), 200);
-      const page  = Math.max(1, Number(pageRaw) || 1);
-      const skip  = (page - 1) * limit;
+      const page = Math.max(1, Number(pageRaw) || 1);
+      const skip = (page - 1) * limit;
 
       // Construir filtros de forma segura.
       // En contexto de creación de crédito el cobrador usa el scope amplio
@@ -793,7 +825,9 @@ export class ClientsService {
        * borrados llegan, los movidos llegan, y los de otra ruta no.
        */
       const desdeFecha = desde ? new Date(desde) : null;
-      const esIncremental = Boolean(desdeFecha && !Number.isNaN(desdeFecha.getTime()));
+      const esIncremental = Boolean(
+        desdeFecha && !Number.isNaN(desdeFecha.getTime()),
+      );
       if (esIncremental) {
         delete (where as Record<string, unknown>).eliminadoEn;
         const scopeDeSincronizacion = this.scopeSinExigirAsignacionActiva(
@@ -866,7 +900,9 @@ export class ClientsService {
           },
           {
             codigo: {
-              contains: esReferenciaClienteRegistrado(searchTerm.toUpperCase()) ? searchTerm.slice(4) : searchTerm,
+              contains: esReferenciaClienteRegistrado(searchTerm.toUpperCase())
+                ? searchTerm.slice(4)
+                : searchTerm,
               mode: 'insensitive',
             },
           },
@@ -882,7 +918,7 @@ export class ClientsService {
         const t0 = Date.now();
         const mem0 = process.memoryUsage();
         this.logger.log(
-          `[Clients incremental] inicio — heap: ${Math.round(mem0.heapUsed/1024/1024)}MB RSS: ${Math.round(mem0.rss/1024/1024)}MB`,
+          `[Clients incremental] inicio — heap: ${Math.round(mem0.heapUsed / 1024 / 1024)}MB RSS: ${Math.round(mem0.rss / 1024 / 1024)}MB`,
         );
         const clientes = await this.prisma.cliente.findMany({
           where,
@@ -926,7 +962,7 @@ export class ClientsService {
         });
         const mem1 = process.memoryUsage();
         this.logger.log(
-          `[Clients incremental] fin — ${clientes.length} registros en ${Date.now()-t0}ms, heap: ${Math.round(mem1.heapUsed/1024/1024)}MB RSS: ${Math.round(mem1.rss/1024/1024)}MB`,
+          `[Clients incremental] fin — ${clientes.length} registros en ${Date.now() - t0}ms, heap: ${Math.round(mem1.heapUsed / 1024 / 1024)}MB RSS: ${Math.round(mem1.rss / 1024 / 1024)}MB`,
         );
         /*
          * `rutaId` plano, igual que en el listado completo.
@@ -1117,7 +1153,11 @@ export class ClientsService {
               FROM dias_por_cliente
             `)
           : Promise.resolve([
-              { sin_mora: BigInt(0), riesgo_medio: BigInt(0), alto_riesgo: BigInt(0) },
+              {
+                sin_mora: BigInt(0),
+                riesgo_medio: BigInt(0),
+                alto_riesgo: BigInt(0),
+              },
             ]),
       ]);
 
@@ -1432,9 +1472,9 @@ export class ClientsService {
            *   riesgoMedio → 1-4 días
            *   altoRiesgo  → ≥ 5 días
            */
-          sinMora: Number((estadisticasMora[0]?.sin_mora) ?? 0),
-          riesgoMedio: Number((estadisticasMora[0]?.riesgo_medio) ?? 0),
-          altoRiesgo: Number((estadisticasMora[0]?.alto_riesgo) ?? 0),
+          sinMora: Number(estadisticasMora[0]?.sin_mora ?? 0),
+          riesgoMedio: Number(estadisticasMora[0]?.riesgo_medio ?? 0),
+          altoRiesgo: Number(estadisticasMora[0]?.alto_riesgo ?? 0),
         },
         paginacion: {
           total: totalFiltrado || 0,
@@ -1445,7 +1485,7 @@ export class ClientsService {
       };
       const mem1 = process.memoryUsage();
       this.logger.log(
-        `[Clients] fin — ${todosLosClientes.length} clientes en ${Date.now()-tInicio}ms, RSS=${Math.round(mem1.rss/1024/1024)}MB heap=${Math.round(mem1.heapUsed/1024/1024)}MB delta-rss=+${Math.round((mem1.rss-mem0.rss)/1024/1024)}MB`,
+        `[Clients] fin — ${todosLosClientes.length} clientes en ${Date.now() - tInicio}ms, RSS=${Math.round(mem1.rss / 1024 / 1024)}MB heap=${Math.round(mem1.heapUsed / 1024 / 1024)}MB delta-rss=+${Math.round((mem1.rss - mem0.rss) / 1024 / 1024)}MB`,
       );
       return resultado;
     } catch (error) {
@@ -1602,7 +1642,8 @@ export class ClientsService {
 
   async createClient(data: CreateClientDto) {
     const solicitadoPorId = data.creadoPorId;
-    if (!solicitadoPorId) throw new UnauthorizedException('Usuario autenticado requerido');
+    if (!solicitadoPorId)
+      throw new UnauthorizedException('Usuario autenticado requerido');
     try {
       const idempotencyKey =
         data.idempotencyKey?.toString().trim() || undefined;
@@ -1643,7 +1684,6 @@ export class ClientsService {
 
         // Si fue rechazado (y quedó archivado), permitimos reintento: restaurar + nueva aprobación
         if (clienteExistente.estadoAprobacion === 'RECHAZADO') {
-
           const solicitante = await this.prisma.usuario.findUnique({
             where: { id: solicitadoPorId },
             select: { id: true, rol: true },
@@ -1809,7 +1849,6 @@ export class ClientsService {
           `El cliente con documento ${data.dni} ya existe pero está archivado. Restáuralo desde la sección de Archivados.`,
         );
       }
-
 
       const solicitante = await this.prisma.usuario.findUnique({
         where: { id: solicitadoPorId },

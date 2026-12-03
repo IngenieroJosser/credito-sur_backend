@@ -118,6 +118,29 @@ export class ClientsController {
   }
 
   /**
+   * GET /clients/ids-autorizados
+   *
+   * Los ids que este actor puede tener en su copia local. La copia offline lo
+   * usa para BORRAR lo que dejo de estar autorizado sin haber sido borrado
+   * —un cliente reasignado a otra ruta—, que el delta no sabe comunicar.
+   *
+   * Va ANTES de `@Get(':id')`, o Nest lo tomaria como un id de cliente.
+   */
+  @Get('ids-autorizados')
+  @Roles(
+    RolUsuario.SUPER_ADMINISTRADOR,
+    RolUsuario.ADMIN,
+    RolUsuario.COORDINADOR,
+    RolUsuario.SUPERVISOR,
+    RolUsuario.COBRADOR,
+    RolUsuario.CONTADOR,
+    RolUsuario.PUNTO_DE_VENTA,
+  )
+  async getIdsAutorizados(@Request() req: RequestConUsuario) {
+    return this.clientsService.idsAutorizados(req.user);
+  }
+
+  /**
    * GET /clients/export?format=excel|pdf
    * Exporta el listado completo de clientes con filtros opcionales.
    * IMPORTANTE: Esta ruta debe estar ANTES de @Get(':id') para evitar conflictos.
@@ -203,7 +226,8 @@ export class ClientsController {
     @Body() body: CreateClientDto,
     @Request() req: RequestConUsuario,
   ) {
-    if (!req.user?.id) throw new UnauthorizedException('Usuario autenticado requerido');
+    if (!req.user?.id)
+      throw new UnauthorizedException('Usuario autenticado requerido');
     return this.clientsService.createClient({
       ...body,
       creadoPorId: req.user.id,
