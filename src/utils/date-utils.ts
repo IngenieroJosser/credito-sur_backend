@@ -312,11 +312,20 @@ export function calculateDateRange(
  * texto de un asiento contable, y corregir registros pasados es peor que un
  * numero mal separado.
  */
+/*
+ * En el ambito del modulo como los demas. No por rendimiento: los 13 sitios
+ * que la llaman lo hacen una vez cada uno, para la descripcion de un asiento,
+ * y ninguno esta en un bucle; cambiarlo no mueve ninguna cifra. Es para que la
+ * centinela de `fechas-sin-formateador-por-llamada.spec.ts` no necesite una
+ * excepcion precisamente en este archivo, que es donde vive la regla.
+ */
+const FMT_PESOS = new Intl.NumberFormat('es-CO', {
+  style: 'currency',
+  currency: 'COP',
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0,
+});
+
 export function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat('es-CO', {
-    style: 'currency',
-    currency: 'COP',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(Number.isFinite(amount) ? amount : 0);
+  return FMT_PESOS.format(Number.isFinite(amount) ? amount : 0);
 }

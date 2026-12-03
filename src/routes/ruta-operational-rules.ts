@@ -117,6 +117,34 @@ const nonOperativePrestamoStates = new Set([
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
+ * El formateador de la clave de dia, UNA vez para todo el proceso.
+ *
+ * ── Lo que costaba construirlo en cada llamada ────────────────────────────
+ *
+ * `toBogotaDayKey` lo construia dentro, y se llama desde el comparador de un
+ * `sort` sobre las cuotas de cada credito. Medido con 100.000 llamadas:
+ *
+ *     construido en cada llamada    7.176 ms    RSS +1.569 MB   heap +20 MB
+ *     reutilizado                     105 ms    RSS     +0 MB   heap  +5 MB
+ *
+ * 68 veces mas lento, y la memoria es NATIVA (de ICU): no esta en el heap de
+ * JS, asi que no la recoge el GC ni la ve `heapUsed`. De ahi venia el OOM de
+ * `GET /routes` -1.050 MB por ruta, con el heap quieto en 200- y buena parte
+ * de sus cuatro segundos. `--max-old-space-size` no podia arreglarlo porque el
+ * heap nunca fue el problema.
+ *
+ * El mismo aviso esta escrito en `src/utils/date-utils.ts`, donde ya se
+ * centralizo por este motivo; esta copia se quedo fuera porque la centinela
+ * `fechas-sin-formateador-por-llamada.spec.ts` solo miraba `src/utils/`.
+ */
+const FMT_CLAVE_DIA_BOGOTA = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Bogota',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/**
  * Convierte cualquier fecha a la clave `YYYY-MM-DD` del dia en Bogota.
  *
  * Toda la operacion se compara por clave de dia y no por `Date`: el servidor
@@ -158,12 +186,7 @@ const toBogotaDayKey = (value: unknown): string => {
     return '9999-12-31';
   }
 
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Bogota',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(date);
+  return FMT_CLAVE_DIA_BOGOTA.format(date);
 };
 
 /**

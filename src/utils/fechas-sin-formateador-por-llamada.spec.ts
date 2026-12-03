@@ -124,3 +124,145 @@ describe('las fechas de Bogotá no construyen un formateador por llamada', () =>
     expect(getBogotaWeekday(unDia)).toBe(3);
   });
 });
+
+/**
+ * ── Y que la centinela mire TODO el backend (2026-12-03) ──────────────────
+ *
+ * La de arriba solo leia `date-utils.ts`. Mientras tanto
+ * `src/routes/ruta-operational-rules.ts` tenia su propia copia de
+ * `toBogotaDayKey` con el formateador construido DENTRO, y se llama desde el
+ * comparador de un `sort` sobre las cuotas de cada credito: unas 100.000 veces
+ * por ruta del listado.
+ *
+ * Lo que costaba, medido con 100.000 llamadas:
+ *
+ *     construido en cada llamada    7.176 ms    RSS +1.569 MB   heap +20 MB
+ *     reutilizado                     105 ms    RSS     +0 MB   heap  +5 MB
+ *
+ * Esa memoria es de ICU, o sea NATIVA: no esta en el heap de JS, no la ve
+ * `heapUsed` y no la recoge el GC. Por eso `GET /routes` mataba el contenedor
+ * con el heap quieto en 200 MB, y por eso subir `--max-old-space-size` no
+ * cambiaba nada. Medido en el contenedor: +1.050 MB por ruta proyectada.
+ *
+ * La leccion no es el arreglo, es el alcance: una centinela que mira un solo
+ * archivo no vigila una regla, vigila un archivo.
+ */
+describe('ningun formateador se construye por llamada en todo el backend', () => {
+  /**
+   * Los sitios donde construirlo en cada llamada NO cambia ningun resultado,
+   * con las llamadas CONTADAS. Si uno de estos entra alguna vez en un bucle,
+   * hay que sacarlo de aqui y subirlo al modulo.
+   *
+   * Contado leyendo los sitios de llamada, no una traza de produccion: eso es
+   * el limite de esta medicion.
+   */
+  const CONSENTIDOS: Record<string, string> = {
+    'src/payments/payments.service.ts':
+      'isDomingoBogota: 1 llamada por registro de pago',
+    'src/routes/routes.service.ts':
+      'isDomingoBogota: 4 sitios de llamada, 1 vez cada uno por peticion',
+    'src/dashboard/dashboard.service.ts':
+      'getRecentActivityAmount: 5 por peticion del panel (take: 5)',
+    'src/templates/exports/clientes.template.ts':
+      '_COP: no se llama desde ningun sitio; su unica aparicion es su definicion',
+  };
+
+  const RAIZ = path.join(__dirname, '..');
+
+  function archivosTs(dir: string, salida: string[] = []): string[] {
+    for (const entrada of fs.readdirSync(dir, { withFileTypes: true })) {
+      const completo = path.join(dir, entrada.name);
+      if (entrada.isDirectory()) {
+        if (entrada.name === 'node_modules' || entrada.name === 'migrations')
+          continue;
+        archivosTs(completo, salida);
+      } else if (
+        entrada.name.endsWith('.ts') &&
+        !entrada.name.endsWith('.spec.ts')
+      ) {
+        salida.push(completo);
+      }
+    }
+    return salida;
+  }
+
+  it('todos los formateadores viven en el ambito del modulo', () => {
+    const archivos = archivosTs(RAIZ);
+    const culpables: string[] = [];
+
+    for (const completo of archivos) {
+      const relativo = path
+        .relative(path.join(RAIZ, '..'), completo)
+        .split(path.sep)
+        .join('/');
+      const fuente = fs.readFileSync(completo, 'utf8');
+
+      fuente.split('\n').forEach((texto, i) => {
+        const limpia = texto.trimStart();
+        if (limpia.startsWith('*') || limpia.startsWith('//')) return;
+        if (!/new Intl\.(DateTimeFormat|NumberFormat)\(/.test(texto)) return;
+        // Indentado = dentro de una funcion. En el ambito del modulo empieza
+        // en la columna 0, como `const FMT_... = new Intl.DateTimeFormat(`.
+        if (!/^\s+/.test(texto)) return;
+        if (relativo in CONSENTIDOS) return;
+        culpables.push(`${relativo}:${i + 1} -> ${limpia}`);
+      });
+    }
+
+    const informe = culpables.length
+      ? [
+          'Estos formateadores se construyen dentro de una funcion. Si el sitio',
+          'se llama en un bucle son 7.176 ms y 1.569 MB de memoria NATIVA por',
+          'cada 100.000 llamadas, y esa memoria no la ve `heapUsed`:',
+          '',
+          ...culpables.map((c) => `  - ${c}`),
+          '',
+          'Subelo a una constante del modulo. Si de verdad se llama una o dos',
+          'veces por peticion, CUENTA las llamadas y anadelo a CONSENTIDOS con',
+          'esa cuenta escrita.',
+        ].join('\n')
+      : 'ninguno';
+
+    expect(informe).toBe('ninguno');
+  });
+
+  it('la centinela de verdad recorre el backend, no dos archivos', () => {
+    /*
+     * El piso medido. Sin esto, un `archivosTs` que devolviera una lista corta
+     * -o vacia- daria cero culpables y la prueba pasaria sin mirar nada, que es
+     * exactamente como esta regla se escapo de `date-utils.ts`.
+     */
+    const archivos = archivosTs(RAIZ);
+    expect(archivos.length).toBeGreaterThan(200);
+    const conFormateador = archivos.filter((f) =>
+      /new Intl\.(DateTimeFormat|NumberFormat)\(/.test(
+        fs.readFileSync(f, 'utf8'),
+      ),
+    );
+    expect(conFormateador.length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('los sitios consentidos siguen existiendo', () => {
+    /*
+     * Una lista de excepciones que nombra archivos que ya no tienen el defecto
+     * esconde los que si lo tienen: cada entrada tiene que seguir siendo
+     * verdad, o sobra.
+     */
+    for (const [relativo, porque] of Object.entries(CONSENTIDOS)) {
+      const completo = path.join(RAIZ, '..', relativo);
+      expect(fs.existsSync(completo)).toBe(true);
+      const fuente = fs.readFileSync(completo, 'utf8');
+      const tiene = fuente
+        .split('\n')
+        .some(
+          (t) =>
+            /new Intl\.(DateTimeFormat|NumberFormat)\(/.test(t) &&
+            /^\s+/.test(t) &&
+            !t.trimStart().startsWith('*'),
+        );
+      expect(`${relativo}: ${tiene} (${porque})`).toBe(
+        `${relativo}: true (${porque})`,
+      );
+    }
+  });
+});
