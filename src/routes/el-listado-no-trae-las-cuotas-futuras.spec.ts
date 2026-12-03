@@ -66,6 +66,20 @@ const CUOTAS_DEL_CREDITO = [
   },
 ];
 
+/*
+ * ── Por que el doble tiene DOS formas (2026-12-03) ────────────────────────
+ *
+ * El listado ya no pide la jornada con un `include` anidado de tres niveles:
+ * el motor de Prisma llegaba a 2.436 MB de RSS armandolo —con el heap de JS
+ * quieto en 266 MB, o sea que el gasto era nativo— y el contenedor moria con
+ * `exit=137 oom=true`. Ahora son cuatro consultas planas unidas en JS.
+ *
+ * El camino del COBRADOR conserva el `include` anidado: trae pocas rutas y
+ * necesita las cuotas futuras. Asi que este doble responde a los dos, y la
+ * captura del `where` de cuotas tiene dos sitios: el `include` en el camino
+ * anidado y `cuota.findMany` en el plano. Lo que las pruebas afirman no
+ * cambia: el listado no pide cuotas futuras y el total sigue siendo completo.
+ */
 function armarDoble(captura: Captura, cuotasQueDevuelve: unknown[]) {
   const vacio = jest.fn().mockResolvedValue([]);
   const doble: Partial<DobleDePrisma> = {
@@ -73,8 +87,26 @@ function armarDoble(captura: Captura, cuotasQueDevuelve: unknown[]) {
     pago: { findMany: vacio },
     registroVisita: { findMany: vacio },
     aprobacion: { findMany: vacio },
-    cliente: { findMany: vacio },
+    cliente: {
+      findMany: jest.fn().mockResolvedValue([{ id: 'c1' }]),
+    },
+    prestamo: {
+      findMany: jest
+        .fn()
+        .mockResolvedValue([{ id: 'p1', clienteId: 'c1', rutaId: 'r1' }]),
+    },
     cuota: {
+      findMany: jest.fn().mockImplementation((args: Record<string, any>) => {
+        // Sin el `prestamoId`, que es el acotado por credito y no por fecha.
+        const { prestamoId: _descartado, ...porFecha } = args?.where ?? {};
+        captura.whereDeCuotas = porFecha;
+        return Promise.resolve(
+          (cuotasQueDevuelve as Record<string, unknown>[]).map((c) => ({
+            ...c,
+            prestamoId: 'p1',
+          })),
+        );
+      }),
       groupBy: jest.fn().mockImplementation(() => {
         captura.groupByLlamado += 1;
         // El total de las CUATRO cuotas, que es lo que debe el cliente.
@@ -83,8 +115,9 @@ function armarDoble(captura: Captura, cuotasQueDevuelve: unknown[]) {
     },
     asignacionRuta: {
       findMany: jest.fn().mockImplementation((args: Record<string, any>) => {
-        captura.whereDeCuotas =
+        const deLAnidada =
           args?.include?.cliente?.include?.prestamos?.include?.cuotas?.where;
+        if (args?.include) captura.whereDeCuotas = deLAnidada;
         return Promise.resolve([
           {
             rutaId: 'r1',

@@ -97,6 +97,137 @@ function cuotasHastaLaFecha(fin: Date) {
   };
 }
 
+/** Los créditos que entran en la jornada de estas rutas. Un solo sitio. */
+/**
+ * La forma que devuelve el camino anidado, que es el contrato de
+ * `cargarVisitas` hacia `proyectarVisitas` y `moraDelListado`. El camino plano
+ * devuelve lo MISMO y se declara con este tipo.
+ */
+type AsignacionDeLaJornada = Prisma.AsignacionRutaGetPayload<{
+  include: {
+    cliente: { include: { prestamos: { include: { cuotas: true } } } };
+  };
+}>;
+
+/** Los créditos que entran en la jornada de estas rutas. Un solo sitio. */
+const PRESTAMOS_DE_LA_JORNADA = (ids: string[]): Prisma.PrestamoWhereInput => ({
+  // Solo los creditos de ESTA ruta: el cliente puede tener otros en otra ruta
+  // y no son de esta jornada.
+  rutaId: { in: ids },
+  estado: {
+    in: ['ACTIVO', 'EN_MORA', 'PAGADO', 'PENDIENTE_APROBACION'],
+  },
+  eliminadoEn: null,
+  estadoAprobacion: { not: EstadoAprobacion.RECHAZADO },
+});
+
+/**
+ * Las asignaciones del listado, en consultas PLANAS enlazadas en JavaScript.
+ *
+ * ── Lo que mataba el proceso, y por qué no se veía ────────────────────────
+ *
+ * El `include` anidado de tres niveles —asignación → cliente → créditos →
+ * cuotas— para las 1.000 asignaciones de una ruta hace que el **motor de
+ * Prisma** arme la estructura en memoria NATIVA. Medido el 2026-12-03 dando al
+ * contenedor 3 GB y un heap de 2 GB:
+ *
+ *     rss=1351MB  heap=195/222MB  ext=9MB   cgroup=1309/3072MB
+ *     rss=2436MB  heap=239/263MB  ext=8MB   cgroup=2398/3072MB
+ *     ... y murió: exit=137, oom=true
+ *
+ * **El heap de JavaScript se queda en 266 MB mientras el RSS llega a 2,4 GB.**
+ * Por eso ni subir `--max-old-space-size` ayudaba ni las métricas de heap
+ * avisaban: el consumo no estaba donde se estaba mirando.
+ *
+ * (Y por eso la medición anterior parecía decir que ya aguantaba: el juego de
+ * pruebas tenía los créditos desatados de la ruta de su cliente, así que el
+ * `include` devolvía vacío y este camino no se ejecutaba.)
+ *
+ * ── Lo que hace esto ──────────────────────────────────────────────────────
+ *
+ * Las mismas filas, en cuatro consultas planas, y el enlace con `Map` aquí.
+ * La estructura devuelta es IDÉNTICA, a propósito: `proyectarVisitas` y
+ * `moraDelListado` no pueden notar la diferencia, y las reglas financieras no
+ * se tocan. Lo único que cambia es quién hace el enlace.
+ */
+async function cargarAsignacionesPlanas(
+  db: TransaccionPrisma,
+  ids: string[],
+  fFin: Date,
+): Promise<AsignacionDeLaJornada[]> {
+  const asignaciones = await db.asignacionRuta.findMany({
+    where: { rutaId: { in: ids }, activa: true },
+    orderBy: { ordenVisita: 'asc' },
+  });
+  if (!asignaciones.length) return [];
+
+  const clienteIds = [...new Set(asignaciones.map((a) => a.clienteId))];
+  const [clientes, prestamos] = await Promise.all([
+    db.cliente.findMany({ where: { id: { in: clienteIds } } }),
+    db.prestamo.findMany({
+      where: { clienteId: { in: clienteIds }, ...PRESTAMOS_DE_LA_JORNADA(ids) },
+    }),
+  ]);
+
+  const cuotas = prestamos.length
+    ? await db.cuota.findMany({
+        where: {
+          prestamoId: { in: prestamos.map((p) => p.id) },
+          ...cuotasHastaLaFecha(fFin),
+        },
+        select: CUOTA_PARA_EL_RESUMEN,
+        orderBy: { fechaVencimiento: 'asc' },
+      })
+    : [];
+
+  const cuotasPorPrestamo = new Map<string, (typeof cuotas)[number][]>();
+  for (const c of cuotas) {
+    const lista = cuotasPorPrestamo.get(c.prestamoId);
+    if (lista) lista.push(c);
+    else cuotasPorPrestamo.set(c.prestamoId, [c]);
+  }
+
+  const prestamosPorCliente = new Map<string, unknown[]>();
+  for (const pr of prestamos) {
+    // `cuotas: []` y no `undefined`: el `include` siempre traía el arreglo, y
+    // quien lee abajo hace `prestamo.cuotas.reduce(...)` sin guarda.
+    const conCuotas = { ...pr, cuotas: cuotasPorPrestamo.get(pr.id) ?? [] };
+    const lista = prestamosPorCliente.get(pr.clienteId);
+    if (lista) lista.push(conCuotas);
+    else prestamosPorCliente.set(pr.clienteId, [conCuotas]);
+  }
+
+  const clientePorId = new Map(
+    clientes.map((c) => [
+      c.id,
+      { ...c, prestamos: prestamosPorCliente.get(c.id) ?? [] },
+    ]),
+  );
+
+  /*
+   * El `as` de abajo, con su motivo: las cuotas de este camino son el `select`
+   * recortado (`CUOTA_PARA_EL_RESUMEN`), igual que ya hacía el `include` del
+   * listado antes de este cambio. El tipo ancho no describe ese recorte, así
+   * que queda dicho aquí: quien lea una cuota del LISTADO solo puede usar esos
+   * ocho campos, y lo vigilan las pruebas de paridad.
+   */
+  /*
+   * Una asignación cuyo cliente no aparece se DESCARTA, no se devuelve con
+   * `cliente: null`.
+   *
+   * `AsignacionRuta.clienteId` es una clave externa y esta consulta no filtra
+   * clientes, así que en la base real no puede faltar. Devolver `null` sería
+   * inventar un tercer estado que el camino anidado nunca producía, y los
+   * lectores de abajo hacen `a.cliente.prestamos` sin guarda.
+   */
+  return asignaciones
+    .map((a) => {
+      const cliente = clientePorId.get(a.clienteId);
+      return cliente ? { ...a, cliente } : null;
+    })
+    .filter((a) => a !== null) as unknown as AsignacionDeLaJornada[];
+}
+
 export async function cargarVisitas(
   // `Prisma.TransactionClient` es el cliente SIN extender, y el de este
   // proyecto lleva la extension que intercepta las escrituras: con ese tipo,
@@ -246,45 +377,25 @@ export async function cargarVisitas(
       WHERE c."rutaId" IN (${Prisma.join(ids)})
       GROUP BY c."rutaId", p."prestamoId"
     `,
-      db.asignacionRuta.findMany({
-        where: { rutaId: { in: ids }, activa: true },
-        include: {
-          cliente: {
+      opciones?.cuotasSoloParaElResumen
+        ? cargarAsignacionesPlanas(db, ids, fFin)
+        : db.asignacionRuta.findMany({
+            where: { rutaId: { in: ids }, activa: true },
             include: {
-              prestamos: {
-                where: {
-                  // Solo los creditos de ESTA ruta: el cliente puede tener
-                  // otros en otra ruta y no son de esta jornada.
-                  rutaId: { in: ids },
-                  estado: {
-                    in: ['ACTIVO', 'EN_MORA', 'PAGADO', 'PENDIENTE_APROBACION'],
-                  },
-                  eliminadoEn: null,
-                  estadoAprobacion: { not: EstadoAprobacion.RECHAZADO },
-                },
-
+              cliente: {
                 include: {
-                  cuotas: opciones?.cuotasSoloParaElResumen
-                    ? {
-                        orderBy: { fechaVencimiento: 'asc' },
-                        select: CUOTA_PARA_EL_RESUMEN,
-                        /*
-                         * Solo las cuotas que el LISTADO puede llegar a mirar.
-                         * Ver `CUOTAS_HASTA_LA_FECHA` abajo: el total de la
-                         * deuda ya no se calcula sumando este arreglo, sino con
-                         * `totalCuotasPorPrestamo`.
-                         */
-                        where: cuotasHastaLaFecha(fFin),
-                      }
-                    : { orderBy: { fechaVencimiento: 'asc' } },
+                  prestamos: {
+                    where: PRESTAMOS_DE_LA_JORNADA(ids),
+                    include: {
+                      cuotas: { orderBy: { fechaVencimiento: 'asc' } },
+                    },
+                  },
                 },
               },
             },
-          },
-        },
 
-        orderBy: { ordenVisita: 'asc' },
-      }),
+            orderBy: { ordenVisita: 'asc' },
+          }),
       db.registroVisita.findMany({
         where: { rutaId: { in: ids }, fechaVisita: fechaKey },
       }),

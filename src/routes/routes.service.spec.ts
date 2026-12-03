@@ -596,16 +596,25 @@ describe('RoutesService role scoping', () => {
     /*
      * Y no recuenta por su cuenta.
      *
-     * La forma vieja de recontar era pedir los creditos de la ruta por lista de
-     * clientes (`prestamo.findMany` con `where.clienteId.in`) y rehacer la meta
-     * ahi. Esa era la contradiccion: dos cifras para la misma ruta segun donde
-     * se mirara. Lo que se prohibe es ESO, no consultar asignaciones: el
-     * listado ahora las carga por pagina a proposito.
+     * ── Por qué cambió el indicio (2026-12-03) ────────────────────────────
+     *
+     * Aqui se afirmaba que `prestamo.findMany` NUNCA se llamara con
+     * `where.clienteId.in`, porque esa era la forma vieja de recontar la meta:
+     * pedir los creditos de la ruta por lista de clientes y rehacerla ahi. Dos
+     * cifras para la misma ruta segun donde se mirara.
+     *
+     * El listado ya no pide la jornada con un `include` anidado —el motor de
+     * Prisma se comia 2,4 GB armandolo—, sino con cuatro consultas planas, y
+     * una de ellas es exactamente `prestamo.findMany` por lista de clientes.
+     * O sea que ese indicio ya no distingue RECONTAR de CARGAR, y mantenerlo
+     * seria prohibir la carga.
+     *
+     * Lo que vigila de verdad son las TRES afirmaciones de arriba: las cifras
+     * del listado tienen que ser las del resumen operativo doblado, al peso. Un
+     * recuento propio daria otro numero y las tres fallarian. El indicio que se
+     * conserva es el que sigue siendo inequivoco: pedir el CONTEO de
+     * asignaciones no tiene ningun uso legitimo aqui.
      */
-    const recuentosPropios = prisma.prestamo.findMany.mock.calls.filter(
-      ([consulta]) => consulta?.where?.clienteId?.in !== undefined,
-    );
-    expect(recuentosPropios).toEqual([]);
     expect(prisma.asignacionRuta.count).not.toHaveBeenCalled();
   });
 
