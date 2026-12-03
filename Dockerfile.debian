@@ -39,7 +39,7 @@ ENV NODE_ENV=production
 
 # OpenSSL para Prisma. Sin el, cada arranque suelta tres avisos de que no
 # detecta la version de libssl y "defaulting to openssl-1.1.x".
-RUN apt-get update -y     && apt-get install -y --no-install-recommends openssl ca-certificates     && rm -rf /var/lib/apt/lists/*
+RUN apt-get update -y     && apt-get install -y --no-install-recommends openssl ca-certificates postgresql-client     && rm -rf /var/lib/apt/lists/*
 
 # Usuario no privilegiado
 RUN groupadd -r credisur && useradd -r -g credisur credisur

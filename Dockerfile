@@ -34,7 +34,14 @@ ENV NODE_ENV=production
 
 # Usuario no privilegiado
 # OpenSSL para Prisma: sin el avisa en cada arranque de que no detecta libssl.
-RUN apk add --no-cache openssl ca-certificates
+# OpenSSL para Prisma; postgresql-client para que EXISTA pg_dump.
+#
+# Sin `pg_dump` en la imagen, la funcion de respaldo no es que falle: no puede
+# ni empezar, y el respaldo es el mecanismo del que depende poder desplegar
+# cualquier otra cosa. Medido en node:22-alpine (3.24.4): el paquete trae
+# pg_dump 18.7, y el servidor de produccion corre 18.6 -el cliente tiene que
+# ser igual o mas nuevo que el servidor, o pg_dump se niega-.
+RUN apk add --no-cache openssl ca-certificates postgresql-client
 
 RUN addgroup -S credisur && adduser -S credisur -G credisur
 

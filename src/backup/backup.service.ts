@@ -11,12 +11,27 @@ import { objetoDeJson } from '../common/json.util';
 import { codigoDeError, mensajeDeError } from '../common/error.util';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, stat } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { BackupExcelService } from './backup-excel.service';
+import { mkdir, rename, rm, stat } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { BackupExcelService, ExportOmitida } from './backup-excel.service';
 import { formatBogotaOffsetIso } from '../utils/date-utils';
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * ¿La exportación del Excel se omitió por memoria?
+ *
+ * Va como función y no como un `in` suelto para que TypeScript reduzca el tipo
+ * en las dos ramas: con el `in` inline, la rama del éxito seguía siendo la
+ * unión entera y había que repetir comprobaciones.
+ */
+function seOmitioElExcel(
+  resultado: Awaited<
+    ReturnType<BackupExcelService['exportSnapshotToXlsx']>
+  > | null,
+): resultado is ExportOmitida {
+  return !!resultado && typeof resultado === 'object' && 'omitida' in resultado;
+}
 
 @Injectable()
 export class BackupService {
@@ -33,6 +48,23 @@ export class BackupService {
 
   private getPgDumpPath(): string {
     return process.env.PG_DUMP_PATH || 'pg_dump';
+  }
+
+  private getPgRestorePath(): string {
+    if (process.env.PG_RESTORE_PATH) return process.env.PG_RESTORE_PATH;
+    const dump = this.getPgDumpPath();
+    return join(
+      dirname(dump),
+      /\.exe$/i.test(basename(dump)) ? 'pg_restore.exe' : 'pg_restore',
+    );
+  }
+
+  private static excelExperimentalHabilitado() {
+    return (
+      process.env.NODE_ENV !== 'production' &&
+      process.env.CREDISUR_ENTORNO === 'pruebas' &&
+      process.env.BACKUP_XLSX_EXPERIMENTAL === '1'
+    );
   }
 
   /**
@@ -84,7 +116,7 @@ export class BackupService {
         version: null,
         error:
           codigoDeError(err) === 'ENOENT'
-            ? `No se encontró pg_dump en «${this.getPgDumpPath()}». El respaldo seguirá generando el Excel, pero NO el volcado SQL con el que se restaura la base. Se configura con la variable PG_DUMP_PATH.`
+            ? `No se encontró pg_dump en «${this.getPgDumpPath()}». Sin el volcado de PostgreSQL no hay respaldo restaurable. Se configura con PG_DUMP_PATH.`
             : mensajeDeError(err, 'No se pudo ejecutar pg_dump'),
       };
     }
@@ -128,6 +160,8 @@ export class BackupService {
         pgDumpDisponible: pgDump.disponible,
         pgDumpVersion: pgDump.version,
         pgDumpError: pgDump.error,
+        excelExperimentalHabilitado:
+          BackupService.excelExperimentalHabilitado(),
       },
       lastRun: last,
     };
@@ -147,7 +181,7 @@ export class BackupService {
       where: { id },
     });
 
-    if (!run) {
+    if (!run || run.estado !== 'EXITOSO') {
       throw new NotFoundException('Backup no encontrado');
     }
 
@@ -158,7 +192,9 @@ export class BackupService {
       xlsx?: { path?: string };
     };
 
-    const dumpPath = artifacts?.dump?.path || run?.filePath;
+    const dumpPath =
+      artifacts?.dump?.path ||
+      (run.filePath?.endsWith('.dump') ? run.filePath : undefined);
     const xlsxPath = artifacts?.xlsx?.path;
 
     const path = type === 'dump' ? dumpPath : xlsxPath;
@@ -177,7 +213,8 @@ export class BackupService {
   }
 
   async runManualBackup() {
-    if (!process.env.DATABASE_URL) {
+    const databaseUrl = process.env.DATABASE_URL;
+    if (!databaseUrl) {
       throw new BadRequestException('DATABASE_URL no está configurada');
     }
 
@@ -252,6 +289,7 @@ export class BackupService {
     });
 
     const filePath = this.buildBackupFilePath(run.id);
+    const temporal = filePath + '.partial';
     const excelPath = this.buildExcelFilePath(run.id);
 
     try {
@@ -260,7 +298,6 @@ export class BackupService {
       // cerrar: el `catch` que la marca como FALLIDO ni se ejecutaba. Calcular
       // las rutas sí va fuera, porque el `catch` las nombra.
       await this.ensureDir(dirname(filePath));
-      await this.ensureDir(dirname(excelPath));
 
       const startedMs = Date.now();
 
@@ -270,57 +307,127 @@ export class BackupService {
       let dumpError: { message: string; hint?: string } | null = null;
 
       try {
+        const conexion = new URL(databaseUrl);
+        // libpq no reconoce los parámetros del cliente Prisma.
+        for (const parametro of [
+          'schema',
+          'connection_limit',
+          'pool_timeout',
+          'pgbouncer',
+        ]) {
+          conexion.searchParams.delete(parametro);
+        }
+        const password = decodeURIComponent(conexion.password);
+        conexion.password = '';
+        const comando = this.getPgDumpPath();
         const args = [
           '--format=c',
+          '--no-password',
           '--file',
-          filePath,
-          process.env.DATABASE_URL,
+          temporal,
+          conexion.href,
         ];
-        await execFileAsync(this.getPgDumpPath(), args, {
+        await execFileAsync(comando, args, {
           timeout: 15 * 60 * 1000,
           maxBuffer: 1024 * 1024,
+          env: {
+            ...process.env,
+            ...(password ? { PGPASSWORD: password } : {}),
+          },
         });
-        const info = await stat(filePath);
+        const info = await stat(temporal);
+        if (info.size === 0) throw new Error('Volcado vacío');
+        await execFileAsync(this.getPgRestorePath(), ['--list', temporal], {
+          timeout: 60_000,
+          maxBuffer: 4 * 1024 * 1024,
+        });
+        await rename(temporal, filePath);
         dumpInfo = {
           path: filePath,
           size: Number(info.size),
           elapsedMs: Date.now() - dumpStartedMs,
         };
       } catch (err) {
-        const message = mensajeDeError(err, 'Error ejecutando pg_dump');
-        const isPgDumpNotFound = codigoDeError(err) === 'ENOENT';
-        const hint = isPgDumpNotFound
-          ? `No se encontró pg_dump. Instala PostgreSQL client tools o configura PG_DUMP_PATH (actual: ${this.getPgDumpPath()}).`
-          : undefined;
+        const codigo = codigoDeError(err);
+        // Node incluye la linea de comandos completa en el mensaje de error.
+        const message =
+          'pg_dump no terminó o pg_restore no pudo leer el archivo.';
+        const hint =
+          codigo === 'ENOENT'
+            ? 'No se encontró pg_dump o pg_restore. Revisa PG_DUMP_PATH y PG_RESTORE_PATH.'
+            : undefined;
         dumpError = { message, hint };
-        this.logger.warn(
-          `[backup] dump falló: ${hint ? `${hint} ` : ''}${message}`,
-        );
+        this.logger.warn(`[backup] dump falló: ${hint ?? message}`);
+        await rm(temporal, { force: true }).catch(() => {
+          this.logger.warn('[backup] No se pudo retirar el archivo parcial.');
+        });
       }
 
       const excelStartedMs = Date.now();
-      const excel =
-        await this.backupExcelService.exportSnapshotToXlsx(excelPath);
+      const razonExcel = !dumpInfo
+        ? 'No se generó Excel porque el volcado no se pudo validar.'
+        : !BackupService.excelExperimentalHabilitado()
+          ? 'Exportación completa en Excel desactivada por seguridad de memoria. Descarga el volcado de PostgreSQL.'
+          : null;
+      const excel = razonExcel
+        ? null
+        : await this.backupExcelService
+            .exportSnapshotToXlsx(excelPath)
+            .catch(() => {
+              this.logger.warn(
+                '[backup] Falló la exportación experimental en Excel.',
+              );
+              return null;
+            });
+      const excelOmitido = seOmitioElExcel(excel) ? excel : null;
+      const excelHecho = seOmitioElExcel(excel) ? null : excel;
 
       const finishedAt = new Date();
       const durationMs = finishedAt.getTime() - startedAt.getTime();
 
-      // El backup es EXITOSO si el Excel se generó. El dump SQL es opcional:
-      // si pg_dump no está instalado se registra como advertencia pero no falla.
-      const excelOk = !!excel;
+      /*
+       * ── Qué hace que un respaldo sea EXITOSO ───────────────────────────
+       *
+       * El volcado de `pg_dump`. Y punto: es lo único con lo que se puede
+       * devolver la base al estado en que estaba.
+       *
+       * Aquí decía exactamente lo contrario —«El backup es EXITOSO si el Excel
+       * se generó. El dump SQL es opcional»— así que una corrida sin
+       * `pg_dump` instalado, que es lo que pasaba en esta imagen, quedaba
+       * marcada EXITOSO con una hoja de cálculo bonita y NADA con lo que
+       * restaurar. El día que haga falta, eso no es un respaldo degradado: es
+       * no tener respaldo y creer que sí.
+       *
+       * El Excel es un extra para consultar a mano. Que falte —porque no cabe
+       * en memoria— rebaja el respaldo a «EXITOSO con advertencia», no a
+       * fallido.
+       */
+      const hayConQueRestaurar = !!dumpInfo;
+      const advertencias = [
+        dumpError ? `[pg_dump] ${dumpError.hint ?? dumpError.message}` : null,
+        excelOmitido
+          ? `[Excel omitido] ${excelOmitido.motivo} El volcado SQL sí está: con él se restaura la base.`
+          : null,
+        !excelHecho && !excelOmitido
+          ? `[Excel] ${razonExcel ?? 'No se pudo generar la hoja de cálculo.'}`
+          : null,
+      ].filter(Boolean);
+
       const updated = await this.prisma.backupRun.update({
         where: { id: run.id },
         data: {
-          estado: excelOk ? 'EXITOSO' : 'FALLIDO',
+          estado: hayConQueRestaurar ? 'EXITOSO' : 'FALLIDO',
           filePath: dumpInfo?.path || null,
           fileSize: dumpInfo?.size || null,
           finishedAt,
           durationMs,
-          error: excelOk
-            ? dumpError
-              ? `[pg_dump no disponible] ${dumpError.hint ?? dumpError.message}`
+          error: hayConQueRestaurar
+            ? advertencias.length
+              ? advertencias.join(' | ')
               : null
-            : 'Backup fallido: no se pudo generar el Excel',
+            : `Respaldo FALLIDO: no se generó el volcado SQL, que es lo único con lo que se restaura la base. ${
+                dumpError?.hint ?? dumpError?.message ?? ''
+              }`.trim(),
           metadata: {
             pgDumpPath: this.getPgDumpPath(),
             backupDir: this.getBackupDir(),
@@ -330,6 +437,7 @@ export class BackupService {
                 ? {
                     path: dumpInfo.path,
                     size: dumpInfo.size,
+                    catalogoVerificado: true,
                     elapsedMs: dumpInfo.elapsedMs,
                   }
                 : {
@@ -338,12 +446,26 @@ export class BackupService {
                       ? `${dumpError.hint} ${dumpError.message}`
                       : dumpError?.message || 'pg_dump no ejecutado',
                   },
-              xlsx: {
-                path: excel.filePath,
-                size: excel.fileSize,
-                sheets: excel.sheets,
-                elapsedMs: Date.now() - excelStartedMs,
-              },
+              xlsx: excelHecho
+                ? {
+                    path: excelHecho.filePath,
+                    size: excelHecho.fileSize,
+                    sheets: excelHecho.sheets,
+                    elapsedMs: Date.now() - excelStartedMs,
+                  }
+                : {
+                    skipped: true,
+                    // Lo que se alcanzó a armar, para saber por dónde se va la
+                    // memoria cuando toque hacerlo en streaming.
+                    reason:
+                      excelOmitido?.motivo ??
+                      razonExcel ??
+                      'No se generó la hoja de cálculo.',
+                    hojasHechas: excelOmitido?.hojasHechas ?? [],
+                    heapUsadoMB: excelOmitido?.heapUsadoMB ?? null,
+                    topeDeHeapMB: excelOmitido?.topeDeHeapMB ?? null,
+                    elapsedMs: Date.now() - excelStartedMs,
+                  },
             },
           },
         },
@@ -368,7 +490,7 @@ export class BackupService {
         where: { id: run.id },
         data: {
           estado: 'FALLIDO',
-          filePath,
+          filePath: null,
           finishedAt,
           durationMs,
           error: hint ? `${hint} ${message}` : message,
@@ -376,8 +498,8 @@ export class BackupService {
             pgDumpPath: this.getPgDumpPath(),
             backupDir: this.getBackupDir(),
             artifacts: {
-              dump: { path: filePath },
-              xlsx: { path: excelPath },
+              dump: { skipped: true },
+              xlsx: { skipped: true },
             },
           },
         },

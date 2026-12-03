@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { getHeapStatistics } from 'node:v8';
 import { PrismaService } from '../prisma/prisma.service';
 import * as ExcelJS from 'exceljs';
 import { dirname } from 'node:path';
@@ -20,6 +21,61 @@ type ExportResult = {
   fileSize: number;
   sheets: Record<string, number>;
 };
+
+/**
+ * Lo que se devuelve cuando la exportación NO se hizo por falta de memoria.
+ *
+ * Es un resultado, no una excepción: el respaldo puede ser perfectamente
+ * válido sin el Excel —lo que restaura la base es el volcado de `pg_dump`— y
+ * quien lo pidió tiene derecho a saber por qué falta la hoja de cálculo.
+ */
+export type ExportOmitida = {
+  omitida: true;
+  motivo: string;
+  hojasHechas: string[];
+  heapUsadoMB: number;
+  topeDeHeapMB: number;
+};
+
+/** Error interno: el heap llegó al límite a mitad de la exportación. */
+class MemoriaInsuficienteParaElExcel extends Error {
+  constructor(
+    readonly hojasHechas: string[],
+    readonly heapUsadoMB: number,
+    readonly topeDeHeapMB: number,
+  ) {
+    super(
+      `El Excel de respaldo se detuvo en ${heapUsadoMB} MB de heap, con el ` +
+        `tope del proceso en ${topeDeHeapMB} MB. Hojas completadas: ` +
+        `${hojasHechas.join(', ') || 'ninguna'}.`,
+    );
+  }
+}
+
+/*
+ * ── Por qué hay un punto de control del heap ──────────────────────────────
+ *
+ * Esta exportación trae DIECISÉIS tablas enteras a memoria —clientes,
+ * préstamos, cuotas, pagos, detalles de pago…— y luego construye el libro en
+ * un buffer. Medido con el juego de pruebas (5.000 clientes, 8.000 créditos,
+ * 168.000 cuotas, 64.000 pagos) en un contenedor con los límites de Render:
+ *
+ *     FATAL ERROR: Reached heap limit — exit=139, oom=false, a los 23 s
+ *
+ * No es que el respaldo falle: es que MATA EL PROCESO. En producción eso deja
+ * sin servicio a todo el mundo, no sólo a quien pidió el respaldo, y el tope
+ * de V8 sin configurar en un contenedor de 512 MB son 258 MB.
+ *
+ * El punto de control va ENTRE hojas porque es el único sitio donde se puede
+ * parar de verdad: el archivo se escribe al final, así que abortar aquí no
+ * puede dejar un Excel a medias presentado como completo. Subir
+ * `--max-old-space-size` no es la solución —lo prohíbe el encargo y además
+ * sólo mueve el muro— y la versión en streaming es un trabajo aparte.
+ *
+ * El 72 % es el umbral: por encima, lo que queda de margen no alcanza para el
+ * `writeBuffer` final, que duplica el libro en memoria.
+ */
+const FRACCION_DE_HEAP_QUE_NO_SE_PASA = 0.72;
 /**
  * Lo que puede llegar en una celda de fecha del respaldo.
  *
@@ -183,7 +239,67 @@ function addTotals(
 export class BackupExcelService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async exportSnapshotToXlsx(filePath: string): Promise<ExportResult> {
+  /** El tope de heap del proceso y lo que lleva usado, en MB. */
+  private medirElHeap(): { usadoMB: number; topeMB: number } {
+    const { heapUsed } = process.memoryUsage();
+    // `heap_size_limit` es lo que V8 se ha fijado a sí mismo en este proceso:
+    // 258 MB en un contenedor de 512 sin configurar nada.
+    const { heap_size_limit: tope } = getHeapStatistics();
+    return {
+      usadoMB: Math.round(heapUsed / 1024 / 1024),
+      topeMB: Math.round(tope / 1024 / 1024),
+    };
+  }
+
+  /**
+   * Anota una hoja terminada y comprueba que se puede seguir.
+   *
+   * Lanza si el heap pasó del umbral. Entre hojas es el único punto donde
+   * parar sirve de algo: el archivo todavía no existe.
+   */
+  private anotarHoja(
+    sheets: Record<string, number>,
+    nombre: string,
+    filas: number,
+  ): void {
+    sheets[nombre] = filas;
+
+    const { usadoMB, topeMB } = this.medirElHeap();
+    if (usadoMB > topeMB * FRACCION_DE_HEAP_QUE_NO_SE_PASA) {
+      throw new MemoriaInsuficienteParaElExcel(
+        Object.keys(sheets),
+        usadoMB,
+        topeMB,
+      );
+    }
+  }
+
+  async exportSnapshotToXlsx(
+    filePath: string,
+  ): Promise<ExportResult | ExportOmitida> {
+    try {
+      return await this.construirElLibro(filePath);
+    } catch (err) {
+      if (err instanceof MemoriaInsuficienteParaElExcel) {
+        /*
+         * Se para y se dice. Lo que NO se hace es escribir el libro con las
+         * hojas que alcanzaron: un respaldo incompleto presentado como
+         * completo es peor que no tenerlo, porque se descubre el día que hace
+         * falta.
+         */
+        return {
+          omitida: true,
+          motivo: err.message,
+          hojasHechas: err.hojasHechas,
+          heapUsadoMB: err.heapUsadoMB,
+          topeDeHeapMB: err.topeDeHeapMB,
+        };
+      }
+      throw err;
+    }
+  }
+
+  private async construirElLibro(filePath: string): Promise<ExportResult> {
     const fs = await import('node:fs/promises');
     await fs.mkdir(dirname(filePath), { recursive: true });
     const wb = new ExcelJS.Workbook();
@@ -293,7 +409,7 @@ export class BackupExcelService {
         if (c.enListaNegra)
           row.getCell(14).font = { bold: true, color: { argb: 'FFDC2626' } };
       });
-      sheets['Clientes'] = data.length;
+      this.anotarHoja(sheets, 'Clientes', data.length);
     }
 
     // ══ 2. CRÉDITOS ══════════════════════════════════════════════════════════
@@ -449,7 +565,7 @@ export class BackupExcelService {
         ],
         [8, 13, 14],
       );
-      sheets['Créditos'] = data.length;
+      this.anotarHoja(sheets, 'Créditos', data.length);
     }
 
     // ══ 3. CUOTAS ════════════════════════════════════════════════════════════
@@ -539,7 +655,7 @@ export class BackupExcelService {
             fgColor: { argb: bg },
           };
       });
-      sheets['Cuotas'] = data.length;
+      this.anotarHoja(sheets, 'Cuotas', data.length);
     }
 
     // ══ 4. PAGOS ═════════════════════════════════════════════════════════════
@@ -614,7 +730,7 @@ export class BackupExcelService {
         [null, null, null, total],
         [5],
       );
-      sheets['Pagos'] = data.length;
+      this.anotarHoja(sheets, 'Pagos', data.length);
     }
 
     // ══ 5. DETALLE DE PAGOS ══════════════════════════════════════════════════
@@ -695,7 +811,7 @@ export class BackupExcelService {
         [null, null, sK, sI, sM, sK + sI + sM],
         [4, 5, 6, 7],
       );
-      sheets['Detalle Pagos'] = data.length;
+      this.anotarHoja(sheets, 'Detalle Pagos', data.length);
     }
 
     // ══ 6. RUTAS ═════════════════════════════════════════════════════════════
@@ -753,7 +869,7 @@ export class BackupExcelService {
         rowStyle(row, i);
         if (!r.activa) row.getCell(6).font = { color: { argb: 'FFDC2626' } };
       });
-      sheets['Rutas'] = data.length;
+      this.anotarHoja(sheets, 'Rutas', data.length);
     }
 
     // ══ 7. CLIENTES POR RUTA ═════════════════════════════════════════════════
@@ -835,7 +951,7 @@ export class BackupExcelService {
         rowStyle(row, i);
         if (!a.activa) row.getCell(9).font = { color: { argb: 'FFDC2626' } };
       });
-      sheets['Clientes por Ruta'] = data.length;
+      this.anotarHoja(sheets, 'Clientes por Ruta', data.length);
     }
 
     // ══ 8. CAJAS ═════════════════════════════════════════════════════════════
@@ -914,7 +1030,7 @@ export class BackupExcelService {
         [null, null, null, null, null, total],
         [7],
       );
-      sheets['Cajas'] = data.length;
+      this.anotarHoja(sheets, 'Cajas', data.length);
     }
 
     // ══ 9. TRANSACCIONES ═════════════════════════════════════════════════════
@@ -994,7 +1110,7 @@ export class BackupExcelService {
             fgColor: { argb: bg },
           };
       });
-      sheets['Transacciones'] = data.length;
+      this.anotarHoja(sheets, 'Transacciones', data.length);
     }
 
     // ══ 10. GASTOS ═══════════════════════════════════════════════════════════
@@ -1084,7 +1200,7 @@ export class BackupExcelService {
         [null, null, null, null, total],
         [6],
       );
-      sheets['Gastos'] = data.length;
+      this.anotarHoja(sheets, 'Gastos', data.length);
     }
 
     // ══ 11. INVENTARIO ═══════════════════════════════════════════════════════
@@ -1162,7 +1278,7 @@ export class BackupExcelService {
         if (p.stock <= p.stockMinimo)
           row.getCell(7).font = { bold: true, color: { argb: 'FFD97706' } };
       });
-      sheets['Inventario'] = data.length;
+      this.anotarHoja(sheets, 'Inventario', data.length);
     }
 
     // ══ 12. PRECIOS DE PRODUCTOS ═════════════════════════════════════════════
@@ -1210,7 +1326,7 @@ export class BackupExcelService {
         rowStyle(row, i);
         numCol(row, 4);
       });
-      sheets['Precios Artículos'] = data.length;
+      this.anotarHoja(sheets, 'Precios Artículos', data.length);
     }
 
     // ══ 13. APROBACIONES ═════════════════════════════════════════════════════
@@ -1286,7 +1402,7 @@ export class BackupExcelService {
             fgColor: { argb: bg },
           };
       });
-      sheets['Aprobaciones'] = data.length;
+      this.anotarHoja(sheets, 'Aprobaciones', data.length);
     }
 
     // ══ 14. EXTENSIONES DE PAGO ══════════════════════════════════════════════
@@ -1351,7 +1467,7 @@ export class BackupExcelService {
         ]);
         rowStyle(row, i);
       });
-      sheets['Extensiones Pago'] = data.length;
+      this.anotarHoja(sheets, 'Extensiones Pago', data.length);
     }
 
     // ══ 15. USUARIOS DEL SISTEMA ═════════════════════════════════════════════
@@ -1445,7 +1561,7 @@ export class BackupExcelService {
           };
         }
       });
-      sheets['Usuarios'] = data.length;
+      this.anotarHoja(sheets, 'Usuarios', data.length);
     }
 
     // ══ 16. REGISTRO DE AUDITORÍA ════════════════════════════════════════════
@@ -1499,10 +1615,27 @@ export class BackupExcelService {
         ]);
         rowStyle(row, i);
       });
-      sheets['Auditoría'] = data.length;
+      this.anotarHoja(sheets, 'Auditoría', data.length);
     }
 
     // ── Escritura ────────────────────────────────────────────────────────────
+    /*
+     * Un último control antes de escribir: `writeBuffer` serializa el libro
+     * entero a un Buffer, o sea que durante un momento está DOS veces en
+     * memoria. Es el salto más grande de todo el proceso, y el que remataba al
+     * proceso cuando las hojas habían pasado justas.
+     */
+    {
+      const { usadoMB, topeMB } = this.medirElHeap();
+      if (usadoMB > topeMB * FRACCION_DE_HEAP_QUE_NO_SE_PASA) {
+        throw new MemoriaInsuficienteParaElExcel(
+          Object.keys(sheets),
+          usadoMB,
+          topeMB,
+        );
+      }
+    }
+
     const tmpPath = `${filePath}.tmp`;
     const buf = await wb.xlsx.writeBuffer();
     await fs.writeFile(tmpPath, Buffer.from(buf));

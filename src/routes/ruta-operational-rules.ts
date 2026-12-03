@@ -325,27 +325,25 @@ export const isCuotaOperativaParaFechaRuta = (
 
   if (!cuota || !fechaOperativa) return false;
 
-  const estado = normalizeUpper(cuota.estadoActual || cuota.estado);
-
-  if (!operativeCuotaStates.has(estado)) {
-    return false;
-  }
-
-  const fechaKey = getCuotaFechaEfectivaKeyRuta(cuota);
+  const fechaKey = claveCuotaActiva(cuota);
 
   return Boolean(fechaKey && fechaKey <= fechaOperativa);
 };
 
+function claveCuotaActiva(cuota: CuotaOperativa): string {
+  const estado = normalizeUpper(cuota.estadoActual || cuota.estado);
+  return operativeCuotaStates.has(estado) ? getCuotaFechaEfectivaKeyRuta(cuota) : '';
+}
+
 /**
  * La cuota que toca cobrar de un prestamo en un dia dado.
  *
- * Se ordena por fecha efectiva y se toma la PRIMERA que siga siendo cobrable a
+ * Se toma la cuota con la fecha efectiva más antigua que siga siendo cobrable a
  * esa fecha, es decir la mas atrasada. El cobro va siempre de la mas vieja a la
  * mas nueva; dejar atras una cuota vencida para cobrar la de hoy descuadraria el
  * orden de imputacion del pago.
  *
- * Se ordena sobre una copia (`[...cuotas]`) para no reordenar el arreglo que
- * viene dentro del prestamo, que quien llama puede seguir usando.
+ * La pasada conserva el orden de entrada cuando dos fechas empatan.
  */
 export const resolveCuotaObjetivoOperativa = (
   prestamo: PrestamoOperativo | null | undefined,
@@ -367,16 +365,37 @@ export const resolveCuotaObjetivoOperativa = (
     return null;
   }
 
-  return (
-    [...cuotas]
-      .sort((a, b) =>
-        getCuotaFechaEfectivaKeyRuta(a).localeCompare(
-          getCuotaFechaEfectivaKeyRuta(b),
-        ),
-      )
-      .find((cuota) => isCuotaOperativaParaFechaRuta(cuota, fechaOperativa)) ||
-    null
-  );
+  /*
+   * ── Una pasada, y la clave una vez por cuota ───────────────────────────
+   *
+   * Antes esto era `[...cuotas].sort(comparador).find(...)`, con el
+   * comparador llamando a `getCuotaFechaEfectivaKeyRuta` en CADA comparación.
+   * Medido con 1.600 créditos de 24 cuotas: 75.200 llamadas a la clave de
+   * fecha donde el mínimo necesario son 38.400. Justo el doble, y no más
+   * porque V8 usa TimSort y las cuotas llegan casi ordenadas: con un juego
+   * desordenado de verdad la cuenta sube.
+   *
+   * Lo que se busca es la cuota que cumple la regla con la clave más pequeña,
+   * así que no hace falta ordenar nada: una pasada quedándose con el mínimo
+   * basta. Y de paso desaparece la copia del array —1.600 copias por ruta—.
+   *
+   * El empate se resuelve igual que antes: `sort` es estable en V8, así que
+   * entre dos cuotas con la misma clave ganaba la de índice menor. El `<`
+   * estricto de aquí hace exactamente eso.
+   */
+  let elegida: CuotaOperativa | null = null;
+  let claveElegida = '';
+
+  for (const cuota of cuotas) {
+    const clave = claveCuotaActiva(cuota);
+    if (!clave || clave > fechaOperativa) continue;
+    if (elegida === null || clave < claveElegida) {
+      elegida = cuota;
+      claveElegida = clave;
+    }
+  }
+
+  return elegida;
 };
 
 /**
