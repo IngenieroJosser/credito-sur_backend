@@ -159,9 +159,9 @@ describe('el candado del respaldo', () => {
     expect(datos.finishedAt).toBeInstanceOf(Date);
     // Y el motivo tiene que nombrar el fallo de la CARPETA, no otro error que
     // pase por aqui de rebote: eso es lo que distingue este camino.
-    const motivo = String(
-      (actualizaciones[0] as { data: { error?: unknown } }).data.error ?? '',
-    );
+    const crudo = (actualizaciones[0] as { data: { error?: unknown } }).data
+      .error;
+    const motivo = typeof crudo === 'string' ? crudo : JSON.stringify(crudo);
     expect(motivo).toMatch(/ENOTDIR|EEXIST|ENOENT|EACCES|no es un directorio/i);
   });
 });
