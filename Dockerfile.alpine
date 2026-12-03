@@ -67,4 +67,4 @@ COPY package.json ./
 USER credisur
 
 # El arranque corre migraciones y luego el servidor directamente con node
-CMD ["sh", "-c", "node scripts/ensure-prisma-client.js && node scripts/migrate-deploy.js && node dist/main.js"]
+CMD ["sh", "-c", "node scripts/validar-entorno.js && node scripts/ensure-prisma-client.js && node scripts/migrate-deploy.js && node dist/main.js"]

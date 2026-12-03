@@ -73,4 +73,4 @@ USER credisur
 
 # Escuchar en 0.0.0.0 para que Render pueda alcanzarlo
 # PORT es inyectado por Render; PORT=3001 es el default local
-CMD ["sh", "-c", "node scripts/ensure-prisma-client.js && node scripts/migrate-deploy.js && node dist/main.js"]
+CMD ["sh", "-c", "node scripts/validar-entorno.js && node scripts/ensure-prisma-client.js && node scripts/migrate-deploy.js && node dist/main.js"]
