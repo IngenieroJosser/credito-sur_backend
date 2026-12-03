@@ -744,6 +744,69 @@ describe('RoutesService role scoping', () => {
     expect(registrosPorRuta.get('norte')).toEqual([]);
   });
 
+  it('el tamaño de página interno no toca la paginación pública ni omite rutas', async () => {
+    /*
+     * La pregunta, planteada al revisar el arreglo de memoria: ¿«una ruta por
+     * página» es interno, o cambió el contrato de la API?
+     *
+     * Es interno. `porPagina` solo parte la lista de rutas que se proyectan
+     * dentro de `proyectarRutas`; el `take`/`skip` público sigue viniendo del
+     * DTO y `meta` sigue diciendo lo mismo. Esta prueba lo fija, porque es
+     * exactamente el tipo de cambio que se cuela sin que nada falle: las
+     * tarjetas saldrían bien y la paginación mal.
+     *
+     * Y lo segundo que fija: que NINGUNA ruta se quede sin proyección. El
+     * servicio avisa con `logger.error` cuando una ruta con clientes no
+     * vuelve de la proyección; aquí se exige que ese aviso no aparezca.
+     */
+    const ids = ['r1', 'r2', 'r3'];
+    const rutas = ids.map((id) => ({
+      id,
+      activa: true,
+      cobrador: { nombres: 'Ana', apellidos: 'Test' },
+      asignaciones: [{ clienteId: `cli-${id}`, creadoEn: new Date() }],
+    }));
+    const prisma = {
+      ruta: {
+        findMany: jest.fn().mockResolvedValue(rutas),
+        count: jest.fn().mockResolvedValue(37),
+      },
+      cuota: { groupBy: jest.fn().mockResolvedValue([]) },
+      registroVisita: { findMany: jest.fn().mockResolvedValue([]) },
+      pago: { findMany: jest.fn().mockResolvedValue([]) },
+      prestamo: { findMany: jest.fn().mockResolvedValue([]) },
+      caja: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const service = makeService(prisma);
+    jest
+      .spyOn(conPrivados(service), 'getCierresPendientesRutasMap')
+      .mockResolvedValue(new Map());
+    // El logger es privado y no esta en `MetodosPrivadosEspiados`: se espia
+    // por el objeto, que es lo que esta prueba necesita observar.
+    const avisos = jest
+      .spyOn(
+        (service as unknown as { logger: { error: (m: string) => void } })
+          .logger,
+        'error',
+      )
+      .mockImplementation(() => undefined);
+
+    const respuesta = (await service.findAll({ take: 3, skip: 12 })) as {
+      data: { id: string }[];
+      meta: { total: number; take: number; skip: number };
+    };
+
+    // El contrato público, intacto.
+    expect(respuesta.meta).toEqual({ total: 37, take: 3, skip: 12 });
+    expect(respuesta.data.map((r) => r.id)).toEqual(ids);
+    // Y la consulta pública sigue pidiendo lo que le dijeron, no de una en una.
+    expect(prisma.ruta.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ take: 3, skip: 12 }),
+    );
+    // Ninguna ruta se quedó sin proyección.
+    expect(avisos).not.toHaveBeenCalled();
+  });
+
   it('limits route detail for supervisors to assigned routes only', async () => {
     const prisma = {
       ruta: {
