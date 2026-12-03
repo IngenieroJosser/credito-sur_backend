@@ -1,6 +1,13 @@
 import { Prisma, EstadoAprobacion, TipoAprobacion } from '@prisma/client';
 import type { TransaccionPrisma } from '../prisma/prisma.service';
 import { getBogotaStartEndOfDayFromKey } from '../utils/date-utils';
+import { objetoDeJson, textoDeJson } from '../common/json.util';
+import { leerCuotasResumidas, type ResumenCuotas } from './cuotas-resumen-listado';
+
+export interface OpcionesDatosVisitas {
+  cuotasSoloParaElResumen?: boolean;
+  agregarCuotasEnPostgres?: boolean;
+}
 
 function agrupar<T>(filas: T[], clave: (fila: T) => string | null) {
   const mapa = new Map<string, T[]>();
@@ -153,7 +160,10 @@ const PRESTAMOS_DE_LA_JORNADA = (ids: string[]): Prisma.PrestamoWhereInput => ({
 async function cargarAsignacionesPlanas(
   db: TransaccionPrisma,
   ids: string[],
+  fInicio: Date,
   fFin: Date,
+  resumen?: ResumenCuotas,
+  referencias: readonly string[] = [],
 ): Promise<AsignacionDeLaJornada[]> {
   const asignaciones = await db.asignacionRuta.findMany({
     where: { rutaId: { in: ids }, activa: true },
@@ -169,14 +179,37 @@ async function cargarAsignacionesPlanas(
     }),
   ]);
 
-  const cuotas = prestamos.length
+  const prestamoIds = prestamos.map((p) => p.id);
+  const filas =
+    resumen && prestamoIds.length
+      ? await leerCuotasResumidas(db, prestamoIds, fInicio, fFin, referencias)
+      : [];
+  // La agregación incluye una fila aun cuando el crédito no tenga cuotas.
+  // Si no llega la proyección completa, se conserva la lectura exacta anterior.
+  const filasCompletas =
+    resumen &&
+    prestamoIds.length > 0 &&
+    new Set(
+      filas.filter((fila) => typeof fila.total === 'number').map((fila) => fila.prestamoId),
+    ).size === prestamoIds.length;
+  if (filasCompletas) {
+    for (const fila of filas) {
+      resumen.totales.set(fila.prestamoId, fila.total);
+      resumen.vencido.set(fila.prestamoId, fila.vencido);
+    }
+  }
+  const cuotas = filasCompletas
+    ? filas.flatMap(({ id, total: _total, vencido: _vencido, ...cuota }) =>
+        id ? [{ ...cuota, id }] : [],
+      )
+    : prestamos.length
     ? await db.cuota.findMany({
         where: {
-          prestamoId: { in: prestamos.map((p) => p.id) },
+          prestamoId: { in: prestamoIds },
           ...cuotasHastaLaFecha(fFin),
         },
         select: CUOTA_PARA_EL_RESUMEN,
-        orderBy: { fechaVencimiento: 'asc' },
+        orderBy: [{ fechaVencimiento: 'asc' }, { numeroCuota: 'asc' }],
       })
     : [];
 
@@ -288,10 +321,36 @@ export async function cargarVisitas(
    * `total` y `efectividad` del resumen. Es un cambio de comportamiento en una
    * pantalla de dinero, no una optimizacion.
    */
-  opciones?: { cuotasSoloParaElResumen?: boolean },
+  opciones?: OpcionesDatosVisitas,
 ) {
   const { startDate: fInicio, endDate: fFin } =
     getBogotaStartEndOfDayFromKey(fechaKey);
+  const resumen: ResumenCuotas | undefined = opciones?.agregarCuotasEnPostgres
+    ? { totales: new Map(), vencido: new Map() } : undefined;
+  const cargarReprogramaciones = () =>
+    db.aprobacion.findMany({
+      where: {
+        tipoAprobacion: TipoAprobacion.REPROGRAMACION_CUOTA,
+        estado: { in: [EstadoAprobacion.PENDIENTE, EstadoAprobacion.APROBADO] },
+        OR: [
+          { datosSolicitud: { path: ['fechaOperativaRuta'], equals: fechaKey } },
+          { datosSolicitud: { path: ['fechaGestionOriginal'], equals: fechaKey } },
+        ],
+      },
+      orderBy: { creadoEn: 'desc' },
+      select: { id: true, referenciaId: true, estado: true, datosSolicitud: true, creadoEn: true },
+    });
+  const reprogramacionesPrecargadas = resumen ? cargarReprogramaciones() : null;
+  const cargarPlanas = async () => {
+    const reprogramaciones = await reprogramacionesPrecargadas;
+    const referencias = new Set((reprogramaciones ?? []).flatMap((revision) => {
+      const datos = objetoDeJson(revision.datosSolicitud);
+      if (textoDeJson(datos.prestamoId)?.trim()) return [];
+      const cuota = (textoDeJson(datos.cuotaId) || revision.referenciaId || '').trim();
+      return cuota ? [cuota] : [];
+    }));
+    return cargarAsignacionesPlanas(db, ids, fInicio, fFin, resumen, [...referencias]);
+  };
   const [jornadas, pagos, historial, asignaciones, registros, gastos] =
     await Promise.all([
       db.rutaJornada.findMany({
@@ -363,7 +422,9 @@ export async function cargarVisitas(
           },
         },
       }),
-      db.$queryRaw<
+      // La lista no muestra el historial por crédito ni el neto de efectivo.
+      // Detalle y offline conservan íntegros ambos conjuntos.
+      resumen ? [] : db.$queryRaw<
         {
           rutaId: string;
           prestamoId: string;
@@ -378,7 +439,7 @@ export async function cargarVisitas(
       GROUP BY c."rutaId", p."prestamoId"
     `,
       opciones?.cuotasSoloParaElResumen
-        ? cargarAsignacionesPlanas(db, ids, fFin)
+        ? cargarPlanas()
         : db.asignacionRuta.findMany({
             where: { rutaId: { in: ids }, activa: true },
             include: {
@@ -399,7 +460,7 @@ export async function cargarVisitas(
       db.registroVisita.findMany({
         where: { rutaId: { in: ids }, fechaVisita: fechaKey },
       }),
-      db.$queryRaw<{ rutaId: string; monto: number }[]>`
+      resumen ? [] : db.$queryRaw<{ rutaId: string; monto: number }[]>`
       SELECT c."rutaId",SUM(g.monto)::float8 AS monto FROM "Gasto" g JOIN cajas c ON c.id=g."cajaId"
       WHERE c."rutaId" IN (${Prisma.join(ids)}) AND g."fechaGasto" BETWEEN ${fInicio} AND ${fFin}
       GROUP BY c."rutaId"
@@ -415,36 +476,7 @@ export async function cargarVisitas(
   ];
   const [reprogramacionesJornada, clientes] = await Promise.all([
     asignaciones.length
-      ? db.aprobacion.findMany({
-          where: {
-            tipoAprobacion: TipoAprobacion.REPROGRAMACION_CUOTA,
-            estado: {
-              in: [EstadoAprobacion.PENDIENTE, EstadoAprobacion.APROBADO],
-            },
-            OR: [
-              {
-                datosSolicitud: {
-                  path: ['fechaOperativaRuta'],
-                  equals: fechaKey,
-                },
-              },
-              {
-                datosSolicitud: {
-                  path: ['fechaGestionOriginal'],
-                  equals: fechaKey,
-                },
-              },
-            ],
-          },
-          orderBy: { creadoEn: 'desc' },
-          select: {
-            id: true,
-            referenciaId: true,
-            estado: true,
-            datosSolicitud: true,
-            creadoEn: true,
-          },
-        })
+      ? (reprogramacionesPrecargadas ?? cargarReprogramaciones())
       : [],
     idsRegularizados.length
       ? db.cliente.findMany({
@@ -485,7 +517,9 @@ export async function cargarVisitas(
    * trae todas las cuotas, el mapa no se calcula y la suma del arreglo sigue
    * siendo la de siempre.
    */
-  const totalCuotasPorPrestamo = opciones?.cuotasSoloParaElResumen
+  const totalCuotasPorPrestamo = resumen?.totales.size
+    ? resumen.totales
+    : opciones?.cuotasSoloParaElResumen
     ? new Map(
         (
           await db.cuota.groupBy({
@@ -532,6 +566,7 @@ export async function cargarVisitas(
     reprogramacionesJornada,
     gastosFinal: gastosRuta.get(rutaId) ?? 0,
     totalCuotasPorPrestamo,
+    ...(resumen && { moraPorPrestamo: resumen.vencido }),
     clienteRegularizado: (id: string) => {
       const c = clientesPorId.get(id);
       return (

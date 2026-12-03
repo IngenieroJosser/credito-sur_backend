@@ -336,7 +336,8 @@ export class BackupService {
           },
         });
         const info = await stat(temporal);
-        if (info.size === 0) throw new Error('Volcado vacío');
+        if (info.size === 0)
+          throw new InternalServerErrorException('El volcado de PostgreSQL está vacío.');
         await execFileAsync(this.getPgRestorePath(), ['--list', temporal], {
           timeout: 60_000,
           maxBuffer: 4 * 1024 * 1024,

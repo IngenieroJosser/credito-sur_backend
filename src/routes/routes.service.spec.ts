@@ -698,31 +698,11 @@ describe('RoutesService role scoping', () => {
       'proyectarVisitas',
     );
     await service.findAll({ take: 2 });
-    /*
-     * ── Por que aqui ya son DOS consultas, y no una (2026-12-02) ──────────
-     *
-     * Esta prueba afirmaba una sola consulta para las dos rutas. El listado
-     * cargaba la jornada de 50 rutas por pagina, y eso es exactamente lo que
-     * agotaba el heap: medido en el contenedor con los limites de Render, con
-     * las 5 rutas del juego de pruebas en una sola pagina, TRES peticiones
-     * concurrentes a /routes mataban el proceso -`Reached heap limit`, exit
-     * 139, a los 3 min 48 s de carga sostenida-, porque el pico es toda la
-     * cartera de la empresa materializada a la vez.
-     *
-     * Ahora el LISTADO va de una ruta por pagina: el pico es la jornada de UNA
-     * ruta. Medido con la misma sonda, 6 rondas de 3 concurrentes con el heap
-     * plano en 100-149 MB, donde antes moria en la ronda 2.
-     *
-     * El precio es este: una consulta por ruta en vez de una por cada 50. Se
-     * paga a sabiendas. Lo que sigue prohibido -y lo vigila el bloque de
-     * abajo- es RECONTAR la meta por su cuenta, que era el defecto original.
-     * El agrupado entre rutas se vigila aqui y, con las 50 por pagina, en
-     * `getDailyVisitsBatch`.
-     */
-    expect(prisma.registroVisita.findMany).toHaveBeenCalledTimes(2);
+    // Ambas rutas caben en el lote compacto, incluso si comparten un cliente.
+    expect(prisma.registroVisita.findMany).toHaveBeenCalledTimes(1);
     expect(
       prisma.registroVisita.findMany.mock.calls.map(([c]) => c.where.rutaId.in),
-    ).toEqual([['norte'], ['sur']]);
+    ).toEqual([['norte', 'sur']]);
     /*
      * Y la ausencia se queda en SU ruta.
      *
@@ -733,9 +713,8 @@ describe('RoutesService role scoping', () => {
      * registros de las dos rutas y el codigo los AGRUPA por `rutaId`.
      *
      * Ahi es donde un lote puede cruzar las rutas, asi que la prueba mira justo
-     * esa costura: que a la proyeccion de «norte» le lleguen los registros de
-     * «norte» y a la de «sur» ninguno. Si el agrupado se equivocara, el
-     * compartido saldria ausente en las dos y nadie iria a cobrarle en «sur».
+     * esa agrupación: la ausencia solo llega a «sur». El cliente debe seguir
+     * disponible en «norte».
      */
     const registrosPorRuta = new Map<string, unknown[]>(
       espiaProyeccion.mock.calls.map(([rutaId, , datos]) => [
@@ -769,11 +748,13 @@ describe('RoutesService role scoping', () => {
      * vuelve de la proyección; aquí se exige que ese aviso no aparezca.
      */
     const ids = ['r1', 'r2', 'r3'];
-    const rutas = ids.map((id) => ({
+    const rutas = ids.map((id, i) => ({
       id,
       activa: true,
       cobrador: { nombres: 'Ana', apellidos: 'Test' },
-      asignaciones: [{ clienteId: `cli-${id}`, creadoEn: new Date() }],
+      asignaciones: Array.from({ length: i === 1 ? 2000 : 3000 }, (_, j) => ({
+        clienteId: `cli-${id}-${j}`, creadoEn: new Date(),
+      })),
     }));
     const prisma = {
       ruta: {
@@ -812,6 +793,9 @@ describe('RoutesService role scoping', () => {
     expect(prisma.ruta.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ take: 3, skip: 12 }),
     );
+    expect(
+      prisma.registroVisita.findMany.mock.calls.map(([c]) => c.where.rutaId.in),
+    ).toEqual([['r1', 'r2'], ['r3']]);
     // Ninguna ruta se quedó sin proyección.
     expect(avisos).not.toHaveBeenCalled();
   });

@@ -1272,20 +1272,7 @@ export class RoutesService {
 
             asignaciones: {
               where: { activa: true },
-
-              include: {
-                cliente: {
-                  select: {
-                    id: true,
-
-                    nombres: true,
-
-                    apellidos: true,
-
-                    dni: true,
-                  },
-                },
-              },
+              select: { clienteId: true, creadoEn: true },
             },
 
             _count: {
@@ -1315,9 +1302,12 @@ export class RoutesService {
       const { activadas: rutasActivadasHoy, diaNoLaboral } =
         await this.getActivacionHoyRutasMap(rutaIds);
 
-      const rutasConClientes = rutas
-        .filter((r) => r.asignaciones.length > 0)
-        .map((r) => r.id);
+      const asignacionesPorRuta = new Map(
+        rutas
+          .filter((r) => r.asignaciones.length > 0)
+          .map((r) => [r.id, r.asignaciones.length]),
+      );
+      const rutasConClientes = [...asignacionesPorRuta.keys()];
       const ahora = new Date();
       const fecha = getBogotaDayKey(ahora);
       const { startDate, endDate } = getBogotaStartEndOfDayFromKey(fecha);
@@ -1330,7 +1320,8 @@ export class RoutesService {
         },
         // De toda la proyeccion, este listado usa `resumen` y `mora`: ninguna
         // cuota viaja al navegador desde aqui.
-        { cuotasSoloParaElResumen: true },
+        { cuotasSoloParaElResumen: true, agregarCuotasEnPostgres: true },
+        asignacionesPorRuta,
       );
       const movimientos = await leerRecaudoContable(
         this.prisma,
@@ -3374,36 +3365,26 @@ export class RoutesService {
      * `getDailyVisitsBatch`, el otro llamador, NO lo pasa: ese devuelve la
      * proyeccion entera al navegador del cobrador, con sus cuotas.
      */
-    opciones?: { cuotasSoloParaElResumen?: boolean },
+    opciones?: Parameters<typeof cargarVisitas>[3],
+    asignacionesPorRuta?: ReadonlyMap<string, number>,
   ) {
     const resultado = new Map<string, T>();
-    /*
-     * De cuántas rutas se carga la jornada a la vez.
-     *
-     * ── Por qué el listado va de una en una ───────────────────────────────
-     *
-     * Lo que sobrevive entre vueltas del bucle es `resultado`, que por ruta
-     * guarda solo el resumen y la mora: unos bytes. Lo grande -los clientes,
-     * sus créditos y sus cuotas- vive en `obtener`, que sale de alcance al
-     * final de cada vuelta. Así que el tamaño de la página ES el pico de
-     * memoria de la petición.
-     *
-     * Medido en el contenedor con los límites de Render: con las 5 rutas en
-     * una sola página, el pico son las 62.400 cuotas de toda la empresa a la
-     * vez, y TRES peticiones concurrentes volvían a agotar el heap -el proceso
-     * murió a los 3 min 48 s de carga sostenida, con el mismo
-     * `Reached heap limit`- aunque una sola petición ya pasara.
-     *
-     * De una en una, el pico es la jornada de UNA ruta. Cuesta una consulta
-     * por ruta en vez de una por cada 50, y el listado de rutas de una
-     * financiera se cuenta por decenas, no por miles.
-     *
-     * El camino del cobrador (`getDailyVisitsBatch`) sigue de 50 en 50: ahí
-     * los ids ya vienen acotados a lo que ese actor puede ver.
-     */
-    const porPagina = opciones?.cuotasSoloParaElResumen ? 1 : 50;
-    for (let inicio = 0; inicio < ids.length; inicio += porPagina) {
-      const pagina = ids.slice(inicio, inicio + porPagina);
+    // Con las cuotas resumidas se agrupa hasta el volumen ensayado, sin
+    // sumar otras rutas a una jornada grande. El detalle conserva sus lotes.
+    const listadoCompacto = opciones?.agregarCuotasEnPostgres && asignacionesPorRuta;
+    const porPagina = listadoCompacto ? 5 : opciones?.cuotasSoloParaElResumen ? 1 : 50;
+    let inicio = 0;
+    while (inicio < ids.length) {
+      const pagina: string[] = [];
+      let asignaciones = 0;
+      while (inicio < ids.length && pagina.length < porPagina) {
+        const id = ids[inicio];
+        const cantidad = asignacionesPorRuta?.get(id) ?? 0;
+        if (listadoCompacto && pagina.length && asignaciones + cantidad > 5000) break;
+        pagina.push(id);
+        asignaciones += cantidad;
+        inicio++;
+      }
       const obtener = await cargarVisitas(
         this.prisma,
         pagina,

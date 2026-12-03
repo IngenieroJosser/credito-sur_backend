@@ -37,7 +37,9 @@ export function moraDelListado(datos: DatosVisitas, inicio: Date) {
         continue;
       vistos.add(p.id);
       saldo += Number(p.saldoPendiente);
-      for (const c of p.cuotas)
+      const totalVencido = datos.moraPorPrestamo?.get(p.id);
+      if (totalVencido !== undefined) vencido += totalVencido;
+      else for (const c of p.cuotas)
         if (c.estado !== 'PAGADA' && c.fechaVencimiento < inicio)
           vencido += Number(c.monto);
     }

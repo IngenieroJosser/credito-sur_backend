@@ -1162,6 +1162,31 @@ describe('PaymentsService', () => {
       }));
     });
 
+    it('permite el cobro de oficina sin ruta explícita con una asignación activa', async () => {
+      const prestamo = { ...PRESTAMO_ACTIVO, rutaId: null };
+      prisma.prestamo.findFirst.mockResolvedValue(prestamo);
+      prisma._txMock.prestamo.findFirst.mockResolvedValue(prestamo);
+
+      await service.create(
+        {
+          prestamoId: 'prestamo-1',
+          montoTotal: 110000,
+          metodoPago: MetodoPago.EFECTIVO,
+        },
+        undefined,
+        { id: 'admin-1', rol: RolUsuario.ADMIN },
+      );
+
+      expect(prisma._txMock.asignacionRuta.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { clienteId: 'cliente-1', activa: true } }),
+      );
+      expect(prisma._txMock.pago.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ origenGestion: 'OFICINA', rutaId: 'ruta-1' }),
+        }),
+      );
+    });
+
     it('ignora el cobradorId del body y atribuye el pago al supervisor que salió a cobrar', async () => {
       await service.create(
         {
