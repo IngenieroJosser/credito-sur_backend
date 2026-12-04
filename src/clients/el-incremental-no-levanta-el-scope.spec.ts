@@ -96,6 +96,38 @@ describe('el incremental no levanta el acotado por ruta', () => {
   /** El `where` de la consulta paginada de clientes. */
   const whereDeLaConsulta = () => wheres[wheres.length - 1] ?? {};
 
+  it('pagina el delta compuesto sin offset ni ampliar el alcance de clientes vivos', async () => {
+    const desde = '2026-01-01T00:00:00.000Z';
+    const hasta = '2026-01-02T00:00:00.000Z';
+    const filtros = { desde, hasta, cursorId: 'ultimo', page: 3, forCredit: true };
+    const respuesta = await service.getAllClients(filtros, cobrador);
+
+    expect(respuesta).toMatchObject({ deltaClientes: { hasta } });
+    expect(prisma.cliente.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        orderBy: [{ actualizadoEn: 'asc' }, { id: 'asc' }],
+        skip: undefined,
+        where: expect.objectContaining({
+          AND: expect.arrayContaining([
+            expect.objectContaining({ actualizadoEn: { lte: new Date(hasta) } }),
+          ]),
+        }),
+      }),
+    );
+    expect(JSON.stringify(whereDeLaConsulta())).toContain('cob-1');
+  });
+
+  it('recupera IDs faltantes con el alcance vigente, sin depender del cursor', async () => {
+    const filtros = { ids: 'cli-1,cli-2', forCredit: true };
+    await service.getAllClients(filtros, cobrador);
+    expect(whereDeLaConsulta()).toMatchObject({
+      id: { in: ['cli-1', 'cli-2'] },
+      eliminadoEn: null,
+      asignacionesRuta: { some: { activa: true } },
+    });
+    expect(JSON.stringify(whereDeLaConsulta())).toContain('cob-1');
+  });
+
   it('PISO: sin «desde», el cobrador va acotado a su ruta', async () => {
     /*
      * Si esto fallara, el scope no estaría puesto para empezar y la

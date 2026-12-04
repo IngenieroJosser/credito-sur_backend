@@ -30,6 +30,7 @@ import { generarPDFClientes } from '../templates/exports/clientes.template';
 import { generarExcelClientesCreditosImportable } from '../templates/exports/importables.template';
 import { unoDeLosPermitidos } from '../common/texto.util';
 import { esReferenciaClienteRegistrado } from '../importaciones/cedula-provisional';
+import { cursorDeltaActualizado, idsParaRecuperacion } from '../common/cursor-delta';
 
 /**
  * Un archivo que la pantalla manda al guardar un cliente.
@@ -732,6 +733,9 @@ export class ClientsService {
        * para que la copia offline pueda quitarlos.
        */
       desde?: string;
+      cursorId?: string;
+      hasta?: string;
+      ids?: string;
       /** Página (1-based). Default: 1. */
       page?: number;
       /** Registros por página. Default: 100. Máximo: 200. */
@@ -780,8 +784,12 @@ export class ClientsService {
       // En contexto de creación de crédito el cobrador usa el scope amplio
       // (todos los clientes no bloqueados); en el resto de vistas usa el scope
       // restringido a su ruta asignada.
+      const delta = cursorDeltaActualizado(desde, filters.cursorId, filters.hasta);
+      const ids = idsParaRecuperacion(filters.ids);
+      if ((ids || delta) && !actor?.id) throw new UnauthorizedException();
+      if (ids && desde) throw new BadRequestException('Use IDs o cursor, no ambos.');
       const clientScope =
-        forCredit && this.isCollector(actor)
+        !ids && !delta && forCredit && this.isCollector(actor)
           ? this.creditCreationClientScope(actor)
           : this.collectorClientScope(actor);
 
@@ -789,6 +797,7 @@ export class ClientsService {
         eliminadoEn: null, // Solo clientes no eliminados
         ...clientScope,
       };
+      if (ids) where.id = { in: ids };
 
       /*
        * Sincronización incremental (mismo mecanismo que /loans).
@@ -828,7 +837,17 @@ export class ClientsService {
       const esIncremental = Boolean(
         desdeFecha && !Number.isNaN(desdeFecha.getTime()),
       );
-      if (esIncremental) {
+      if (delta) {
+        delete where.eliminadoEn;
+        delete where.asignacionesRuta;
+        const borradosScope = this.scopeSinExigirAsignacionActiva(clientScope.asignacionesRuta);
+        where.AND = [delta.filtro, {
+          OR: [
+            { eliminadoEn: null, ...clientScope },
+            { eliminadoEn: { not: null }, ...clientScope, ...(borradosScope && { asignacionesRuta: borradosScope }) },
+          ],
+        }];
+      } else if (esIncremental) {
         delete (where as Record<string, unknown>).eliminadoEn;
         const scopeDeSincronizacion = this.scopeSinExigirAsignacionActiva(
           where.asignacionesRuta,
@@ -914,7 +933,7 @@ export class ClientsService {
       // En modo incremental solo necesitamos los clientes que cambiaron:
       // sin estadísticas ni relaciones extra. Se aplica el mismo límite de
       // paginación que el modo normal para no bloquear el pool de conexiones.
-      if (esIncremental) {
+      if (esIncremental || ids) {
         const t0 = Date.now();
         const mem0 = process.memoryUsage();
         this.logger.log(
@@ -956,9 +975,9 @@ export class ClientsService {
               take: 1,
             },
           },
-          orderBy: { actualizadoEn: 'asc' },
-          take: limit,
-          skip,
+          orderBy: delta ? [{ actualizadoEn: 'asc' }, { id: 'asc' }] : { actualizadoEn: 'asc' },
+          take: ids?.length ?? limit,
+          skip: delta || ids ? undefined : skip,
         });
         const mem1 = process.memoryUsage();
         this.logger.log(
@@ -973,6 +992,7 @@ export class ClientsService {
          * del otro sitio y un `|| 0` tragándose el `undefined`.
          */
         return {
+          ...(delta && { deltaClientes: { hasta: delta.hasta } }),
           clientes: clientes.map(({ asignacionesRuta, ...cliente }) => ({
             ...cliente,
             rutaId: asignacionesRuta[0]?.rutaId ?? null,

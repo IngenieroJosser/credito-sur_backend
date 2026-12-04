@@ -101,6 +101,9 @@ export class ClientsController {
      */
     @Query('bandaMora') bandaMora: string,
     @Request() req: RequestConUsuario,
+    @Query('cursorId') cursorId?: string,
+    @Query('hasta') hasta?: string,
+    @Query('ids') ids?: string,
   ) {
     return this.clientsService.getAllClients(
       {
@@ -112,6 +115,9 @@ export class ClientsController {
         page: page ? Number(page) : 1,
         limit: limit ? Number(limit) : 100,
         bandaMora: bandaMora || undefined,
+        cursorId,
+        hasta,
+        ids,
       },
       req.user,
     );

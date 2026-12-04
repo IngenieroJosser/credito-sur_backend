@@ -10,6 +10,7 @@ import {
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import { codigoDeError } from '../common/error.util';
 import { cursorDeltaPrestamos } from './cursor-delta-prestamos';
+import { idsParaRecuperacion } from '../common/cursor-delta';
 import {
   EstadoPrestamo,
   EstadoCuota,
@@ -288,6 +289,35 @@ export class LoansService implements OnModuleInit {
   private trunc2(n: number): number {
     if (!Number.isFinite(n)) return 0;
     return Math.trunc(n * 100) / 100;
+  }
+
+  async idsAutorizadosParaCopia(actor?: { id?: string; rol?: RolUsuario } | null) {
+    if (!actor?.id || !actor.rol) throw new ForbiddenException();
+    const filas = await this.prisma.prestamo.findMany({
+      where: {
+        ...this.alcanceLecturaCreditos(actor),
+        eliminadoEn: null,
+        cliente: { eliminadoEn: null },
+        estado: { in: [EstadoPrestamo.ACTIVO, EstadoPrestamo.EN_MORA] },
+      },
+      select: { id: true },
+    });
+    const ids = filas.map(({ id }) => id);
+    // El encabezado no cambia en todos los flujos que modifican cuotas.
+    // Una huella incluye altas, bajas y cambios aun con la misma marca de tiempo.
+    const revisiones = ids.length ? await this.prisma.$queryRaw<{ id: string; huella: string }[]>`
+      SELECT q."prestamoId" AS id,
+             md5(string_agg(md5(to_jsonb(q)::text), '' ORDER BY q.id)) AS huella
+      FROM cuotas q
+      WHERE q."prestamoId" = ANY(${ids}::text[])
+      GROUP BY q."prestamoId"
+    ` : [];
+    const huellas = new Map(revisiones.map(({ id, huella }) => [id, huella]));
+    return {
+      ids,
+      total: ids.length,
+      revisionesCuotas: Object.fromEntries(ids.map(id => [id, huellas.get(id) ?? 'sin-cuotas'])),
+    };
   }
 
   /**
@@ -1692,6 +1722,7 @@ export class LoansService implements OnModuleInit {
       desde?: string;
       cursorId?: string;
       hasta?: string;
+      ids?: string;
     },
     actor?: { id?: string; rol?: RolUsuario } | null,
   ) {
@@ -1731,6 +1762,10 @@ export class LoansService implements OnModuleInit {
        */
       const desdeFecha = desde ? new Date(desde) : null;
       const delta = cursorDeltaPrestamos(desde, filters.cursorId, filters.hasta);
+      const ids = idsParaRecuperacion(filters.ids);
+      if (ids && (!actor?.id || !actor.rol)) throw new ForbiddenException();
+      if (ids && desde) throw new BadRequestException('Use IDs o cursor, no ambos.');
+      if (ids) where.AND = [{ id: { in: ids }, cliente: { eliminadoEn: null } }];
       const esIncremental = Boolean(
         desdeFecha && !Number.isNaN(desdeFecha.getTime()),
       );

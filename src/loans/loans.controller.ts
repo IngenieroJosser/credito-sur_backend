@@ -171,6 +171,7 @@ export class LoansController {
     @Query('desde') desde?: string,
     @Query('cursorId') cursorId?: string,
     @Query('hasta') hasta?: string,
+    @Query('ids') ids?: string,
   ) {
     // Validar límite máximo
     const safeLimit = Math.min(limit, 100); // Máximo 100 por página
@@ -187,9 +188,24 @@ export class LoansController {
         desde,
         cursorId,
         hasta,
+        ids,
       },
       req.user,
     );
+  }
+
+  @Get('ids-autorizados')
+  @Roles(
+    RolUsuario.SUPER_ADMINISTRADOR,
+    RolUsuario.ADMIN,
+    RolUsuario.COORDINADOR,
+    RolUsuario.SUPERVISOR,
+    RolUsuario.COBRADOR,
+    RolUsuario.CONTADOR,
+    RolUsuario.PUNTO_DE_VENTA,
+  )
+  getIdsAutorizados(@Request() req: RequestConUsuario) {
+    return this.loansService.idsAutorizadosParaCopia(req.user);
   }
 
   @Get('export')
