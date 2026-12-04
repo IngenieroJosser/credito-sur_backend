@@ -425,11 +425,11 @@ export class DashboardService {
         >`
           SELECT r."cobradorId" AS cobrador_id,
                  COALESCE(SUM(q."monto"), 0)::float8 AS meta
-          FROM "Cuota" q
+          FROM cuotas q
           JOIN "Prestamo" p ON p.id = q."prestamoId"
-          JOIN "Ruta" r ON r.id = p."rutaId"
+          JOIN rutas r ON r.id = p."rutaId"
           WHERE q."fechaVencimiento" BETWEEN ${startDate} AND ${endDate}
-            AND r."cobradorId" = ANY(${cobradorIds}::uuid[])
+            AND r."cobradorId" IN (${Prisma.join(cobradorIds)})
           GROUP BY r."cobradorId"
         `;
         const metasMap = new Map(

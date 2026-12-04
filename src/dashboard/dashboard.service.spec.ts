@@ -50,6 +50,32 @@ function buildPrismaMock(overrides: DobleDePrisma = {}) {
 }
 
 describe('DashboardService accounting-backed collections', () => {
+  it('consulta la meta del top de cobradores con las tablas y claves de PostgreSQL', async () => {
+    const base = buildPrismaMock();
+    const $queryRaw = jest.fn((partes: TemplateStringsArray) => {
+      const sql = partes.join('?');
+      if (!sql.includes('AS cobrador_id')) return Promise.resolve([{ total: 0, monto: 0 }]);
+      expect(sql).toMatch(/FROM cuotas q/);
+      expect(sql).toMatch(/JOIN rutas r/);
+      expect(sql).not.toContain('::uuid');
+      return Promise.resolve([{ cobrador_id: 'cobrador-1', meta: 1000 }]);
+    });
+    const prisma = {
+      ...base,
+      pago: {
+        ...base.pago,
+        groupBy: jest.fn().mockResolvedValue([{ cobradorId: 'cobrador-1', _sum: { montoTotal: 250 } }]),
+      },
+      usuario: {
+        ...base.usuario,
+        findMany: jest.fn().mockResolvedValue([{ id: 'cobrador-1', nombres: 'Persona', apellidos: 'Prueba' }]),
+      },
+      $queryRaw,
+    };
+    await new DashboardService(comoPrisma(prisma)).getDashboardData('month');
+    expect($queryRaw.mock.calls.some(([partes]) => partes.join('').includes('AS cobrador_id'))).toBe(true);
+  });
+
   it('usa ledger PAGO como fuente del recaudo del dashboard', async () => {
     const prisma = buildPrismaMock();
 
