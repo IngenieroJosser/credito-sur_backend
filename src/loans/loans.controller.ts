@@ -169,6 +169,8 @@ export class LoansController {
     @Request() req: RequestConUsuario,
     @Query('clienteId') clienteId?: string,
     @Query('desde') desde?: string,
+    @Query('cursorId') cursorId?: string,
+    @Query('hasta') hasta?: string,
   ) {
     // Validar límite máximo
     const safeLimit = Math.min(limit, 100); // Máximo 100 por página
@@ -183,6 +185,8 @@ export class LoansController {
         limit: safeLimit,
         clienteId,
         desde,
+        cursorId,
+        hasta,
       },
       req.user,
     );

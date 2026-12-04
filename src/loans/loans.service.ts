@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import { codigoDeError } from '../common/error.util';
+import { cursorDeltaPrestamos } from './cursor-delta-prestamos';
 import {
   EstadoPrestamo,
   EstadoCuota,
@@ -1689,6 +1690,8 @@ export class LoansService implements OnModuleInit {
        * quedaria vivo para siempre en el telefono.
        */
       desde?: string;
+      cursorId?: string;
+      hasta?: string;
     },
     actor?: { id?: string; rol?: RolUsuario } | null,
   ) {
@@ -1727,12 +1730,14 @@ export class LoansService implements OnModuleInit {
        * lo borrado seguia vivo en el aparato.
        */
       const desdeFecha = desde ? new Date(desde) : null;
+      const delta = cursorDeltaPrestamos(desde, filters.cursorId, filters.hasta);
       const esIncremental = Boolean(
         desdeFecha && !Number.isNaN(desdeFecha.getTime()),
       );
       if (esIncremental) {
         delete (where as Record<string, unknown>).eliminadoEn;
-        (where as Record<string, unknown>).actualizadoEn = { gt: desdeFecha };
+        if (delta) where.AND = [delta.filtro];
+        else if (desdeFecha) where.actualizadoEn = { gt: desdeFecha };
       }
 
       if (actor?.rol !== RolUsuario.PUNTO_DE_VENTA && tipo !== 'todos' && tipo !== '') {
@@ -1913,7 +1918,7 @@ export class LoansService implements OnModuleInit {
               },
             },
           },
-          skip,
+          skip: delta ? 0 : skip,
           take: limit,
           /*
            * Con `desde`, ordenar por `actualizadoEn` ASCENDENTE.
@@ -1930,9 +1935,9 @@ export class LoansService implements OnModuleInit {
            * sincronización offline; la pantalla sigue viendo lo más reciente
            * primero.
            */
-          orderBy: esIncremental
-            ? { actualizadoEn: 'asc' }
-            : { creadoEn: 'desc' },
+          orderBy: delta
+            ? [{ actualizadoEn: 'asc' }, { id: 'asc' }]
+            : esIncremental ? { actualizadoEn: 'asc' } : { creadoEn: 'desc' },
         }),
         this.prisma.prestamo.count({ where }),
       ]);
@@ -2249,6 +2254,7 @@ export class LoansService implements OnModuleInit {
 
       return {
         prestamos: prestamosTransformados,
+        ...(delta && { deltaPrestamos: { hasta: delta.hasta } }),
         estadisticas: {
           total: totalPrestamos || 0,
           activos: activos || 0,
