@@ -2,8 +2,11 @@
 
 ## Alcance
 
-Render, Vercel y Neon son el entorno temporal de aceptación. Los datos ya
-importados se usan para pruebas y no equivalen a la cartera definitiva.
+La aceptación usa Render Free para el backend, Vercel para el frontend,
+Neon Free para PostgreSQL mediante la integración gestionada desde Vercel
+y Cloudinary para archivos. Confirmar que Render apunta al mismo recurso
+antes de promover. Los datos importados se usan para pruebas y no equivalen
+a la cartera definitiva. La migración al VPS es una actividad posterior.
 No se exige que Render Free soporte el escenario de crecimiento. La evidencia
 de capacidad anterior se conserva para dimensionar el VPS; no se repitió.
 
@@ -70,9 +73,10 @@ sh -c 'node scripts/validar-entorno.js && node scripts/ensure-prisma-client.js &
 ## Respaldo previo y restauración
 
 Antes de promover, el responsable debe registrar los SHA actualmente
-desplegados, confirmar base y rama de Neon y revisar el estado de Prisma
-con `pnpm exec prisma migrate status` por el endpoint directo. Si falta una
-migración o hay una fallida, detenerse y revisarla antes de arrancar.
+desplegados, confirmar el proveedor y la base que usa el backend, y revisar
+el estado de Prisma con `pnpm exec prisma migrate status` por la conexión
+directa autorizada. Si falta una migración o hay una fallida, detenerse y
+revisarla antes de arrancar.
 
 Con una ventana sin escrituras de aceptación y un usuario autorizado, usar
 un cliente del mismo major de PostgreSQL o posterior. Inyectar las
