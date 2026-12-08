@@ -337,7 +337,9 @@ export class BackupService {
         });
         const info = await stat(temporal);
         if (info.size === 0)
-          throw new InternalServerErrorException('El volcado de PostgreSQL está vacío.');
+          throw new InternalServerErrorException(
+            'El volcado de PostgreSQL está vacío.',
+          );
         await execFileAsync(this.getPgRestorePath(), ['--list', temporal], {
           timeout: 60_000,
           maxBuffer: 4 * 1024 * 1024,
@@ -404,14 +406,26 @@ export class BackupService {
        * fallido.
        */
       const hayConQueRestaurar = !!dumpInfo;
-      const advertencias = [
-        dumpError ? `[pg_dump] ${dumpError.hint ?? dumpError.message}` : null,
+      /*
+       * Lo del Excel se guarda SIEMPRE, también cuando el respaldo sale
+       * FALLIDO por falta de volcado. Si solo se escribiera en la rama buena,
+       * el día que fallen las dos cosas a la vez el historial diría «no hubo
+       * volcado» y se callaría que el Excel se paró a los 190 MB de heap,
+       * que es justo el dato con el que se decide si hace falta la versión en
+       * streaming.
+       */
+      const advertenciasDelExcel = [
         excelOmitido
           ? `[Excel omitido] ${excelOmitido.motivo} El volcado SQL sí está: con él se restaura la base.`
           : null,
         !excelHecho && !excelOmitido
           ? `[Excel] ${razonExcel ?? 'No se pudo generar la hoja de cálculo.'}`
           : null,
+      ].filter(Boolean) as string[];
+
+      const advertencias = [
+        dumpError ? `[pg_dump] ${dumpError.hint ?? dumpError.message}` : null,
+        ...advertenciasDelExcel,
       ].filter(Boolean);
 
       const updated = await this.prisma.backupRun.update({
@@ -426,9 +440,12 @@ export class BackupService {
             ? advertencias.length
               ? advertencias.join(' | ')
               : null
-            : `Respaldo FALLIDO: no se generó el volcado SQL, que es lo único con lo que se restaura la base. ${
-                dumpError?.hint ?? dumpError?.message ?? ''
-              }`.trim(),
+            : [
+                `Respaldo FALLIDO: no se generó el volcado SQL, que es lo único con lo que se restaura la base. ${
+                  dumpError?.hint ?? dumpError?.message ?? ''
+                }`.trim(),
+                ...advertenciasDelExcel,
+              ].join(' | '),
           metadata: {
             pgDumpPath: this.getPgDumpPath(),
             backupDir: this.getBackupDir(),
