@@ -43,6 +43,8 @@ Los dos árboles de trabajo están limpios.
 | `955ae6c` | formateadores y marca de agua fuera de las dos plantillas que más repetían |
 | `21f0e84` | lint del backend sin hallazgos reales |
 | `07a6f44` | inventario pasa a la maquinaria compartida |
+| `3ea80c6` | informe de la intervención |
+| `c6d8450` | paleta ARGB, borde y estilo de encabezado a la maquinaria compartida |
 
 **Frontend** (`refactor/estructura-2026-12`, sobre `origin/main`):
 
@@ -285,21 +287,28 @@ completar.
 
 ## 8. Resultado de las pruebas
 
+Corrida con la máquina sin otra carga y con el PostgreSQL aislado en pie, que
+es lo que faltaba para que la medición valga:
+
 | | Suites | Pruebas | Pasan | Fallan | No se ejecutan |
 |---|---:|---:|---:|---:|---:|
-| Backend | 136 | 1.343 | 1.339 | 0 | 2 |
+| Backend | 136 | 1.343 | 1.341 | 0 | 0 |
 | Frontend | 143 | 8.933 | 8.933 | 0 | 0 |
 
 (2 pruebas omitidas en el backend, las mismas que antes de la intervención.)
 
-Las dos que no se pueden ejecutar son
+Las dos suites que piden persistencia —
 `importaciones/preparacion/importacion-historica.aislada.spec.ts` y
-`expediente-historico.aislada.spec.ts`. Piden el PostgreSQL aislado de
-`127.0.0.1:55483` y fallan con «Can't reach database server»: **Docker no está
-arrancado en esta máquina**. Son exactamente las mismas dos que fallaban en la
-línea base, por la misma causa, y el código no participa. No son una regresión,
-pero **quedan sin comprobar** y hay que pasarlas con el contenedor en pie antes
-de dar la intervención por cerrada.
+`expediente-historico.aislada.spec.ts`— **sí corrieron y pasan** (39 s cada
+una) contra el contenedor aislado de `127.0.0.1:55483`. En las corridas
+anteriores fallaban con «Can't reach database server» porque Docker estaba
+apagado en esta máquina, no por el código. Ya no queda ese hueco.
+
+El centinela de rendimiento `utils/fechas-sin-formateador-por-llamada.spec.ts`
+pasa. En una corrida anterior falló, y la causa era mía: lancé la suite
+completa mientras corrían dos compilaciones y otro jest, y el centinela mide
+microsegundos por llamada. Las mediciones de rendimiento solo valen con la
+máquina sola.
 
 Compilación de producción correcta en los dos repositorios. TypeScript sin
 errores en los dos, en modo completo.
@@ -308,18 +317,16 @@ errores en los dos, en modo completo.
 
 ## 9. Riesgos residuales
 
-1. **Las dos pruebas aisladas siguen sin ejecutarse.** Es el único hueco de
-   verificación de esta intervención.
-2. **El reporte de gastos ahora pesa 2 MB en PDF**, como los otros doce, porque
+1. **El reporte de gastos ahora pesa 2 MB en PDF**, como los otros doce, porque
    incrusta el logo sin comprimir en cada página. Era así en los demás desde
    siempre; ahora también en este. Si ese peso es un problema para quien lo
    descarga, el arreglo es comprimir el logo una vez, no quitarlo de un reporte.
-3. **La duplicación de las exportaciones sigue en 153 bloques.** El par de
+2. **La duplicación de las exportaciones sigue en 153 bloques.** El par de
    cabeza son todavía gastos e historial de pagos con 54, que es la maquinaria
    de PDF —encabezado de página, encabezado de tabla y pie— que no se extrajo
    porque depende de la paleta de cada reporte, y la paleta está esperando
    decisión.
-4. **El respaldo sigue sin comprobarse restaurando.** Del trabajo anterior:
+3. **El respaldo sigue sin comprobarse restaurando.** Del trabajo anterior:
    `pg_dump` ya está en la imagen y el criterio de éxito ya exige el volcado,
    pero generar un volcado y restaurarlo en una base aislada comparando
    recuentos está pendiente. Un archivo generado no es un respaldo hasta que se
@@ -332,11 +339,10 @@ errores en los dos, en modo completo.
 En el orden del diagnóstico, lo siguiente con beneficio alto y riesgo
 manejable:
 
-1. Pasar las dos pruebas aisladas con Docker arrancado.
-2. Llevar la discrepancia del recaudo operativo a decisión, y después unificar
+1. Llevar la discrepancia del recaudo operativo a decisión, y después unificar
    las dos pantallas. Son 58 bloques y la unificación está bloqueada solo por
    eso.
-3. Decidir la paleta corporativa y terminar la extracción de la maquinaria de
+2. Decidir la paleta corporativa y terminar la extracción de la maquinaria de
    PDF de las exportaciones. Quedan 153 bloques en ese directorio.
 4. Caracterizar `routes.service.ts` y `VistaCobrador.tsx` **antes** de plantear
    su reparto, documentando primero dónde están los límites transaccionales.
