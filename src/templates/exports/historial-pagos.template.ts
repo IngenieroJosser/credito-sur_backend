@@ -9,12 +9,11 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
-import * as fs from 'fs';
-import * as path from 'path';
 import {
   formatBogotaFecha,
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
+import { rutaDelLogoCorporativo } from './maquinaria-export';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -145,12 +144,6 @@ function applyDataCell(
 
 // ─── Logo helper ──────────────────────────────────────────────────────────────
 
-function getLogoPath(): string | null {
-  const prod = path.join(process.cwd(), 'dist/assets/logo.png');
-  const dev = path.join(process.cwd(), 'src/assets/logo.png');
-  return fs.existsSync(prod) ? prod : fs.existsSync(dev) ? dev : null;
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // GENERADOR EXCEL
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -203,7 +196,7 @@ export async function generarExcelPagos(
   ws.getRow(3).height = 20;
   ws.mergeCells('A2:C3');
 
-  const logoPath = getLogoPath();
+  const logoPath = rutaDelLogoCorporativo();
   if (logoPath) {
     const logoId = workbook.addImage({ filename: logoPath, extension: 'png' });
     ws.addImage(logoId, {
@@ -628,7 +621,7 @@ export async function generarPDFPagos(
 
   // ── Watermark ─────────────────────────────────────────────────────────────
   const drawWatermark = () => {
-    const logoPath = getLogoPath();
+    const logoPath = rutaDelLogoCorporativo();
     if (!logoPath) return;
     try {
       doc.save();

@@ -9,14 +9,13 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
-import * as fs from 'fs';
-import * as path from 'path';
 import {
   claveColorRiesgoExport,
   esRiesgoCriticoExport,
   etiquetaNivelRiesgoExport,
 } from './riesgo-labels';
 import { formatBogotaFechaHora } from '../../utils/date-utils';
+import { rutaDelLogoCorporativo } from './maquinaria-export';
 
 // ─── Paleta corporativa ────────────────────────────────────────────────────────
 const COLOR = {
@@ -493,15 +492,9 @@ export async function generarPDFMora(
 
   const fmtCOP = (v: number) => `$${(v || 0).toLocaleString('es-CO')}`;
 
-  const getLogoPath = () => {
-    const pProd = path.join(process.cwd(), 'dist/assets/logo.png');
-    const pDev = path.join(process.cwd(), 'src/assets/logo.png');
-    return fs.existsSync(pProd) ? pProd : fs.existsSync(pDev) ? pDev : null;
-  };
-
   const drawWatermark = () => {
     try {
-      const lp = getLogoPath();
+      const lp = rutaDelLogoCorporativo();
       if (lp) {
         doc.save();
         doc.opacity(0.08);

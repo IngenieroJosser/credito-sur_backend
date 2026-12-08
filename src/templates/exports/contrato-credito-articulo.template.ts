@@ -17,12 +17,11 @@
  */
 
 import * as PDFDocument from 'pdfkit';
-import * as fs from 'fs';
-import * as path from 'path';
 import {
   formatBogotaFecha,
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
+import { rutaDelLogoCorporativo } from './maquinaria-export';
 
 // ─── Constantes de empresa ────────────────────────────────────────────────────
 
@@ -132,12 +131,6 @@ export function nombreDeArticuloConCantidad(data: {
   return unidades > 1 ? `${unidades} x ${nombre}` : nombre;
 }
 
-function getLogoPath(): string | null {
-  const pProd = path.join(process.cwd(), 'dist/assets/logo.png');
-  const pDev = path.join(process.cwd(), 'src/assets/logo.png');
-  return fs.existsSync(pProd) ? pProd : fs.existsSync(pDev) ? pDev : null;
-}
-
 // ─── Generador PDF ────────────────────────────────────────────────────────────
 
 export async function generarContratoPDF(
@@ -169,7 +162,7 @@ export async function generarContratoPDF(
   // ── Watermark ───────────────────────────────────────────────────────────────
   const drawWatermark = () => {
     try {
-      const lp = getLogoPath();
+      const lp = rutaDelLogoCorporativo();
       if (lp) {
         doc.save();
         doc.opacity(0.05);

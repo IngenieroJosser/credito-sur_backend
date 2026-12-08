@@ -9,12 +9,11 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
-import * as fs from 'fs';
-import * as path from 'path';
 import {
   formatBogotaFecha,
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
+import { rutaDelLogoCorporativo } from './maquinaria-export';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -281,7 +280,7 @@ export async function generarPDFGastos(
 
   // ── Watermark ─────────────────────────────────────────────────────────────
   const drawWatermark = () => {
-    const logoPath = getLogoPath();
+    const logoPath = rutaDelLogoCorporativo();
     if (!logoPath) return;
     try {
       doc.save();
@@ -569,14 +568,3 @@ export async function generarPDFGastos(
 }
 
 // ─── Helper para logo ───────────────────────────────────────────────────────────
-function getLogoPath(): string | null {
-  const possiblePaths = [
-    path.join(process.cwd(), 'public', 'logo.png'),
-    path.join(process.cwd(), 'public', 'logo.jpg'),
-    path.join(process.cwd(), 'assets', 'logo.png'),
-  ];
-  for (const p of possiblePaths) {
-    if (fs.existsSync(p)) return p;
-  }
-  return null;
-}

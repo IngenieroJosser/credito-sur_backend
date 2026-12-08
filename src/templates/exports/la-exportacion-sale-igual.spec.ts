@@ -254,8 +254,21 @@ describe('reporte de gastos', () => {
 
     expect(filename).toBe('gastos_2026-03-05.pdf');
     expect(contentType).toBe('application/pdf');
-    expect(data.length).toBe(3657);
-    expect(huellaPdf(data)).toBe('bb4328de4179c2c6581f7cd5');
+    /*
+     * CAMBIO INTENCIONADO, y es el motivo de que esta prueba exista.
+     *
+     * Antes: 3.657 bytes. Ahora: 2.008.166, que son los 2 MB del logo
+     * incrustado. Este reporte era el UNICO que salia sin logo ni marca de
+     * agua, porque su copia de `getLogoPath` buscaba en `public/`, carpeta
+     * que no existe en el repositorio. Al pasar a `rutaDelLogoCorporativo`
+     * imprime la marca igual que los otros doce reportes.
+     *
+     * Las otras tres huellas -el Excel de gastos y el Excel y el PDF de
+     * pagos- NO se movieron, que es la prueba de que la extraccion no
+     * cambio nada mas.
+     */
+    expect(data.length).toBe(2008166);
+    expect(huellaPdf(data)).toBe('0ee13fede668675c8a57eed2');
   });
 
   it('dos corridas dan la misma huella, que es lo que hace valida la prueba', async () => {

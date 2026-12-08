@@ -19,9 +19,8 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
-import * as fs from 'fs';
-import * as path from 'path';
 import { formatBogotaFechaHora } from '../../utils/date-utils';
+import { rutaDelLogoCorporativo } from './maquinaria-export';
 
 export interface RutaCobradorRow {
   nro: number;
@@ -89,12 +88,6 @@ function fmtEstadoVisita(
   if (e === 'pendiente') return 'GESTIÓN REABIERTA';
 
   return '';
-}
-
-function getLogoPath(): string | null {
-  const prod = path.join(process.cwd(), 'dist/assets/logo.png');
-  const dev = path.join(process.cwd(), 'src/assets/logo.png');
-  return fs.existsSync(prod) ? prod : fs.existsSync(dev) ? dev : null;
 }
 
 // ─── Columnas PDF ─────────────────────────────────────────────────────────────
@@ -307,7 +300,7 @@ export async function generarPDFRutaCobrador(
   // ── Watermark (sin cambios respecto al original) ──────────────────────────
   const drawWatermark = () => {
     try {
-      const lp = getLogoPath();
+      const lp = rutaDelLogoCorporativo();
       if (lp) {
         doc.save();
         doc.opacity(0.08);

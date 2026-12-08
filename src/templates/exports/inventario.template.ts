@@ -10,12 +10,11 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
-import * as fs from 'fs';
-import * as path from 'path';
 import {
   formatBogotaFecha,
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
+import { rutaDelLogoCorporativo } from './maquinaria-export';
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
 
@@ -82,12 +81,6 @@ function fmtFecha(f: Date | string): string {
 
 function fmtCOP(v: number): string {
   return `$${(v || 0).toLocaleString('es-CO')}`;
-}
-
-function getLogoPath(): string | null {
-  const prod = path.join(process.cwd(), 'dist/assets/logo.png');
-  const dev = path.join(process.cwd(), 'src/assets/logo.png');
-  return fs.existsSync(prod) ? prod : fs.existsSync(dev) ? dev : null;
 }
 
 function solidFill(argb: string): ExcelJS.Fill {
@@ -311,7 +304,7 @@ export async function generarPDFInventario(
   const PH = doc.page.height; // 612
 
   // ── Watermark ──────────────────────────────────────────────────────────────
-  const logoPath = getLogoPath();
+  const logoPath = rutaDelLogoCorporativo();
   const drawWatermark = () => {
     if (!logoPath) return;
     try {
