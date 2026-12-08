@@ -13,7 +13,10 @@ import {
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
 import {
+  PALETA_XLSX,
+  bordeDeCelda,
   dibujarMarcaDeAgua,
+  estiloDeEncabezado,
   fmtCopExport,
   fmtFechaExport,
   rellenoSolido,
@@ -42,52 +45,7 @@ export interface GastosTotales {
 
 // ─── Paleta corporativa ───────────────────────────────────────────────────────
 
-const C = {
-  // Azul
-  AZUL_DARK: 'FF1A5F8A',
-  AZUL_MED: 'FF2B7BB5',
-  AZUL_SOFT: 'FFD6E9F5',
-  AZUL_PALE: 'FFEBF4FB',
-  // Naranja
-  NAR_DARK: 'FFD4600A',
-  NAR_MED: 'FFF07A28',
-  NAR_SOFT: 'FFFDE8D5',
-  NAR_PALE: 'FFFEF3EC',
-  // Neutros
-  BLANCO: 'FFFFFFFF',
-  GRIS_TEXTO: 'FF2D3748',
-  GRIS_MED: 'FF718096',
-  GRIS_CLARO: 'FFE2E8F0',
-  GRIS_FONDO: 'FFF7FAFC',
-  GRIS_ALT: 'FFF0F4F8',
-} as const;
-
 // ─── Utilidades ───────────────────────────────────────────────────────────────
-
-function cellBorder(
-  bottomStyle: ExcelJS.BorderStyle = 'hair',
-  bottomColor: string = C.GRIS_CLARO,
-): Partial<ExcelJS.Borders> {
-  return {
-    bottom: { style: bottomStyle, color: { argb: bottomColor } },
-    right: { style: 'hair', color: { argb: C.GRIS_CLARO } },
-  };
-}
-
-function applyHeader(cell: ExcelJS.Cell, bgArgb: string = C.AZUL_MED): void {
-  cell.font = {
-    bold: true,
-    size: 9,
-    color: { argb: C.BLANCO },
-    name: 'Calibri',
-  };
-  cell.fill = rellenoSolido(bgArgb);
-  cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-  cell.border = {
-    bottom: { style: 'medium', color: { argb: C.NAR_MED } },
-    right: { style: 'thin', color: { argb: C.BLANCO } },
-  };
-}
 
 // ─── Generador Excel ──────────────────────────────────────────────────────────
 
@@ -113,7 +71,7 @@ export async function generarExcelGastos(
   titleCell.font = {
     bold: true,
     size: 16,
-    color: { argb: C.AZUL_DARK },
+    color: { argb: PALETA_XLSX.AZUL_DARK },
     name: 'Calibri',
   };
   titleCell.alignment = { horizontal: 'center' };
@@ -124,7 +82,7 @@ export async function generarExcelGastos(
   subtitleCell.value = `Reporte generado: ${formatBogotaFechaHora(new Date())}`;
   subtitleCell.font = {
     size: 10,
-    color: { argb: C.GRIS_MED },
+    color: { argb: PALETA_XLSX.GRIS_MED },
     name: 'Calibri',
   };
   subtitleCell.alignment = { horizontal: 'center' };
@@ -150,7 +108,7 @@ export async function generarExcelGastos(
   headerRow.height = 25;
   headers.forEach((h, i) => {
     const cell = headerRow.getCell(i + 1);
-    applyHeader(cell);
+    estiloDeEncabezado(cell);
   });
 
   // Datos
@@ -171,11 +129,11 @@ export async function generarExcelGastos(
     // Estilo de filas alternado
     const isEven = idx % 2 === 0;
     row.eachCell((cell) => {
-      cell.font = { size: 9, color: { argb: C.GRIS_TEXTO }, name: 'Calibri' };
+      cell.font = { size: 9, color: { argb: PALETA_XLSX.GRIS_TEXTO }, name: 'Calibri' };
       cell.alignment = { vertical: 'middle', wrapText: true };
-      cell.border = cellBorder();
+      cell.border = bordeDeCelda();
       if (isEven) {
-        cell.fill = rellenoSolido(C.GRIS_FONDO);
+        cell.fill = rellenoSolido(PALETA_XLSX.GRIS_FONDO);
       }
     });
 
@@ -195,12 +153,12 @@ export async function generarExcelGastos(
   totalLabel.font = {
     bold: true,
     size: 11,
-    color: { argb: C.AZUL_DARK },
+    color: { argb: PALETA_XLSX.AZUL_DARK },
     name: 'Calibri',
   };
   totalLabel.alignment = { horizontal: 'right', vertical: 'middle' };
-  totalLabel.fill = rellenoSolido(C.AZUL_SOFT);
-  totalLabel.border = cellBorder('medium', C.AZUL_MED);
+  totalLabel.fill = rellenoSolido(PALETA_XLSX.AZUL_SOFT);
+  totalLabel.border = bordeDeCelda('medium', PALETA_XLSX.AZUL_MED);
 
   const totalValue = worksheet.getCell(`H${totalRowIndex}`);
   totalValue.value = totales.totalGastos;
@@ -208,28 +166,28 @@ export async function generarExcelGastos(
   totalValue.font = {
     bold: true,
     size: 11,
-    color: { argb: C.NAR_DARK },
+    color: { argb: PALETA_XLSX.NAR_DARK },
     name: 'Calibri',
   };
   totalValue.alignment = { horizontal: 'right', vertical: 'middle' };
-  totalValue.fill = rellenoSolido(C.NAR_SOFT);
-  totalValue.border = cellBorder('medium', C.NAR_MED);
+  totalValue.fill = rellenoSolido(PALETA_XLSX.NAR_SOFT);
+  totalValue.border = bordeDeCelda('medium', PALETA_XLSX.NAR_MED);
 
   worksheet.getCell(`I${totalRowIndex}`).value = totales.cantidadGastos;
   worksheet.getCell(`I${totalRowIndex}`).font = {
     bold: true,
     size: 11,
-    color: { argb: C.GRIS_TEXTO },
+    color: { argb: PALETA_XLSX.GRIS_TEXTO },
     name: 'Calibri',
   };
   worksheet.getCell(`I${totalRowIndex}`).alignment = {
     horizontal: 'center',
     vertical: 'middle',
   };
-  worksheet.getCell(`I${totalRowIndex}`).fill = rellenoSolido(C.GRIS_FONDO);
-  worksheet.getCell(`I${totalRowIndex}`).border = cellBorder(
+  worksheet.getCell(`I${totalRowIndex}`).fill = rellenoSolido(PALETA_XLSX.GRIS_FONDO);
+  worksheet.getCell(`I${totalRowIndex}`).border = bordeDeCelda(
     'medium',
-    C.GRIS_MED,
+    PALETA_XLSX.GRIS_MED,
   );
 
   const buffer = await workbook.xlsx.writeBuffer();

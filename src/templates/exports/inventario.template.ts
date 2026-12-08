@@ -12,6 +12,7 @@ import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
 import { formatBogotaFechaHora } from '../../utils/date-utils';
 import {
+  PALETA_XLSX,
   fmtCopExport,
   fmtFechaExport,
   rellenoSolido,
@@ -41,16 +42,14 @@ export interface InventarioTotales {
 
 // ─── Paleta ───────────────────────────────────────────────────────────────────
 
+/*
+ * Los tres colores que este reporte usa y la paleta compartida no trae: el
+ * rojo del stock por debajo del minimo y el gris pizarra de sus encabezados.
+ * Los demas vienen de `PALETA_XLSX`, donde se comprobo que coinciden valor por
+ * valor con los de las otras dos plantillas.
+ */
 const XL = {
-  AZUL_DARK: 'FF1A5F8A',
-  AZUL_MED: 'FF2B7BB5',
-  AZUL_PALE: 'FFEBF4FB',
-  NAR_MED: 'FFF07A28',
-  NAR_PALE: 'FFFEF3EC',
-  BLANCO: 'FFFFFFFF',
-  GRIS_TEXTO: 'FF2D3748',
-  GRIS_MED: 'FF718096',
-  GRIS_CLARO: 'FFE2E8F0',
+  ...PALETA_XLSX,
   ROJO_PALE: 'FFFEF2F2',
   ROJO_DARK: 'FFDC2626',
   SLATE: 'FF334155',

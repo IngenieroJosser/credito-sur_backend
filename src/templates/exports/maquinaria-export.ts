@@ -119,3 +119,75 @@ export function fmtCopExport(valor: number): string {
 export function rellenoSolido(argb: string): ExcelJS.Fill {
   return { type: 'pattern', pattern: 'solid', fgColor: { argb } };
 }
+
+/**
+ * La paleta corporativa en ARGB, que es lo que ExcelJS pide.
+ *
+ * Estaba copiada en tres plantillas —reporte de gastos, historial de pagos e
+ * inventario— y, comprobado valor por valor, **coinciden en todo lo que
+ * comparten**: los catorce colores son los mismos y la de inventario solo trae
+ * menos. Por eso esta sí se puede centralizar.
+ *
+ * La paleta del PDF, en cambio, NO se puede: ahí el mismo nombre tiene valores
+ * distintos en plantillas distintas —`GRIS_MED` es `#94A3B8` en nueve reportes
+ * y `#718096` en cuatro, `AZUL_MED` es `#2676AC` en siete y `#2B7BB5` en
+ * cuatro— y unificarlos cambiaría el aspecto impreso de algunos. Cuál es el
+ * color corporativo es una decisión de negocio, y está registrada sin resolver
+ * en `docs/informe-refactorizacion-2026-12.md`.
+ *
+ * Si un reporte necesita un color que no está aquí —inventario usa un rojo y un
+ * gris pizarra propios— lo declara él, al lado de donde lo usa.
+ */
+export const PALETA_XLSX = {
+  AZUL_DARK: 'FF1A5F8A',
+  AZUL_MED: 'FF2B7BB5',
+  AZUL_SOFT: 'FFD6E9F5',
+  AZUL_PALE: 'FFEBF4FB',
+  NAR_DARK: 'FFD4600A',
+  NAR_MED: 'FFF07A28',
+  NAR_SOFT: 'FFFDE8D5',
+  NAR_PALE: 'FFFEF3EC',
+  BLANCO: 'FFFFFFFF',
+  GRIS_TEXTO: 'FF2D3748',
+  GRIS_MED: 'FF718096',
+  GRIS_CLARO: 'FFE2E8F0',
+  GRIS_FONDO: 'FFF7FAFC',
+  GRIS_ALT: 'FFF0F4F8',
+} as const;
+
+/** El borde de una fila de datos: una línea fina abajo y otra a la derecha. */
+export function bordeDeCelda(
+  estiloInferior: ExcelJS.BorderStyle = 'hair',
+  colorInferior: string = PALETA_XLSX.GRIS_CLARO,
+): Partial<ExcelJS.Borders> {
+  return {
+    bottom: { style: estiloInferior, color: { argb: colorInferior } },
+    right: { style: 'hair', color: { argb: PALETA_XLSX.GRIS_CLARO } },
+  };
+}
+
+/**
+ * El encabezado de una columna: letra blanca en negrita sobre fondo azul, con
+ * la raya naranja debajo que separa el encabezado de los datos.
+ */
+export function estiloDeEncabezado(
+  celda: ExcelJS.Cell,
+  fondoArgb: string = PALETA_XLSX.AZUL_MED,
+): void {
+  celda.font = {
+    bold: true,
+    size: 9,
+    color: { argb: PALETA_XLSX.BLANCO },
+    name: 'Calibri',
+  };
+  celda.fill = rellenoSolido(fondoArgb);
+  celda.alignment = {
+    horizontal: 'center',
+    vertical: 'middle',
+    wrapText: true,
+  };
+  celda.border = {
+    bottom: { style: 'medium', color: { argb: PALETA_XLSX.NAR_MED } },
+    right: { style: 'thin', color: { argb: PALETA_XLSX.BLANCO } },
+  };
+}
