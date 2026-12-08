@@ -12,7 +12,7 @@ import {
   formatBogotaFecha,
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
-import { rutaDelLogoCorporativo } from './maquinaria-export';
+import { rutaDelLogoCorporativo, PALETA_PDF } from './maquinaria-export';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -344,16 +344,18 @@ export async function generarPDFContable(
   const buffers: Buffer[] = [];
   doc.on('data', (chunk: Buffer) => buffers.push(chunk));
 
-  const BLANCO = '#FFFFFF';
-  const GRIS_CLR = '#E2E8F0';
-  const GRIS_MED = '#94A3B8';
-  const GRIS_TXT = '#475569';
-  const AZUL_DARK = '#1A5F8A';
-  const AZUL_MED = '#2676AC';
-  const AZUL_PALE = '#F0F9FF';
-  const NAR_DARK = '#D95C0F';
-  const NAR_MED = '#F07A28';
-  const NAR_SOFT = '#FDE8D5';
+  const {
+    BLANCO,
+    BORDE: GRIS_CLR,
+    ATENUADO_LISTADO: GRIS_MED,
+    TEXTO_LISTADO: GRIS_TXT,
+    AZUL_CORPORATIVO: AZUL_DARK,
+    AZUL_MEDIO_LISTADO: AZUL_MED,
+    AZUL_PALIDO_LISTADO: AZUL_PALE,
+    NARANJA_OSCURO_LISTADO: NAR_DARK,
+    NARANJA: NAR_MED,
+    NARANJA_SUAVE: NAR_SOFT,
+  } = PALETA_PDF;
 
   const fmtCOP = (v: number) => `$${(v || 0).toLocaleString('es-CO')}`;
 
@@ -413,7 +415,7 @@ export async function generarPDFContable(
       {
         label: 'TOTAL CAJAS',
         val: String(cajas.length),
-        bg: '#D6E9F5',
+        bg: PALETA_PDF.AZUL_SUAVE,
         color: AZUL_DARK,
         isNum: false,
       },
@@ -427,7 +429,7 @@ export async function generarPDFContable(
       {
         label: 'TRANSACCIONES',
         val: String(transacciones.length),
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         color: GRIS_TXT,
         isNum: false,
       },
@@ -663,7 +665,7 @@ export async function generarPDFContable(
       if (ci === 1) {
         doc
           .font('Helvetica-Bold')
-          .fillColor(t.tipo === 'INGRESO' ? '#059669' : '#DC2626');
+          .fillColor(t.tipo === 'INGRESO' ? PALETA_PDF.VERDE : PALETA_PDF.ROJO);
       } else if (ci === 2) {
         doc.font('Helvetica-Bold').fillColor(AZUL_DARK);
       } else if (ci === 3) {

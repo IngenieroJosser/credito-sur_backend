@@ -21,7 +21,7 @@ import {
   formatBogotaFecha,
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
-import { rutaDelLogoCorporativo } from './maquinaria-export';
+import { rutaDelLogoCorporativo, PALETA_PDF } from './maquinaria-export';
 
 // ─── Constantes de empresa ────────────────────────────────────────────────────
 
@@ -95,14 +95,14 @@ export interface ContratoData {
 // ─── Paleta ───────────────────────────────────────────────────────────────────
 
 const C = {
-  AZUL_DARK: '#1A5F8A',
-  AZUL_MED: '#2B7BB5',
-  GRIS_TXT: '#2D3748',
-  GRIS_MED: '#718096',
-  GRIS_CLR: '#E2E8F0',
-  GRIS_FONDO: '#F7FAFC',
+  AZUL_DARK: PALETA_PDF.AZUL_CORPORATIVO,
+  AZUL_MED: PALETA_PDF.AZUL_MEDIO_DOCUMENTO,
+  GRIS_TXT: PALETA_PDF.TEXTO_DOCUMENTO,
+  GRIS_MED: PALETA_PDF.ATENUADO_DOCUMENTO,
+  GRIS_CLR: PALETA_PDF.BORDE,
+  GRIS_FONDO: PALETA_PDF.GRIS_FONDO,
   NEGRO: '#000000',
-  BLANCO: '#FFFFFF',
+  BLANCO: PALETA_PDF.BLANCO,
 };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────

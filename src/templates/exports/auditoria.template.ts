@@ -12,7 +12,7 @@ import {
   formatBogotaFecha,
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
-import { rutaDelLogoCorporativo } from './maquinaria-export';
+import { rutaDelLogoCorporativo, PALETA_PDF } from './maquinaria-export';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -166,14 +166,16 @@ export async function generarPDFAuditoria(
   const buffers: Buffer[] = [];
   doc.on('data', (chunk: Buffer) => buffers.push(chunk));
 
-  const BLANCO = '#FFFFFF';
-  const GRIS_CLR = '#E2E8F0';
-  const GRIS_MED = '#94A3B8';
-  const GRIS_TXT = '#475569';
+  const {
+    BLANCO,
+    BORDE: GRIS_CLR,
+    ATENUADO_LISTADO: GRIS_MED,
+    TEXTO_LISTADO: GRIS_TXT,
+  } = PALETA_PDF;
   const SLATE_DARK = '#1E293B';
-  const SLATE_MED = '#475569';
+  const { TEXTO_LISTADO: SLATE_MED } = PALETA_PDF;
   const SLATE_PALE = '#F1F5F9';
-  const AZUL_DARK = '#1A5F8A';
+  const { AZUL_CORPORATIVO: AZUL_DARK } = PALETA_PDF;
 
   const drawWatermark = () => {
     try {
@@ -237,13 +239,13 @@ export async function generarPDFAuditoria(
       {
         label: 'SISTEMA BASE',
         val: 'Créditos del Sur V1.0',
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         color: GRIS_TXT,
       },
       {
         label: 'NIVEL DE ACCESO',
         val: 'Administrador / Sistema',
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         color: GRIS_TXT,
       },
     ].forEach((m, i) => {

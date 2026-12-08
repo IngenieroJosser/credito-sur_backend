@@ -9,9 +9,7 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
-import {
-  formatBogotaFechaHora,
-} from '../../utils/date-utils';
+import { formatBogotaFechaHora } from '../../utils/date-utils';
 import {
   PALETA_XLSX,
   bordeDeCelda,
@@ -21,6 +19,7 @@ import {
   fmtFechaExport,
   rellenoSolido,
   rutaDelLogoCorporativo,
+  PALETA_PDF,
 } from './maquinaria-export';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
@@ -85,8 +84,14 @@ function applyDataCell(
   par: boolean,
   overrideBg?: string,
 ): void {
-  cell.fill = rellenoSolido(overrideBg ?? (par ? PALETA_XLSX.BLANCO : PALETA_XLSX.AZUL_PALE));
-  cell.font = { size: 9, color: { argb: PALETA_XLSX.GRIS_TEXTO }, name: 'Calibri' };
+  cell.fill = rellenoSolido(
+    overrideBg ?? (par ? PALETA_XLSX.BLANCO : PALETA_XLSX.AZUL_PALE),
+  );
+  cell.font = {
+    size: 9,
+    color: { argb: PALETA_XLSX.GRIS_TEXTO },
+    name: 'Calibri',
+  };
   cell.alignment = { vertical: 'middle' };
   cell.border = bordeDeCelda();
 }
@@ -180,21 +185,30 @@ export async function generarExcelPagos(
 
   // ── Fila 4: Separador naranja ──────────────────────────────────────────────
   ws.getRow(4).height = 3;
-  for (let c = 1; c <= NCOLS; c++) ws.getCell(4, c).fill = rellenoSolido(PALETA_XLSX.NAR_MED);
+  for (let c = 1; c <= NCOLS; c++)
+    ws.getCell(4, c).fill = rellenoSolido(PALETA_XLSX.NAR_MED);
 
   // ── Fila 5: Meta ───────────────────────────────────────────────────────────
   ws.getRow(5).height = 18;
   ws.mergeCells('A5:F5');
   const metaL = ws.getCell('A5');
   metaL.value = `Generado: ${formatBogotaFechaHora(new Date())}  |  Período: ${fecha}`;
-  metaL.font = { size: 9, color: { argb: PALETA_XLSX.GRIS_MED }, name: 'Calibri' };
+  metaL.font = {
+    size: 9,
+    color: { argb: PALETA_XLSX.GRIS_MED },
+    name: 'Calibri',
+  };
   metaL.alignment = { horizontal: 'left', vertical: 'middle' };
   metaL.fill = rellenoSolido(PALETA_XLSX.GRIS_FONDO);
 
   ws.mergeCells('G5:M5');
   const metaR = ws.getCell('G5');
   metaR.value = `Total: ${totales.totalPagos}  |  Abonos: ${totales.cantidadAbonos ?? 0}  |  Cuotas: ${totales.cantidadCuotasCompletas ?? 0}`;
-  metaR.font = { size: 9, color: { argb: PALETA_XLSX.GRIS_MED }, name: 'Calibri' };
+  metaR.font = {
+    size: 9,
+    color: { argb: PALETA_XLSX.GRIS_MED },
+    name: 'Calibri',
+  };
   metaR.alignment = { horizontal: 'right', vertical: 'middle' };
   metaR.fill = rellenoSolido(PALETA_XLSX.GRIS_FONDO);
 
@@ -203,10 +217,30 @@ export async function generarExcelPagos(
   ws.getRow(7).height = 26;
 
   const kpis: [string, number, string, string][] = [
-    ['TOTAL RECAUDADO', totales.totalRecaudado, PALETA_XLSX.AZUL_DARK, PALETA_XLSX.AZUL_SOFT],
-    ['CAPITAL', totales.totalCapital ?? 0, PALETA_XLSX.GRIS_TEXTO, PALETA_XLSX.GRIS_ALT],
-    ['INTERESES', totales.totalIntereses ?? 0, PALETA_XLSX.NAR_DARK, PALETA_XLSX.NAR_SOFT],
-    ['MORA', totales.totalMora ?? 0, PALETA_XLSX.GRIS_TEXTO, PALETA_XLSX.GRIS_ALT],
+    [
+      'TOTAL RECAUDADO',
+      totales.totalRecaudado,
+      PALETA_XLSX.AZUL_DARK,
+      PALETA_XLSX.AZUL_SOFT,
+    ],
+    [
+      'CAPITAL',
+      totales.totalCapital ?? 0,
+      PALETA_XLSX.GRIS_TEXTO,
+      PALETA_XLSX.GRIS_ALT,
+    ],
+    [
+      'INTERESES',
+      totales.totalIntereses ?? 0,
+      PALETA_XLSX.NAR_DARK,
+      PALETA_XLSX.NAR_SOFT,
+    ],
+    [
+      'MORA',
+      totales.totalMora ?? 0,
+      PALETA_XLSX.GRIS_TEXTO,
+      PALETA_XLSX.GRIS_ALT,
+    ],
   ];
 
   const kpiRanges: [string, string][] = [
@@ -332,7 +366,9 @@ export async function generarExcelPagos(
             name: 'Calibri',
           };
         } else {
-          cell.fill = rellenoSolido(par ? PALETA_XLSX.AZUL_PALE : PALETA_XLSX.AZUL_SOFT);
+          cell.fill = rellenoSolido(
+            par ? PALETA_XLSX.AZUL_PALE : PALETA_XLSX.AZUL_SOFT,
+          );
           cell.font = {
             bold: true,
             size: 9,
@@ -370,7 +406,9 @@ export async function generarExcelPagos(
   };
   totLabel.fill = rellenoSolido(PALETA_XLSX.AZUL_DARK);
   totLabel.alignment = { horizontal: 'left', vertical: 'middle' };
-  totLabel.border = { top: { style: 'medium', color: { argb: PALETA_XLSX.NAR_MED } } };
+  totLabel.border = {
+    top: { style: 'medium', color: { argb: PALETA_XLSX.NAR_MED } },
+  };
 
   const totVals: [string, number][] = [
     ['G', totales.totalRecaudado],
@@ -390,7 +428,9 @@ export async function generarExcelPagos(
     };
     cell.fill = rellenoSolido(PALETA_XLSX.AZUL_DARK);
     cell.alignment = { horizontal: 'right', vertical: 'middle' };
-    cell.border = { top: { style: 'medium', color: { argb: PALETA_XLSX.NAR_MED } } };
+    cell.border = {
+      top: { style: 'medium', color: { argb: PALETA_XLSX.NAR_MED } },
+    };
   });
   for (let c = 11; c <= NCOLS; c++) {
     ws.getCell(tr, c).fill = rellenoSolido(PALETA_XLSX.AZUL_DARK);
@@ -424,7 +464,8 @@ export async function generarExcelPagos(
   ws2.getColumn('C').width = 22;
 
   ws2.getRow(1).height = 5;
-  for (let c = 1; c <= 3; c++) ws2.getCell(1, c).fill = rellenoSolido(PALETA_XLSX.AZUL_DARK);
+  for (let c = 1; c <= 3; c++)
+    ws2.getCell(1, c).fill = rellenoSolido(PALETA_XLSX.AZUL_DARK);
 
   ws2.mergeCells('A2:C2');
   ws2.getRow(2).height = 30;
@@ -440,7 +481,8 @@ export async function generarExcelPagos(
   ws2T.alignment = { horizontal: 'center', vertical: 'middle' };
 
   ws2.getRow(3).height = 3;
-  for (let c = 1; c <= 3; c++) ws2.getCell(3, c).fill = rellenoSolido(PALETA_XLSX.NAR_MED);
+  for (let c = 1; c <= 3; c++)
+    ws2.getCell(3, c).fill = rellenoSolido(PALETA_XLSX.NAR_MED);
 
   ws2.getRow(4).height = 22;
   ['Cobrador', 'Pagos', 'Monto Recaudado'].forEach((h, i) => {
@@ -466,7 +508,11 @@ export async function generarExcelPagos(
 
       const c1 = ws2.getCell(r, 1);
       c1.value = cobrador;
-      c1.font = { size: 9, color: { argb: PALETA_XLSX.GRIS_TEXTO }, name: 'Calibri' };
+      c1.font = {
+        size: 9,
+        color: { argb: PALETA_XLSX.GRIS_TEXTO },
+        name: 'Calibri',
+      };
       c1.fill = rellenoSolido(par ? PALETA_XLSX.BLANCO : PALETA_XLSX.AZUL_PALE);
       c1.alignment = { vertical: 'middle' };
 
@@ -557,16 +603,18 @@ export async function generarPDFPagos(
   doc.on('data', (chunk: Buffer) => buffers.push(chunk));
 
   // ── Colores ────────────────────────────────────────────────────────────────
-  const AZUL_DARK = '#1A5F8A';
-  const AZUL_MED = '#2B7BB5';
-  const AZUL_PALE = '#EBF4FB';
-  const NAR_MED = '#F07A28';
-  const NAR_DARK = '#D4600A';
-  const NAR_SOFT = '#FDE8D5';
-  const BLANCO = '#FFFFFF';
-  const GRIS_TXT = '#2D3748';
-  const GRIS_MED = '#718096';
-  const GRIS_CLR = '#E2E8F0';
+  const {
+    AZUL_CORPORATIVO: AZUL_DARK,
+    AZUL_MEDIO_DOCUMENTO: AZUL_MED,
+    AZUL_PALIDO_DOCUMENTO: AZUL_PALE,
+    NARANJA: NAR_MED,
+    NARANJA_OSCURO_DOCUMENTO: NAR_DARK,
+    NARANJA_SUAVE: NAR_SOFT,
+    BLANCO,
+    TEXTO_DOCUMENTO: GRIS_TXT,
+    ATENUADO_DOCUMENTO: GRIS_MED,
+    BORDE: GRIS_CLR,
+  } = PALETA_PDF;
 
   // ── Watermark ─────────────────────────────────────────────────────────────
   // ── Encabezado de página ───────────────────────────────────────────────────
@@ -581,12 +629,12 @@ export async function generarPDFPagos(
     doc
       .fontSize(22)
       .font('Helvetica-Bold')
-      .fillColor('#1A5F8A') // Volvemos a Bold pero mantenemos mayúsculas/minúsculas
+      .fillColor(PALETA_PDF.AZUL_CORPORATIVO) // Volvemos a Bold pero mantenemos mayúsculas/minúsculas
       .text('Créditos del Sur', 30, 25);
     doc
       .fontSize(9)
       .font('Helvetica')
-      .fillColor('#F07A28')
+      .fillColor(PALETA_PDF.NARANJA)
       .text('HISTORIAL DE PAGOS', 30, 52, { characterSpacing: 0.5 });
 
     // Bloque fecha (derecha)
@@ -614,25 +662,25 @@ export async function generarPDFPagos(
         label: 'TOTAL RECAUDADO',
         val: totales.totalRecaudado,
         color: AZUL_DARK,
-        bg: '#D6E9F5',
+        bg: PALETA_PDF.AZUL_SUAVE,
       },
       {
         label: 'TOTAL CAPITAL',
         val: totales.totalCapital ?? 0,
         color: GRIS_TXT,
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
       },
       {
         label: 'TOTAL INTERESES',
         val: totales.totalIntereses ?? 0,
         color: NAR_DARK,
-        bg: '#FDE8D5',
+        bg: PALETA_PDF.NARANJA_SUAVE,
       },
       {
         label: 'TOTAL MORA',
         val: totales.totalMora ?? 0,
         color: GRIS_TXT,
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
       },
     ].forEach((m, i) => {
       const mx = startX + i * (metW + gap);
@@ -646,7 +694,10 @@ export async function generarPDFPagos(
         .fontSize(13)
         .font('Helvetica-Bold')
         .fillColor(m.color)
-        .text(fmtCopExport(m.val), mx, metY + 23, { width: metW, align: 'center' });
+        .text(fmtCopExport(m.val), mx, metY + 23, {
+          width: metW,
+          align: 'center',
+        });
     });
 
     return metY + 58;

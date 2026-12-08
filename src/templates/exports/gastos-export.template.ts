@@ -9,9 +9,7 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
-import {
-  formatBogotaFechaHora,
-} from '../../utils/date-utils';
+import { formatBogotaFechaHora } from '../../utils/date-utils';
 import {
   PALETA_XLSX,
   bordeDeCelda,
@@ -20,6 +18,7 @@ import {
   fmtCopExport,
   fmtFechaExport,
   rellenoSolido,
+  PALETA_PDF,
 } from './maquinaria-export';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
@@ -129,7 +128,11 @@ export async function generarExcelGastos(
     // Estilo de filas alternado
     const isEven = idx % 2 === 0;
     row.eachCell((cell) => {
-      cell.font = { size: 9, color: { argb: PALETA_XLSX.GRIS_TEXTO }, name: 'Calibri' };
+      cell.font = {
+        size: 9,
+        color: { argb: PALETA_XLSX.GRIS_TEXTO },
+        name: 'Calibri',
+      };
       cell.alignment = { vertical: 'middle', wrapText: true };
       cell.border = bordeDeCelda();
       if (isEven) {
@@ -184,7 +187,9 @@ export async function generarExcelGastos(
     horizontal: 'center',
     vertical: 'middle',
   };
-  worksheet.getCell(`I${totalRowIndex}`).fill = rellenoSolido(PALETA_XLSX.GRIS_FONDO);
+  worksheet.getCell(`I${totalRowIndex}`).fill = rellenoSolido(
+    PALETA_XLSX.GRIS_FONDO,
+  );
   worksheet.getCell(`I${totalRowIndex}`).border = bordeDeCelda(
     'medium',
     PALETA_XLSX.GRIS_MED,
@@ -215,16 +220,18 @@ export async function generarPDFGastos(
   doc.on('data', (chunk: Buffer) => buffers.push(chunk));
 
   // ── Colores ────────────────────────────────────────────────────────────────
-  const AZUL_DARK = '#1A5F8A';
-  const AZUL_MED = '#2B7BB5';
-  const AZUL_PALE = '#EBF4FB';
-  const NAR_MED = '#F07A28';
-  const NAR_DARK = '#D4600A';
-  const _NAR_SOFT = '#FDE8D5';
-  const BLANCO = '#FFFFFF';
-  const GRIS_TXT = '#2D3748';
-  const GRIS_MED = '#718096';
-  const GRIS_CLR = '#E2E8F0';
+  const {
+    AZUL_CORPORATIVO: AZUL_DARK,
+    AZUL_MEDIO_DOCUMENTO: AZUL_MED,
+    AZUL_PALIDO_DOCUMENTO: AZUL_PALE,
+    NARANJA: NAR_MED,
+    NARANJA_OSCURO_DOCUMENTO: NAR_DARK,
+    NARANJA_SUAVE: _NAR_SOFT,
+    BLANCO,
+    TEXTO_DOCUMENTO: GRIS_TXT,
+    ATENUADO_DOCUMENTO: GRIS_MED,
+    BORDE: GRIS_CLR,
+  } = PALETA_PDF;
 
   // ── Watermark ─────────────────────────────────────────────────────────────
   // ── Encabezado de página ───────────────────────────────────────────────────
@@ -237,12 +244,12 @@ export async function generarPDFGastos(
     doc
       .fontSize(22)
       .font('Helvetica-Bold')
-      .fillColor('#1A5F8A')
+      .fillColor(PALETA_PDF.AZUL_CORPORATIVO)
       .text('Créditos del Sur', 30, 25);
     doc
       .fontSize(9)
       .font('Helvetica')
-      .fillColor('#F07A28')
+      .fillColor(PALETA_PDF.NARANJA)
       .text('HISTORIAL DE PAGOS Y GASTOS', 30, 52, { characterSpacing: 0.5 });
 
     // Bloque fecha (derecha)
@@ -270,28 +277,28 @@ export async function generarPDFGastos(
         label: 'TOTAL GASTOS',
         val: totales.totalGastos,
         color: AZUL_DARK,
-        bg: '#D6E9F5',
+        bg: PALETA_PDF.AZUL_SUAVE,
         fmt: 'money',
       },
       {
         label: 'OPERATIVOS',
         val: totales.totalOperativos ?? 0,
         color: GRIS_TXT,
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         fmt: 'money',
       },
       {
         label: 'PERSONALES',
         val: totales.totalPersonales ?? 0,
         color: NAR_DARK,
-        bg: '#FDE8D5',
+        bg: PALETA_PDF.NARANJA_SUAVE,
         fmt: 'money',
       },
       {
         label: 'CANTIDAD',
         val: totales.cantidadGastos,
         color: GRIS_TXT,
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         fmt: 'count',
       },
     ].forEach((m, i) => {
@@ -302,7 +309,8 @@ export async function generarPDFGastos(
         .font('Helvetica-Bold')
         .fillColor(GRIS_MED)
         .text(m.label, mx, metY + 10, { width: metW, align: 'center' });
-      const displayVal = m.fmt === 'count' ? String(m.val) : fmtCopExport(m.val);
+      const displayVal =
+        m.fmt === 'count' ? String(m.val) : fmtCopExport(m.val);
       doc
         .fontSize(13)
         .font('Helvetica-Bold')

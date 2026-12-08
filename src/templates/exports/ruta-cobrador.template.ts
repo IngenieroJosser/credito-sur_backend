@@ -20,7 +20,7 @@
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
 import { formatBogotaFechaHora } from '../../utils/date-utils';
-import { rutaDelLogoCorporativo } from './maquinaria-export';
+import { rutaDelLogoCorporativo, PALETA_PDF } from './maquinaria-export';
 
 export interface RutaCobradorRow {
   nro: number;
@@ -51,20 +51,20 @@ export interface RutaCobradorMeta {
 }
 
 const C = {
-  BLANCO: '#FFFFFF',
-  GRIS_LINEA: '#E2E8F0',
-  GRIS_TXT: '#475569',
-  GRIS_MED: '#94A3B8',
-  AZUL_DARK: '#1A5F8A',
-  AZUL_MED: '#2676AC',
-  AZUL_PALE: '#F0F9FF',
-  NAR_MED: '#F07A28',
-  ROJO_PALE: '#FEF2F2',
-  ROJO_DARK: '#DC2626',
+  BLANCO: PALETA_PDF.BLANCO,
+  GRIS_LINEA: PALETA_PDF.BORDE,
+  GRIS_TXT: PALETA_PDF.TEXTO_LISTADO,
+  GRIS_MED: PALETA_PDF.ATENUADO_LISTADO,
+  AZUL_DARK: PALETA_PDF.AZUL_CORPORATIVO,
+  AZUL_MED: PALETA_PDF.AZUL_MEDIO_LISTADO,
+  AZUL_PALE: PALETA_PDF.AZUL_PALIDO_LISTADO,
+  NAR_MED: PALETA_PDF.NARANJA,
+  ROJO_PALE: PALETA_PDF.ROJO_SUAVE,
+  ROJO_DARK: PALETA_PDF.ROJO,
   AMARILLO_PALE: '#FFFBEB',
-  AMARILLO_DARK: '#D97706',
+  AMARILLO_DARK: PALETA_PDF.AMBAR,
   VERDE_PALE: '#ECFDF5',
-  VERDE_DARK: '#059669',
+  VERDE_DARK: PALETA_PDF.VERDE,
 } as const;
 
 const fmtCOP = (v: number) => `$${(v || 0).toLocaleString('es-CO')}`;
@@ -387,21 +387,21 @@ export async function generarPDFRutaCobrador(
       {
         label: 'TOTAL FILAS',
         val: String(filas.length),
-        bg: '#D6E9F5',
+        bg: PALETA_PDF.AZUL_SUAVE,
         color: C.AZUL_DARK,
         isNum: false,
       },
       {
         label: 'TOTAL CUOTA',
         val: meta.totalCuota,
-        bg: '#FDE8D5',
-        color: '#D95C0F',
+        bg: PALETA_PDF.NARANJA_SUAVE,
+        color: PALETA_PDF.NARANJA_OSCURO_LISTADO,
         isNum: true,
       },
       {
         label: 'TOTAL SALDO',
         val: meta.totalSaldo,
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         color: C.GRIS_TXT,
         isNum: true,
       },

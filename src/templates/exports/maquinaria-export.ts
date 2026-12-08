@@ -128,12 +128,8 @@ export function rellenoSolido(argb: string): ExcelJS.Fill {
  * comparten**: los catorce colores son los mismos y la de inventario solo trae
  * menos. Por eso esta sí se puede centralizar.
  *
- * La paleta del PDF, en cambio, NO se puede: ahí el mismo nombre tiene valores
- * distintos en plantillas distintas —`GRIS_MED` es `#94A3B8` en nueve reportes
- * y `#718096` en cuatro, `AZUL_MED` es `#2676AC` en siete y `#2B7BB5` en
- * cuatro— y unificarlos cambiaría el aspecto impreso de algunos. Cuál es el
- * color corporativo es una decisión de negocio, y está registrada sin resolver
- * en `docs/informe-refactorizacion-2026-12.md`.
+ * La del PDF está en `PALETA_PDF`, debajo, y ahí hay dos familias de valores
+ * conviviendo: por eso allí los nombres no se comparten.
  *
  * Si un reporte necesita un color que no está aquí —inventario usa un rojo y un
  * gris pizarra propios— lo declara él, al lado de donde lo usa.
@@ -153,6 +149,61 @@ export const PALETA_XLSX = {
   GRIS_CLARO: 'FFE2E8F0',
   GRIS_FONDO: 'FFF7FAFC',
   GRIS_ALT: 'FFF0F4F8',
+} as const;
+
+/**
+ * La paleta corporativa en hexadecimal, que es lo que PDFKit pide.
+ *
+ * Estaba repartida en trece plantillas: 194 literales de color, 41 valores
+ * distintos. Lo que impedía centralizarla no era el número de copias, sino que
+ * **el mismo nombre tenía valores distintos**: `GRIS_MED` era `#94A3B8` en
+ * nueve reportes y `#718096` en cuatro, `GRIS_TXT` `#475569` en nueve y
+ * `#2D3748` en cuatro, y lo mismo `AZUL_MED`, `AZUL_PALE` y `NAR_DARK`. Un
+ * solo token por rol habría cambiado el aspecto impreso de media docena de
+ * documentos.
+ *
+ * El reparto no es casual: los nueve que usan el gris frío son los reportes de
+ * listado —clientes, cartera, cuentas en mora, vencidas, contable, financiero,
+ * operativo, auditoría y ruta del cobrador—; los cuatro del gris cálido son el
+ * contrato y los tres exportables que acompañan a una hoja de cálculo. Son dos
+ * familias de documento, así que cada una conserva su valor y lleva su propio
+ * nombre. Qué familia es la corporativa sigue siendo una decisión de negocio,
+ * registrada sin resolver en `docs/informe-refactorizacion-2026-12.md`; esta
+ * centralización no la toma, solo deja que se aplique en un sitio.
+ *
+ * Los colores que usa un único reporte —los morados de cuentas vencidas, el
+ * pizarra de auditoría, el rojo más oscuro de cuentas en mora— no están aquí:
+ * los declara la plantilla, al lado de donde los usa.
+ */
+export const PALETA_PDF = {
+  /* Idénticos en los trece documentos, comprobado valor por valor. */
+  AZUL_CORPORATIVO: '#1A5F8A',
+  AZUL_SUAVE: '#D6E9F5',
+  NARANJA: '#F07A28',
+  NARANJA_SUAVE: '#FDE8D5',
+  BLANCO: '#FFFFFF',
+  BORDE: '#E2E8F0',
+  FILA_ALTERNA: '#F0F4F8',
+  GRIS_FONDO: '#F7FAFC',
+  ROJO: '#DC2626',
+  ROJO_SUAVE: '#FEF2F2',
+  ROJO_FILA: '#FECACA',
+  VERDE: '#059669',
+  AMBAR: '#D97706',
+
+  /* Familia fría: los nueve reportes de listado. */
+  TEXTO_LISTADO: '#475569',
+  ATENUADO_LISTADO: '#94A3B8',
+  AZUL_MEDIO_LISTADO: '#2676AC',
+  AZUL_PALIDO_LISTADO: '#F0F9FF',
+  NARANJA_OSCURO_LISTADO: '#D95C0F',
+
+  /* Familia cálida: el contrato y los tres exportables con hoja de cálculo. */
+  TEXTO_DOCUMENTO: '#2D3748',
+  ATENUADO_DOCUMENTO: '#718096',
+  AZUL_MEDIO_DOCUMENTO: '#2B7BB5',
+  AZUL_PALIDO_DOCUMENTO: '#EBF4FB',
+  NARANJA_OSCURO_DOCUMENTO: '#D4600A',
 } as const;
 
 /** El borde de una fila de datos: una línea fina abajo y otra a la derecha. */

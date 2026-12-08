@@ -16,7 +16,7 @@ import {
   formatBogotaFecha,
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
-import { rutaDelLogoCorporativo } from './maquinaria-export';
+import { rutaDelLogoCorporativo, PALETA_PDF } from './maquinaria-export';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -343,15 +343,17 @@ export async function generarPDFVencidas(
   const buffers: Buffer[] = [];
   doc.on('data', (chunk: Buffer) => buffers.push(chunk));
 
-  const BLANCO = '#FFFFFF';
-  const GRIS_CLR = '#E2E8F0';
-  const GRIS_MED = '#94A3B8';
-  const GRIS_TXT = '#475569';
+  const {
+    BLANCO,
+    BORDE: GRIS_CLR,
+    ATENUADO_LISTADO: GRIS_MED,
+    TEXTO_LISTADO: GRIS_TXT,
+  } = PALETA_PDF;
   const PURPLE = '#7C3AED';
   const PURPLE_MED = '#8B5CF6';
   const PURPLE_DARK = '#5B21B6';
   const PURPLE_PALE = '#F5F3FF';
-  const ROJO_DARK = '#DC2626';
+  const { ROJO: ROJO_DARK } = PALETA_PDF;
 
   const fmtCOP = (v: number) => `$${(v || 0).toLocaleString('es-CO')}`;
 
@@ -416,21 +418,21 @@ export async function generarPDFVencidas(
       {
         label: 'MONTO ORIGINAL',
         val: fmtCOP(totales.totalMontoOriginal),
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         color: GRIS_TXT,
         isNum: true,
       },
       {
         label: 'INTERESES MORA',
         val: fmtCOP(totales.totalInteresesMora),
-        bg: '#FEF2F2',
+        bg: PALETA_PDF.ROJO_SUAVE,
         color: ROJO_DARK,
         isNum: true,
       },
       {
         label: 'PROMEDIO DÍAS VENC.',
         val: String(totales.diasPromedioVencimiento),
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         color: GRIS_TXT,
         isNum: false,
       },
@@ -543,7 +545,7 @@ export async function generarPDFVencidas(
       dias: fila.diasVencidos,
     });
     const baseBg = i % 2 === 0 ? BLANCO : PURPLE_PALE;
-    const bg = fila.diasVencidos > 90 ? '#FEF2F2' : baseBg; // Rojo claro si > 90 días
+    const bg = fila.diasVencidos > 90 ? PALETA_PDF.ROJO_SUAVE : baseBg; // Rojo claro si > 90 días
 
     doc.rect(tableLeft, y, tableWidth, maxRowHeight).fill(bg);
     doc

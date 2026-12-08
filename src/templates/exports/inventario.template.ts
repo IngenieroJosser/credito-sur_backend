@@ -17,6 +17,7 @@ import {
   fmtFechaExport,
   rellenoSolido,
   rutaDelLogoCorporativo,
+  PALETA_PDF,
 } from './maquinaria-export';
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
@@ -56,20 +57,20 @@ const XL = {
 } as const;
 
 const PDF = {
-  AZUL_DARK: '#1A5F8A',
-  AZUL_MED: '#2B7BB5',
-  AZUL_PALE: '#EBF4FB',
-  AZUL_SOFT: '#D6E9F5',
-  NAR_MED: '#F07A28',
-  NAR_SOFT: '#FDE8D5',
+  AZUL_DARK: PALETA_PDF.AZUL_CORPORATIVO,
+  AZUL_MED: PALETA_PDF.AZUL_MEDIO_DOCUMENTO,
+  AZUL_PALE: PALETA_PDF.AZUL_PALIDO_DOCUMENTO,
+  AZUL_SOFT: PALETA_PDF.AZUL_SUAVE,
+  NAR_MED: PALETA_PDF.NARANJA,
+  NAR_SOFT: PALETA_PDF.NARANJA_SUAVE,
   NAR_DARK: '#C05A18',
-  BLANCO: '#FFFFFF',
-  GRIS_TXT: '#2D3748',
-  GRIS_MED: '#718096',
-  GRIS_LINEA: '#E2E8F0',
-  GRIS_FONDO: '#F7FAFC',
-  ROJO_PALE: '#FEF2F2',
-  ROJO_DARK: '#DC2626',
+  BLANCO: PALETA_PDF.BLANCO,
+  GRIS_TXT: PALETA_PDF.TEXTO_DOCUMENTO,
+  GRIS_MED: PALETA_PDF.ATENUADO_DOCUMENTO,
+  GRIS_LINEA: PALETA_PDF.BORDE,
+  GRIS_FONDO: PALETA_PDF.GRIS_FONDO,
+  ROJO_PALE: PALETA_PDF.ROJO_SUAVE,
+  ROJO_DARK: PALETA_PDF.ROJO,
 } as const;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
