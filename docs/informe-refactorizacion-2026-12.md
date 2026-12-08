@@ -1,0 +1,342 @@
+# Informe de refactorización estructural
+
+Diciembre de 2026. Ramas `refactor/estructura-2026-12` en los dos repositorios.
+**Nada publicado: no hay push ni despliegue.**
+
+El diagnóstico y el orden de intervención están en
+[`diagnostico-estructural-2026-12.md`](./diagnostico-estructural-2026-12.md);
+este documento recoge lo ejecutado, lo medido y lo que queda.
+
+---
+
+## 1. Estado de los repositorios
+
+Las versiones desplegadas que se reportaron coinciden con `origin/main`:
+
+| Repositorio | SHA reportado | `origin/main` | Coincide |
+|---|---|---|---|
+| backend | `6150c625bf305c3724706c64242b7680eb0bc57e` | `6150c62` | sí |
+| frontend | `b05e2a1ef9c5c4fb6b074934743e052767492ca3` | `b05e2a1e` | sí |
+
+La rama local `main` del backend estaba 6 commits por detrás de `origin/main` y
+se adelantó sin reescribir nada, porque era estrictamente un ancestro. La rama
+de refactorización se creó por encima de dos commits que no estaban publicados
+en ninguna parte —la documentación de aceptación y el arreglo de respaldos— para
+no dejarlos huérfanos.
+
+Los dos árboles de trabajo están limpios.
+
+---
+
+## 2. Commits
+
+**Backend** (`refactor/estructura-2026-12`, sobre `origin/main`):
+
+| SHA | Qué |
+|---|---|
+| `b0a1d33` | documentación de aceptación y rollback *(venía de antes de esta intervención)* |
+| `a9a185d` | el respaldo vale por su volcado; el Excel se para antes de matar el proceso |
+| `e6fa9c0` | un volcado no es respaldo hasta que se restaura |
+| `444c38a` | diagnóstico estructural y orden de intervención |
+| `aed6969` | caracterización de la salida de los reportes |
+| `e91ceaa` | una sola búsqueda del logo; el reporte de gastos vuelve a llevarlo |
+| `955ae6c` | formateadores y marca de agua fuera de las dos plantillas que más repetían |
+| `21f0e84` | lint del backend sin hallazgos reales |
+| `07a6f44` | inventario pasa a la maquinaria compartida |
+
+**Frontend** (`refactor/estructura-2026-12`, sobre `origin/main`):
+
+| SHA | Qué |
+|---|---|
+| `78beedc9` | lint del frontend en cero |
+| `698e3bfe` | registro de que admin y supervisor calculan el recaudo por caminos distintos |
+
+Cada commit es independiente y reversible. Ninguno mezcla reorganización con
+funcionalidad nueva.
+
+---
+
+## 3. Métricas, antes y después
+
+Misma metodología en las dos pasadas; está descrita en el apartado 6 del
+diagnóstico.
+
+### Backend
+
+| Indicador | Antes | Después | Variación |
+|---|---:|---:|---:|
+| Archivos de producción | 273 | 274 | +1 |
+| Líneas de producción | 85.575 | 85.548 | −27 |
+| Archivos de pruebas | 136 | 138 | +2 |
+| Líneas de pruebas | 40.670 | 41.219 | +549 |
+| Archivos de producción > 800 líneas | 20 | 20 | 0 |
+| Duplicación (ventana de 14 líneas) | 14,87 % | **13,55 %** | −1,32 pp |
+| Líneas duplicadas | 7.532 | **6.860** | −672 |
+| Bloques repetidos | 177 | **153** | −24 |
+| Dependencias circulares | 0 | 0 | 0 |
+| Errores de TypeScript | 0 | 0 | 0 |
+| Hallazgos de ESLint que no son formato | 19 | **0** | −19 |
+| Avisos de ESLint | 9 | **0** | −9 |
+| Errores de formato de ESLint | 3.921 | 3.931 | +10 *(no se tocan, ver abajo)* |
+| `any` en producción | 2 | 2 | 0 |
+| Suites de pruebas | 134 | 136 | +2 |
+| Pruebas | 1.324 | 1.343 | +19 |
+| Compilación de producción | correcta | correcta | — |
+
+### Frontend
+
+| Indicador | Antes | Después | Variación |
+|---|---:|---:|---:|
+| Líneas de producción | 120.879 | 120.883 | +4 |
+| Duplicación | 7,93 % | 7,93 % | 0 |
+| Dependencias circulares | 0 | 0 | 0 |
+| Errores de TypeScript | 0 | 0 | 0 |
+| Errores de ESLint | 2 | **0** | −2 |
+| Avisos de ESLint | 3 | **0** | −3 |
+| Suites / pruebas | 143 / 8.933 | 143 / 8.933 | 0 |
+| Compilación de producción | correcta | correcta (55 s) | — |
+
+### Lo que estas cifras no dicen
+
+- **La duplicación bajó menos de lo que se quitó.** La ventana de medición son
+  14 líneas significativas, y los tres formateadores que se sacaron de
+  `inventario.template.ts` ocupan cinco líneas cada uno: dejaron de estar
+  repetidos y el porcentaje no se movió. La medida es conservadora por
+  construcción y tampoco detecta duplicados con los nombres cambiados, así que
+  la duplicación real es igual o mayor que la que informa.
+- **Los 10 errores de formato de más** son del archivo nuevo y de las pruebas
+  nuevas, escritos en LF en un repositorio que mezcla finales de línea. No se
+  corrigen por lo mismo que no se corrigen los 3.921 de partida.
+- **Las líneas de producción bajan 27 y los archivos suben 1.** No es el
+  objetivo ni la medida de nada: el valor del cambio está en que trece copias de
+  una función pasaron a una, y una de esas copias estaba rota.
+
+---
+
+## 4. Lo que se ejecutó
+
+### 4.1 Una sola búsqueda del logo, y un reporte que la tenía mal
+
+`getLogoPath` estaba copiada en las **trece** plantillas de exportación, en tres
+variantes. Doce buscaban el logo en `dist/assets` y luego en `src/assets`, que
+es donde está. La decimotercera —la del reporte de gastos— buscaba en
+`public/logo.png`, `public/logo.jpg` y `assets/logo.png`, y **ninguna de esas
+carpetas existe en este repositorio**: el único `logo.png` del árbol está en
+`src/assets`, con su copia compilada en `dist/assets`.
+
+Devolvía `null` siempre, así que el reporte de gastos era el único que se
+imprimía sin logo y sin marca de agua. Se ve en el tamaño del PDF: **3.657 bytes
+frente a los 2 MB** de los demás, que es el peso de la imagen incrustada. Nadie
+lo vio porque la función se llamaba igual en los trece sitios.
+
+Ahora hay una sola `rutaDelLogoCorporativo` en `maquinaria-export.ts`, y el
+reporte de gastos imprime la marca igual que los otros doce.
+
+### 4.2 La maquinaria compartida de las exportaciones
+
+En el mismo módulo quedan los formateadores de fecha e importe y el relleno de
+celda de ExcelJS, que estaban escritos a mano e idénticos en tres plantillas
+(`fmtCOP` solo se diferenciaba en el nombre del parámetro), y la marca de agua,
+que estaba en trece con cinco variantes.
+
+Las diferencias reales pasan **por parámetro, no por copia**: el contrato de
+crédito de artículo dibuja la marca al 5 % de opacidad y 280 px en vez de 8 % y
+300 px, y eso no es un descuido suyo —es un contrato que se firma, no un
+listado—.
+
+Migradas las tres plantillas que tienen caracterización: reporte de gastos,
+historial de pagos e inventario.
+
+### 4.3 El lint, utilizable otra vez
+
+El backend tenía 19 hallazgos reales enterrados bajo 3.921 avisos de formato,
+que hacen el informe ilegible. Ahora son 0, con 0 avisos.
+
+En producción eran cinco. Dos merecen mención porque se comprobaron antes de
+llamarlos defecto:
+
+- `dinero.util.ts` hacía `String(valor)` sobre un `unknown`, que imprime
+  «[object Object]» en el mensaje que lee la persona. La guarda ya estaba
+  centralizada en `textoDeValor`, y el comentario de esa función dice que
+  recogió siete sitios: este era el octavo que se quedó fuera.
+- `loans.controller.ts` comparaba el enum del tipo de préstamo contra el literal
+  `'ARTICULO'`. **La guarda de Punto de Venta funciona**:
+  `TipoPrestamoDto.ARTICULO` vale exactamente `'ARTICULO'`. No era un agujero de
+  permisos; es un aviso de tipado. El cambio no altera ningún resultado hoy y
+  deja la guarda a prueba de que alguien renombre el enum.
+
+Los otros tres eran imports y una variable que no se leían, incluido un contador
+de lotes en `mora.service.ts` que solo se incrementaba.
+
+En pruebas eran catorce. Dos casos donde la regla estorbaba y la prueba no:
+
+- el literal `1e309` de `dinero.util.spec.ts` pierde precisión **a propósito**:
+  ese desborde a `Infinity` ES el caso que la prueba cubre. Lleva un `disable`
+  con el motivo escrito, en vez de cambiar la prueba.
+- los arreglos automáticos se hicieron con `--fix-type problem,suggestion`
+  justamente para excluir los de formato, que son de tipo `layout`.
+
+En el frontend eran 2 errores —imports sin usar, uno en un componente de 2.341
+líneas— y 3 avisos, los tres en `coverage/`, que es salida generada y ahora está
+excluida del lint.
+
+---
+
+## 5. Cómo se verificó que el comportamiento no cambió
+
+Este es el punto del que depende todo lo demás, porque los reportes son lo que
+cartera imprime.
+
+Antes de mover una línea se congeló lo que las plantillas generan hoy, en
+`la-exportacion-sale-igual.spec.ts`:
+
+- **Excel**: el libro se vuelve a leer con ExcelJS y se recorre celda a celda,
+  anotando valor, relleno, color y tamaño de letra, negrita y formato de número.
+  Comparar los bytes del `.xlsx` no serviría: el ZIP lleva la hora de cada
+  entrada.
+- **PDF**: los bytes sí valen, después de borrar `/CreationDate`, `/ModDate` y
+  `/ID`, que es lo único que cambia entre dos corridas.
+- **El reloj se congela.** Las plantillas imprimen «Generado: fecha y hora», así
+  que sin eso la huella cambia entre dos corridas y la prueba no vale nada. Se
+  congela solo `Date`; los temporizadores siguen siendo reales porque PDFKit
+  escribe su flujo con ellos.
+
+La prueba está **comprobada al revés**: con un solo dígito cambiado en un color
+se cae por los dos caminos, el del PDF y el del Excel.
+
+Resultado de la verificación: de las seis huellas congeladas, **cinco no se
+movieron ni un byte**. La única que cambió es la del PDF de gastos, de 3.657 a
+2.008.166 bytes, porque ahora lleva el logo que le faltaba. El cambio está
+anotado en la propia prueba con el motivo.
+
+---
+
+## 6. Lo que se decidió NO hacer, con el dato delante
+
+Media intervención consiste en esto.
+
+**No se corrige el formato.** 3.931 de los 3.940 errores de ESLint del backend
+son `prettier/prettier`, y 2.400 de ellos son un retorno de carro de más o de
+menos, porque el repositorio mezcla finales de línea (`core.autocrlf=true` sin
+`.gitattributes`). En el frontend `prettier --check` reformatearía 488 archivos.
+Corregirlo no cambia ningún resultado y rompería la lectura del historial para
+el otro desarrollador. Lo que sí tenía coste era que el informe de lint fuera
+ilegible, y eso se resolvió dejando los hallazgos reales en cero.
+
+**No se persiguen las dependencias circulares ni el `any`.** Cero ciclos en los
+dos repositorios, medido sobre el grafo completo de imports —390 archivos en el
+backend, 674 en el frontend— por componentes fuertemente conexos. Y 2 `any` en
+85.548 líneas de producción del backend, 1 en 120.883 del frontend; los 51 del
+backend están en pruebas y son los dobles tipados, que es su sitio.
+
+**No se tocan `routes.service.ts` ni `VistaCobrador.tsx`.** 6.744 y 4.489 líneas,
+y los dos mueven dinero. El reparto exige pruebas de caracterización delante, y
+en `routes.service.ts` hay además que documentar dónde está el límite
+transaccional antes de separar nada, porque el encargo prohíbe fragmentar
+transacciones existentes. No se empieza a medias.
+
+**No se unifican las dos pantallas de reportes operativos.** Ver el apartado
+siguiente: hace falta una decisión de negocio.
+
+---
+
+## 7. Lo que necesita una decisión de negocio
+
+### 7.1 El recaudo operativo se calcula por dos caminos
+
+Las dos pantallas de reportes operativos del frontend —533 y 345 líneas, 58
+bloques repetidos entre ellas— han divergido en lo que importa:
+
+- la del **supervisor** imprime el recaudo, la meta y el porcentaje tal como los
+  manda el servidor;
+- la de **admin** recalcula la meta de cada ruta en el navegador con
+  `computeOperationalMetaByRouteIdsForTimeFilter`, suma eso para las cifras
+  grandes, y **toma el porcentaje del servidor**.
+
+Dos consecuencias: las dos pantallas pueden mostrar recaudos distintos el mismo
+día, y dentro de la de admin el «Recaudo Total» y el «% eficiencia» que van uno
+al lado del otro salen de fuentes distintas, así que dividir una cifra por la
+otra no da el porcentaje que se muestra.
+
+No se ha cambiado nada. Unificarlas obliga a elegir una de las dos cifras, y esa
+elección cambia lo que cartera lee en una pantalla de dinero. El análisis con
+números de línea y cómo comprobarlo está en
+`credito-sur_frontend/docs/dos-pantallas-dos-recaudos.md`.
+
+### 7.2 La paleta de los reportes no es una sola paleta
+
+Hay **183 declaraciones de color** repartidas en 13 plantillas, y el mismo
+nombre de token tiene valores distintos en plantillas distintas. No es solo la
+notación ARGB frente a hexadecimal, que describe el mismo color:
+
+| token | valor A | valor B |
+|---|---|---|
+| `GRIS_MED` | `#94A3B8` (9 plantillas) | `#718096` (4) |
+| `AZUL_MED` | `#2676AC` (7) | `#2B7BB5` (4) |
+| `GRIS_TXT` | `#475569` (9) | `#2D3748` (4) |
+| `NAR_DARK` | `#D95C0F` (5) | `#D4600A` (2), `#C05A18` (1) |
+
+Unificarlos cambiaría el aspecto impreso de algunos reportes, y el encargo
+prohíbe el rediseño visual. Cuál de los dos grises es el corporativo es una
+decisión de negocio. Mientras no la haya, la extracción de la paleta no se puede
+completar.
+
+---
+
+## 8. Resultado de las pruebas
+
+| | Suites | Pruebas | Pasan | Fallan | No se ejecutan |
+|---|---:|---:|---:|---:|---:|
+| Backend | 136 | 1.343 | 1.339 | 0 | 2 |
+| Frontend | 143 | 8.933 | 8.933 | 0 | 0 |
+
+(2 pruebas omitidas en el backend, las mismas que antes de la intervención.)
+
+Las dos que no se pueden ejecutar son
+`importaciones/preparacion/importacion-historica.aislada.spec.ts` y
+`expediente-historico.aislada.spec.ts`. Piden el PostgreSQL aislado de
+`127.0.0.1:55483` y fallan con «Can't reach database server»: **Docker no está
+arrancado en esta máquina**. Son exactamente las mismas dos que fallaban en la
+línea base, por la misma causa, y el código no participa. No son una regresión,
+pero **quedan sin comprobar** y hay que pasarlas con el contenedor en pie antes
+de dar la intervención por cerrada.
+
+Compilación de producción correcta en los dos repositorios. TypeScript sin
+errores en los dos, en modo completo.
+
+---
+
+## 9. Riesgos residuales
+
+1. **Las dos pruebas aisladas siguen sin ejecutarse.** Es el único hueco de
+   verificación de esta intervención.
+2. **El reporte de gastos ahora pesa 2 MB en PDF**, como los otros doce, porque
+   incrusta el logo sin comprimir en cada página. Era así en los demás desde
+   siempre; ahora también en este. Si ese peso es un problema para quien lo
+   descarga, el arreglo es comprimir el logo una vez, no quitarlo de un reporte.
+3. **La duplicación de las exportaciones sigue en 153 bloques.** El par de
+   cabeza son todavía gastos e historial de pagos con 54, que es la maquinaria
+   de PDF —encabezado de página, encabezado de tabla y pie— que no se extrajo
+   porque depende de la paleta de cada reporte, y la paleta está esperando
+   decisión.
+4. **El respaldo sigue sin comprobarse restaurando.** Del trabajo anterior:
+   `pg_dump` ya está en la imagen y el criterio de éxito ya exige el volcado,
+   pero generar un volcado y restaurarlo en una base aislada comparando
+   recuentos está pendiente. Un archivo generado no es un respaldo hasta que se
+   comprueba que se restaura.
+
+---
+
+## 10. Si se continúa
+
+En el orden del diagnóstico, lo siguiente con beneficio alto y riesgo
+manejable:
+
+1. Pasar las dos pruebas aisladas con Docker arrancado.
+2. Llevar la discrepancia del recaudo operativo a decisión, y después unificar
+   las dos pantallas. Son 58 bloques y la unificación está bloqueada solo por
+   eso.
+3. Decidir la paleta corporativa y terminar la extracción de la maquinaria de
+   PDF de las exportaciones. Quedan 153 bloques en ese directorio.
+4. Caracterizar `routes.service.ts` y `VistaCobrador.tsx` **antes** de plantear
+   su reparto, documentando primero dónde están los límites transaccionales.
