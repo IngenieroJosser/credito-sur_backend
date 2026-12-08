@@ -7,6 +7,12 @@ import {
   type GastosTotales,
 } from './gastos-export.template';
 import {
+  generarExcelInventario,
+  generarPDFInventario,
+  type InventarioRow,
+  type InventarioTotales,
+} from './inventario.template';
+import {
   generarExcelPagos,
   generarPDFPagos,
   type PagoRow,
@@ -151,6 +157,39 @@ const TOTALES_PAGOS: PagosTotales = {
   totalAbonos: 40000,
   cantidadAbonos: 1,
   cantidadCuotasCompletas: 1,
+};
+
+const INVENTARIO: InventarioRow[] = [
+  {
+    codigo: 'ART-001',
+    nombre: 'Nevera 300 litros',
+    categoria: 'ELECTRODOMESTICOS',
+    marca: 'Haceb',
+    modelo: 'HN-300',
+    costo: 1200000,
+    stock: 4,
+    stockMinimo: 2,
+    activo: true,
+    creadoEn: new Date('2026-01-15T10:00:00Z'),
+  },
+  {
+    codigo: 'ART-002',
+    nombre: 'Ventilador de pie',
+    categoria: 'ELECTRODOMESTICOS',
+    marca: null,
+    modelo: null,
+    costo: 150000,
+    stock: 1,
+    stockMinimo: 5,
+    activo: false,
+    creadoEn: '2026-02-01',
+  },
+];
+
+const TOTALES_INVENTARIO: InventarioTotales = {
+  totalProductos: 2,
+  totalValorInventario: 4950000,
+  productosBajoStock: 1,
 };
 
 const FECHA = '2026-03-05';
@@ -326,4 +365,42 @@ const HUELLA_PAGOS = {
   // Dos megas porque el PDF incrusta el logo sin comprimir en cada pagina.
   pdfBytes: 2008269,
   pdf: '2d754de89700d0f37d827c1c',
+};
+
+describe('inventario', () => {
+  it('el Excel sale celda por celda igual', async () => {
+    const { data, filename } = await generarExcelInventario(
+      INVENTARIO,
+      TOTALES_INVENTARIO,
+      FECHA,
+    );
+    expect(filename).toBe(HUELLA_INVENTARIO.nombreExcel);
+    expect(await huellaExcel(data)).toEqual(HUELLA_INVENTARIO.excel);
+  });
+
+  it('el PDF sale byte por byte igual', async () => {
+    const { data, filename } = await generarPDFInventario(
+      INVENTARIO,
+      TOTALES_INVENTARIO,
+      FECHA,
+    );
+    expect(filename).toBe(HUELLA_INVENTARIO.nombrePdf);
+    expect(data.length).toBe(HUELLA_INVENTARIO.pdfBytes);
+    expect(huellaPdf(data)).toBe(HUELLA_INVENTARIO.pdf);
+  });
+});
+
+const HUELLA_INVENTARIO = {
+  nombreExcel: 'inventario_2026-03-05.xlsx',
+  nombrePdf: 'inventario_2026-03-05.pdf',
+  excel: {
+    Inventario: {
+      filas: 8,
+      columnas: 10,
+      celdas: 60,
+      huella: 'd311ce2c4c6c7a973ec7410e',
+    },
+  } as Record<string, HuellaHoja>,
+  pdfBytes: 2008206,
+  pdf: '9f9df38cad0b669b22500ecf',
 };

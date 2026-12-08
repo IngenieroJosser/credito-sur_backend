@@ -10,11 +10,13 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
+import { formatBogotaFechaHora } from '../../utils/date-utils';
 import {
-  formatBogotaFecha,
-  formatBogotaFechaHora,
-} from '../../utils/date-utils';
-import { rutaDelLogoCorporativo } from './maquinaria-export';
+  fmtCopExport,
+  fmtFechaExport,
+  rellenoSolido,
+  rutaDelLogoCorporativo,
+} from './maquinaria-export';
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
 
@@ -72,20 +74,6 @@ const PDF = {
 } as const;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function fmtFecha(f: Date | string): string {
-  if (!f) return '';
-  const d = f instanceof Date ? f : new Date(f);
-  return isNaN(d.getTime()) ? String(f) : formatBogotaFecha(d);
-}
-
-function fmtCOP(v: number): string {
-  return `$${(v || 0).toLocaleString('es-CO')}`;
-}
-
-function solidFill(argb: string): ExcelJS.Fill {
-  return { type: 'pattern', pattern: 'solid', fgColor: { argb } };
-}
 
 function borderHair(): Partial<ExcelJS.Borders> {
   return {
@@ -152,7 +140,7 @@ export async function generarExcelInventario(
     `Generado: ${formatBogotaFechaHora(new Date())}` +
       `  |  Total: ${totales.totalProductos}` +
       `  |  Bajo stock: ${totales.productosBajoStock}` +
-      `  |  Valor: ${fmtCOP(totales.totalValorInventario)}`,
+      `  |  Valor: ${fmtCopExport(totales.totalValorInventario)}`,
   ]);
   metaRow.font = { size: 9, color: { argb: XL.BLANCO } };
   metaRow.fill = {
@@ -172,7 +160,7 @@ export async function generarExcelInventario(
   headerRow.height = 22;
   headerRow.eachCell((cell, _colNum) => {
     cell.font = { bold: true, size: 9, color: { argb: XL.BLANCO } };
-    cell.fill = solidFill(XL.AZUL_MED);
+    cell.fill = rellenoSolido(XL.AZUL_MED);
     cell.alignment = {
       horizontal: 'center',
       vertical: 'middle',
@@ -201,11 +189,11 @@ export async function generarExcelInventario(
       stock: Number(f.stock) || 0,
       stockMinimo: Number(f.stockMinimo) || 0,
       activo: f.activo ? 'Activo' : 'Inactivo',
-      creadoEn: fmtFecha(f.creadoEn),
+      creadoEn: fmtFechaExport(f.creadoEn),
     });
 
     row.eachCell({ includeEmpty: true }, (cell) => {
-      cell.fill = solidFill(rowBg);
+      cell.fill = rellenoSolido(rowBg);
       cell.font = { size: 9, color: { argb: XL.GRIS_TEXTO } };
       cell.alignment = { vertical: 'middle' };
       cell.border = borderHair();
@@ -248,7 +236,7 @@ export async function generarExcelInventario(
   tRow.getCell(1).alignment = { horizontal: 'right', vertical: 'middle' };
   tRow.height = 22;
   tRow.eachCell({ includeEmpty: true }, (cell, cn) => {
-    cell.fill = solidFill(cn <= 5 ? XL.NAR_MED : XL.NAR_PALE);
+    cell.fill = rellenoSolido(cn <= 5 ? XL.NAR_MED : XL.NAR_PALE);
     cell.font = {
       bold: true,
       color: { argb: cn <= 5 ? XL.BLANCO : XL.GRIS_TEXTO },
@@ -370,7 +358,7 @@ export async function generarPDFInventario(
       .font('Helvetica')
       .fillColor(PDF.GRIS_TXT)
       .text(
-        `Total: ${totales.totalProductos}   |   Bajo stock: ${totales.productosBajoStock}   |   Valor total: ${fmtCOP(totales.totalValorInventario)}`,
+        `Total: ${totales.totalProductos}   |   Bajo stock: ${totales.productosBajoStock}   |   Valor total: ${fmtCopExport(totales.totalValorInventario)}`,
         40,
         91,
         { width: PW - 80 },
@@ -395,7 +383,7 @@ export async function generarPDFInventario(
       },
       {
         label: 'VALOR INVENTARIO',
-        val: fmtCOP(totales.totalValorInventario),
+        val: fmtCopExport(totales.totalValorInventario),
         bg: PDF.NAR_SOFT,
         color: PDF.NAR_DARK,
       },
@@ -451,11 +439,11 @@ export async function generarPDFInventario(
       fila.codigo || '',
       fila.nombre || '',
       fila.categoria || '',
-      fmtCOP(Number(fila.costo) || 0),
+      fmtCopExport(Number(fila.costo) || 0),
       String(fila.stock ?? ''),
       String(fila.stockMinimo ?? ''),
       fila.activo ? 'Activo' : 'Inactivo',
-      fmtFecha(fila.creadoEn),
+      fmtFechaExport(fila.creadoEn),
     ];
 
     // rowH determinado SOLO por Artículo (ci=1) — la única col que puede wrappear
@@ -563,7 +551,7 @@ export async function generarPDFInventario(
     .font('Helvetica-Bold')
     .fillColor(PDF.NAR_MED)
     .fontSize(8)
-    .text(fmtCOP(totales.totalValorInventario), costoX + 2, y + 9, {
+    .text(fmtCopExport(totales.totalValorInventario), costoX + 2, y + 9, {
       width: PDF_COLS[3].w - 4,
       align: 'right',
     });
