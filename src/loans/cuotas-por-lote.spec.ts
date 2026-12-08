@@ -1,7 +1,6 @@
 import { RolUsuario } from '@prisma/client';
 import { LoansService } from './loans.service';
 import {
-  comoDependencia,
   comoPrisma,
   dependenciaSinUsar,
   type DobleDePrisma,

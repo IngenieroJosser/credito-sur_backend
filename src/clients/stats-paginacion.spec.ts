@@ -264,7 +264,7 @@ describe('getAllClients — estadísticas con 143 clientes', () => {
 
   it('con filtros: paginacion.total es el filtrado, estadisticas.total el global', async () => {
     // Simular una búsqueda que matchea 1 cliente de los 143
-    const match = [{ id: '42' }]
+    const _match = [{ id: '42' }]
     prisma.cliente.findMany
       .mockResolvedValueOnce(Array.from({ length: 143 }, (_, i) => ({ id: String(i + 1) }))) // scope IDs
       .mockResolvedValueOnce([mockCliente('42')]); // página: 1 resultado del filtro
@@ -312,7 +312,7 @@ describe('getAllClients — estadísticas con 143 clientes', () => {
     ]);
 
     const actor = { id: 'cobrador-1', rol: 'COBRADOR' as const };
-    const result = await getResult({ page: 1, limit: 100 }, actor as never);
+    const result = await getResult({ page: 1, limit: 100 }, actor);
 
     expect(result.estadisticas.total).toBe(3);
     expect(result.clientes).toHaveLength(3);

@@ -5,6 +5,7 @@ import { InventarioParser } from './parsers/inventario.parser';
 import { generarPlantillaInventario } from './plantillas/plantilla-inventario';
 import { baseDeContado, precioDelPlazo } from './precios-articulo';
 import { PrismaService } from '../prisma/prisma.service';
+import { textoDeValor } from '../common/texto.util';
 
 /**
  * La regla de precios contra el catálogo COMPLETO de cartera.
@@ -150,7 +151,7 @@ describe('De la plantilla al importador, con precios de cartera', () => {
     const columnas = new Map<string, number>();
     hoja.getRow(6).eachCell({ includeEmpty: false }, (celda, numero) => {
       columnas.set(
-        String(celda.value ?? '')
+        textoDeValor(celda.value)
           .replace(/\*/g, '')
           .trim()
           .toUpperCase(),
@@ -253,7 +254,7 @@ describe('De la plantilla al importador, con precios de cartera', () => {
       (hoja) => {
         const fila = hoja.getRow(6);
         fila.eachCell({ includeEmpty: false }, (celda) => {
-          if (String(celda.value ?? '').startsWith('Rentabilidad deseada')) {
+          if (textoDeValor(celda.value).startsWith('Rentabilidad deseada')) {
             celda.value = 'Divisor del precio';
           } else if (celda.value === 'Divisor del precio') {
             celda.value = null;

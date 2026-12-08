@@ -8,7 +8,6 @@ import { AppModule } from './app.module';
 import { BadRequestException, ValidationPipe, Logger } from '@nestjs/common';
 import {
   mensajesEnEspanol,
-  type ErrorDeValidacion,
 } from './common/mensajes-de-validacion';
 import { ErroresClarosFilter } from './common/filters/errores-claros.filter';
 import helmet from 'helmet';
@@ -93,7 +92,7 @@ async function bootstrap() {
       // respeta: no encaja con ninguna plantilla inglesa y pasa tal cual.
       exceptionFactory: (errores) =>
         new BadRequestException({
-          message: mensajesEnEspanol(errores as ErrorDeValidacion[]),
+          message: mensajesEnEspanol(errores),
           error: 'Bad Request',
           statusCode: 400,
         }),

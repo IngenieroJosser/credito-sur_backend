@@ -27,6 +27,8 @@
  * Ojo: esto es solo para dinero. Los porcentajes, las tasas y los plazos sí
  * llevan decimales y no deben pasar por aquí.
  */
+
+import { textoDeValor } from './texto.util';
 export function pesos(valor: number | string | null | undefined): number {
   const numero = Number(valor);
   return Number.isFinite(numero) ? Math.trunc(numero) : 0;
@@ -74,7 +76,19 @@ export function porQueNoEsDinero(valor: unknown): string | null {
     return 'no llegó ninguna cifra';
   }
   if (!Number.isFinite(numero)) {
-    return `«${String(valor)}» no es un número`;
+    /*
+     * `String(valor)` sobre un `unknown` imprime «[object Object]» si llega un
+     * objeto, y ese es el texto que lee la persona. La guarda ya estaba
+     * centralizada en `textoDeValor`; este era un sitio que se quedo fuera.
+     *
+     * `textoDeValor` devuelve cadena vacia para lo que no es texto ni numero,
+     * asi que se cae a `typeof` para no cambiar un mensaje malo por uno vacio.
+     *
+     * Por la API esto no deberia ocurrir -ningun endpoint recibe el cuerpo sin
+     * DTO- pero esta funcion acepta `unknown` a proposito y la llaman sitios
+     * que no se validan a si mismos.
+     */
+    return `«${textoDeValor(valor) || typeof valor}» no es un número`;
   }
   if (numero <= 0) {
     return `debe ser mayor que cero (llegó ${numero})`;

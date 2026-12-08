@@ -7,6 +7,7 @@ import {
   recargoDelPlazo,
   PLAZOS,
 } from './precios-articulo';
+import { textoDeValor } from '../common/texto.util';
 
 /**
  * Borrar un precio de la plantilla ya no rompe la fila.
@@ -38,7 +39,7 @@ const escribirFila = (
 ) => {
   const columnas = new Map<string, number>();
   hoja.getRow(6).eachCell({ includeEmpty: false }, (celda, numero) => {
-    const clave = String(celda.value ?? '')
+    const clave = textoDeValor(celda.value)
       .replace(/\*/g, '')
       .trim()
       .toUpperCase();
@@ -60,7 +61,7 @@ const escribirFila = (
 const borrarCelda = (hoja: ExcelJS.Worksheet, encabezado: string) => {
   let columna = 0;
   hoja.getRow(6).eachCell({ includeEmpty: false }, (celda, numero) => {
-    const clave = String(celda.value ?? '')
+    const clave = textoDeValor(celda.value)
       .replace(/\*/g, '')
       .trim()
       .toUpperCase();
@@ -212,7 +213,7 @@ describe('El aviso de la hoja dice el número, no cómo obtenerlo', () => {
 
     let columna = 0;
     hoja.getRow(6).eachCell({ includeEmpty: false }, (celda, numero) => {
-      const clave = String(celda.value ?? '')
+      const clave = textoDeValor(celda.value)
         .replace(/\*/g, '')
         .trim()
         .toUpperCase();

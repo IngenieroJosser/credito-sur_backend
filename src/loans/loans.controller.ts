@@ -46,7 +46,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { SWAGGER_JWT_AUTH } from '../auth/constants/swagger-auth.constants';
 import { RolUsuario, TipoAprobacion } from '@prisma/client';
-import { CreateLoanDto } from './dto/create-loan.dto';
+import { CreateLoanDto, TipoPrestamoDto } from './dto/create-loan.dto';
 import { ReprogramarCuotaDto } from './dto/reprogramar-cuota.dto';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
@@ -583,7 +583,7 @@ export class LoansController {
       throw new UnauthorizedException('Usuario no autenticado');
     }
 
-    if (req.user.rol === RolUsuario.PUNTO_DE_VENTA && createLoanDto.tipoPrestamo !== 'ARTICULO') {
+    if (req.user.rol === RolUsuario.PUNTO_DE_VENTA && createLoanDto.tipoPrestamo !== TipoPrestamoDto.ARTICULO) {
       throw new ForbiddenException('Punto de Venta solo puede crear créditos de artículo.');
     }
 

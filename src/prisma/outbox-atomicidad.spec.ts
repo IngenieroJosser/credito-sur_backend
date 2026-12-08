@@ -10,7 +10,6 @@
  * el comportamiento de $transaction de Prisma.
  */
 
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 // Fábrica de un PrismaService mínimo con el Proxy real de atomicidad.
@@ -117,7 +116,7 @@ describe('Atomicidad Outbox ↔ $transaction', () => {
   });
 
   it('no afecta a operaciones concurrentes independientes', async () => {
-    const { $transactionConProxy, notificar, eventosPublicados } = hacerServicio();
+    const { $transactionConProxy, eventosPublicados } = hacerServicio();
 
     // Dos transacciones simultáneas: una confirma, otra falla
     const [, err] = await Promise.allSettled([

@@ -523,7 +523,6 @@ export class MoraService implements OnModuleInit {
     const LOTE_CLIENTES = 50;
     try {
       let cursor: string | undefined;
-      let loteNum = 0;
 
       while (true) {
         const lote = await this.prisma.cliente.findMany({
@@ -588,7 +587,6 @@ export class MoraService implements OnModuleInit {
         });
 
         if (lote.length === 0) break;
-        loteNum++;
         cursor = lote[lote.length - 1].id;
 
         for (const cliente of lote) {
