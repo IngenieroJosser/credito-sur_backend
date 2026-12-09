@@ -40,12 +40,7 @@ import {
   type PrestamoOperativo,
 } from './ruta-operational-rules';
 
-import {
-  Prisma,
-  EstadoPrestamo,
-  EstadoAprobacion,
-  RolUsuario,
-} from '@prisma/client';
+import { Prisma, EstadoAprobacion, RolUsuario } from '@prisma/client';
 
 import { cargarVisitas, type DatosVisitas } from './datos-visitas';
 import { construirExportacionDeRuta } from './exportar-ruta';
@@ -67,6 +62,7 @@ import {
   type PrestamoDeVisita,
   type VisitaDelDia,
 } from './proyeccion-visitas';
+import { includeDelDetalleDeRuta } from './detalle-de-ruta-consulta';
 
 type RouteActor =
   | {
@@ -1346,179 +1342,7 @@ export class RoutesService {
             : {}),
         },
 
-        include: {
-          cobrador: {
-            select: {
-              id: true,
-
-              nombres: true,
-
-              apellidos: true,
-
-              correo: true,
-
-              telefono: true,
-
-              rol: true,
-            },
-          },
-
-          supervisor: {
-            select: {
-              id: true,
-
-              nombres: true,
-
-              apellidos: true,
-
-              correo: true,
-
-              telefono: true,
-
-              rol: true,
-            },
-          },
-          coordinador: {
-            select: {
-              id: true,
-
-              nombres: true,
-
-              apellidos: true,
-
-              correo: true,
-
-              telefono: true,
-
-              rol: true,
-            },
-          },
-
-          asignaciones: {
-            where: { activa: true },
-
-            include: {
-              cliente: {
-                include: {
-                  prestamos: {
-                    where: {
-                      /*
-                       * Solo los creditos DE ESTA RUTA.
-                       *
-                       * De aqui sale `prestamosActivos`, y de ahi la meta, la
-                       * deuda y el `porcentajeMora` del detalle: es la cartera
-                       * de la ruta, no la lista de creditos de cada cliente.
-                       * Sin este filtro contaba los creditos del cliente en
-                       * otras rutas y los que no tienen ninguna.
-                       *
-                       * El listado ya lo acota asi, y sin esto la MISMA ruta
-                       * daba dos moras: medido, 67,91 en la lista y 71,41 en el
-                       * detalle. Lo encontro `/code-review` sobre el commit del
-                       * refactor; la invariante es la de §3 y su centinela
-                       * `ruta-del-credito-no-del-cliente.spec.ts`.
-                       */
-                      rutaId: id,
-                      OR: [
-                        { estado: EstadoPrestamo.ACTIVO },
-
-                        { estado: EstadoPrestamo.EN_MORA },
-                      ],
-                    },
-
-                    include: {
-                      cuotas: {
-                        where: {
-                          OR: [
-                            {
-                              estado: {
-                                in: [
-                                  'PENDIENTE',
-                                  'VENCIDA',
-                                  'PARCIAL',
-                                  'PRORROGADA',
-                                ],
-                              },
-                            },
-                            {
-                              estado: 'PAGADA',
-                              fechaVencimiento: { gte: hoyInicioUTC },
-                            },
-                          ],
-                        },
-
-                        take: 100,
-
-                        select: {
-                          id: true,
-
-                          numeroCuota: true,
-
-                          monto: true,
-
-                          estado: true,
-
-                          fechaVencimiento: true,
-
-                          fechaVencimientoProrroga: true,
-
-                          extensionId: true,
-                        },
-                      },
-
-                      extensiones: {
-                        orderBy: { creadoEn: 'desc' },
-
-                        take: 1,
-
-                        select: {
-                          id: true,
-
-                          nuevaFechaVencimiento: true,
-
-                          creadoEn: true,
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-
-            orderBy: { ordenVisita: 'asc' },
-          },
-
-          cajas: {
-            where: { activa: true },
-
-            select: {
-              id: true,
-
-              codigo: true,
-
-              nombre: true,
-
-              saldoActual: true,
-            },
-          },
-
-          gastos: {
-            where: { estadoAprobacion: 'APROBADO' },
-
-            take: 10,
-
-            orderBy: { fechaGasto: 'desc' },
-          },
-
-          _count: {
-            select: {
-              asignaciones: {
-                where: { activa: true },
-              },
-
-              gastos: true,
-            },
-          },
-        },
+        include: includeDelDetalleDeRuta(id, hoyInicioUTC),
       });
 
       if (!ruta) {
