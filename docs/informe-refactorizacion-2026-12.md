@@ -949,3 +949,59 @@ historial real de Neon.
   —un pago real por el API produce un asiento cuadrado— y averiguarlo exigiría
   entrar en la base desplegada. Queda como hallazgo con su límite escrito, no
   como arreglo.
+
+---
+
+## 9. §8: cierre de la intervención (09-12-2026)
+
+### Estado de los cuatro frentes autorizados, uno por uno
+
+| frente | estado | lo que lo fija |
+|---|---|---|
+| **§1 Equivalencia online/offline** | cerrado, con la diferencia que queda medida y documentada | `lib/offline/reconstruir-jornada.ts` + `__tests__/lib/offline/reconstruir-jornada.test.ts`. De 3 tarjetas sin red contra 23-25 con red, a 45-46 contra las 44 obligaciones de `daily-visits`. La diferencia restante está escrita en `docs/la-jornada-sin-red-no-trae-a-todos.md`: con señal se ocultan las 17 ya cobradas hoy, y la copia local no puede datar un abono parcial porque el backend deja `fechaPago` en `null` mientras la cuota está PARCIAL. |
+| **§2 Clasificación de abonos parciales** | cerrado | `clasificarCumplimientoDeLaObligacion` y `estadoDeVisitaSegunCumplimiento` en `lib/rutas-core.ts`; `__tests__/el-abono-parcial-no-es-cumplimiento.test.ts` (22 pruebas). Un abono de 5.000 sobre una cuota de 36.000 ya no deja al cliente «pagado» para la oficina mientras el cobrador lo ve pendiente. |
+| **§3 Meta y eficiencia de recaudo** | cerrado | `src/reports/meta-recaudo.ts` manda. Caso de referencia del mandato fijado: meta 730.000 / recaudo 100.000 → **13,6986 %**, sin recorte al 100 %. 14 sitios unificados, 5 techos artificiales y 5 cienes inventados retirados, dos centinelas con piso medido y comprobadas al revés. |
+| **§4 Solicitudes redundantes** | cerrado, con su efecto real dicho sin adornos | `Map` de GET en vuelo en `lib/api/api.ts`; `lib/api/dos-peticiones-iguales-a-la-vez.test.ts` (8 pruebas, 4 fallan sin el `Map`). Su efecto medido es de 1 a 2 peticiones por arranque en frío en dos pantallas. **No había una tormenta de peticiones redundantes que arreglar**, y así está escrito en `docs/las-peticiones-que-se-repiten.md`. La pasada final: 7 roles × 112 pantallas, **0 respuestas 429**. |
+
+### Riesgos residuales que quedan en pie
+
+1. **Entre pestañas sin Web Locks.** En un navegador sin `navigator.locks` el
+   código cae al mutex de módulo, que no cubre varias pestañas: pueden salir
+   **solicitudes redundantes**, no cobros duplicados. La segunda barrera es la
+   idempotencia del backend —seis modelos con `idempotencyKey @unique` y la
+   clave generada **una vez al encolar**, no al enviar—, así que todo reintento
+   y toda pestaña mandan la misma clave. Por mandato expreso no se añade ningún
+   mecanismo nuevo de bloqueo.
+2. **Los 6 asientos descuadrados** del juego de datos de prueba (180.000). No
+   reproducibles con el código actual, origen no determinado, invisibles a una
+   consulta ingenua por los NULL y detectables con la propia reconciliación del
+   producto, que ya usa `coalesce`. Hallazgo, no arreglo.
+3. **La vía de reverso de `payments.service.ts`** escribe un asiento directo
+   sin pasar por la validación de partida doble de `registrarAsiento`, y mapea
+   `debitAmount: line.creditAmount || null`, que convierte un 0 legítimo en
+   `null`. **No se tocó**: está fuera del alcance autorizado.
+4. **Dos llaves foráneas `NOT VALID`** en la base desplegada, y el respaldo
+   **no se ha probado restaurándolo**.
+5. **Fechas en un dispositivo con reloj fuera de Colombia**: 8 sitios
+   formatearían la hora corrida. Para un dispositivo colombiano no cambia nada,
+   que es por lo que no se tocaron.
+6. **El historial de migraciones de la copia de prueba fue reconstruido**, no es
+   una copia certificada del historial real de Neon.
+7. **~3.914 hallazgos de lint previos** en el backend, casi todos ruido de
+   CRLF/`endOfLine` en 74 archivos. Ninguno en los archivos tocados.
+8. **`e2e/sesion.ts`** arrastra la incoherencia de dominios del seed
+   (`@creditosur.com` para administración, `@credisur.com` para el resto): no es
+   un descuido de la prueba, pero confundirlos da un 401 que parece de
+   contraseña.
+9. **Siete contenedores de sondeo parados** de sesiones anteriores
+   (`credisur-e2e`, `credisur-rc-01-local`, `credisur-quien`, `credisur-p14`,
+   `credisur-dev`, `credisur-capacidad-free`, `credisur-rutas-rc-p0`). Ocupan
+   disco; no se borran sin pedirlo.
+
+### Lo que NO se hizo, por mandato
+
+Nada de `push`, ni fusión a `main`, ni despliegue. No se tocó la base
+desplegada, ni Neon, ni `credito_sur` local, ni la configuración de Render,
+Vercel o Neon. No se corrieron pruebas de carga contra el entorno desplegado,
+que sigue disponible para las pruebas de aceptación de cartera. La autorización
+de `db push` se usó solo sobre `credisur_e2e_fase4`.
