@@ -88,3 +88,63 @@ supervisor —sale a cobrar en LAS RUTAS QUE LLEVA, no en todas—.
   autorizados responden 400 de validacion. Sirve igual para lo que se mide
   —403 o no 403— porque el guardia corre antes de validar.
 - Es la base de pruebas: un usuario por rol y una sola ruta.
+
+## Lo que falta aqui, y donde esta medido (09-12-2026)
+
+Esta medicion mide **el guardia**. La otra pregunta —que trae la respuesta
+cuando la llamada SI esta autorizada— se midio aparte el 09-12-2026, con los
+cinco roles que tienen usuario en el seed, contra la misma base aislada:
+
+| endpoint | ADMIN | SUPERVISOR | COBRADOR | CONTADOR | PUNTO_DE_VENTA |
+|---|---|---|---|---|---|
+| `GET /clients` | 200, 153 | 200, 127 | 200, 127 | 200, 153 | 200, 153 |
+| `GET /loans` | 200, 100 | 200, 100 | 200, 100 | 200, 100 | 200, 0 |
+| `GET /payments` | 200, 187 | 200, 187 | 200, 187 | 200, 187 | **403** |
+| `GET /routes` | 200, 1 | 200, 1 | 200, 1 | 200, 1 | 200, 1 |
+| `GET /usuarios` | 200, 8 | 200, 8 | 200, 8 | 200, 8 | 200, 8 |
+
+Y, para el cobrador, comparando lo devuelto contra lo que el propio backend
+declara como su alcance (`GET /clients/ids-autorizados`, 127 ids):
+
+- clientes devueltos: 127; **fuera de sus ids autorizados: 0**
+- creditos devueltos: 100; **de un cliente fuera de su alcance: 0**
+- pagos devueltos: 187; **de otro cobrador: 0**
+- el ADMIN ve 153 clientes: el recorte del cobrador es real, no un casual
+
+### El unico recorte que no tenia prueba: `GET /usuarios`
+
+Los cinco roles reciben los **8** usuarios, pero no los mismos campos:
+
+| rol | campos por registro |
+|---|---|
+| ADMIN (y SUPER_ADMINISTRADOR, COORDINADOR, SUPERVISOR) | 12: `correo`, `telefono`, `nombreUsuario`, `permisos`, `ultimoIngreso`, `creadoEn`, `esPrincipal`... |
+| COBRADOR, CONTADOR, PUNTO_DE_VENTA | 5: `id`, `nombres`, `apellidos`, `rol`, `estado` |
+
+El recorte esta escrito a proposito en `users.service.ts` y su comentario dice
+de donde viene («antes cualquier rol veia el directorio entero, incluidos
+correos de superadmins»), pero **no tenia ni una prueba**: buscado en todo
+`src`, cero menciones en los `.spec.ts`. Quitarlo no rompe ninguna pantalla,
+asi que se iria sin que nada se queje. Lo fija ahora
+`src/users/el-directorio-no-reparte-correos.spec.ts` (14 pruebas), comprobada
+al reves: con `if (false && !puedeVerDirectorioCompleto)` fallan **7 de 14** y
+las cuatro de los roles que si mandan siguen pasando, que es lo que distingue
+un recorte perdido de un endpoint roto.
+
+El `hashContrasena` no entra en esta cuenta: no esta en el `select`, de modo que
+Prisma no lo trae para nadie.
+
+### Limite de ESTA medicion de contenido
+
+La base de pruebas tiene **una sola ruta** y todos los clientes de prueba
+cuelgan de ella, asi que los ceros de «fuera de su alcance» dicen que el filtro
+existe y no contradice al propio backend, pero **no** pueden distinguir un
+filtro correcto de uno que no filtra nada en `/loans`, `/payments` y `/routes`:
+no hay un segundo cobrador con cartera propia con el que contrastar. Lo que si
+discrimina es `/clients` (153 contra 127) y `/usuarios` (12 campos contra 5).
+El filtrado por ruta y por cobrador de los otros tres esta cubierto por las
+pruebas unitarias, que si pueden montar dos actores: `payments.service.spec.ts`
+(4 pruebas de alcance del cobrador), `routes.service.spec.ts` (listado y detalle
+acotados al supervisor), `la-ruta-de-otro-supervisor.spec.ts` (6),
+`la-caja-es-la-de-tu-ruta.spec.ts` (5), `lo-que-dejo-de-estar-autorizado.spec.ts`
+(6), `upload.acceso.spec.ts` (7) y `la-meta-del-periodo-en-el-reporte.spec.ts`
+(15).
