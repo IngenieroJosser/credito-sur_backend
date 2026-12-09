@@ -13,10 +13,10 @@ este documento recoge lo ejecutado, lo medido y lo que queda.
 
 Las versiones desplegadas que se reportaron coinciden con `origin/main`:
 
-| Repositorio | SHA reportado | `origin/main` | Coincide |
-|---|---|---|---|
-| backend | `6150c625bf305c3724706c64242b7680eb0bc57e` | `6150c62` | sí |
-| frontend | `b05e2a1ef9c5c4fb6b074934743e052767492ca3` | `b05e2a1e` | sí |
+| Repositorio | SHA reportado                              | `origin/main` | Coincide |
+| ----------- | ------------------------------------------ | ------------- | -------- |
+| backend     | `6150c625bf305c3724706c64242b7680eb0bc57e` | `6150c62`     | sí       |
+| frontend    | `b05e2a1ef9c5c4fb6b074934743e052767492ca3` | `b05e2a1e`    | sí       |
 
 La rama local `main` del backend estaba 6 commits por detrás de `origin/main` y
 se adelantó sin reescribir nada, porque era estrictamente un ancestro. La rama
@@ -32,26 +32,34 @@ Los dos árboles de trabajo están limpios.
 
 **Backend** (`refactor/estructura-2026-12`, sobre `origin/main`):
 
-| SHA | Qué |
-|---|---|
-| `b0a1d33` | documentación de aceptación y rollback *(venía de antes de esta intervención)* |
-| `a9a185d` | el respaldo vale por su volcado; el Excel se para antes de matar el proceso |
-| `e6fa9c0` | un volcado no es respaldo hasta que se restaura |
-| `444c38a` | diagnóstico estructural y orden de intervención |
-| `aed6969` | caracterización de la salida de los reportes |
-| `e91ceaa` | una sola búsqueda del logo; el reporte de gastos vuelve a llevarlo |
-| `955ae6c` | formateadores y marca de agua fuera de las dos plantillas que más repetían |
-| `21f0e84` | lint del backend sin hallazgos reales |
-| `07a6f44` | inventario pasa a la maquinaria compartida |
-| `3ea80c6` | informe de la intervención |
-| `c6d8450` | paleta ARGB, borde y estilo de encabezado a la maquinaria compartida |
+| SHA                  | Qué                                                                            |
+| -------------------- | ------------------------------------------------------------------------------ |
+| `b0a1d33`            | documentación de aceptación y rollback _(venía de antes de esta intervención)_ |
+| `a9a185d`            | el respaldo vale por su volcado; el Excel se para antes de matar el proceso    |
+| `e6fa9c0`            | un volcado no es respaldo hasta que se restaura                                |
+| `444c38a`            | diagnóstico estructural y orden de intervención                                |
+| `aed6969`            | caracterización de la salida de los reportes                                   |
+| `e91ceaa`            | una sola búsqueda del logo; el reporte de gastos vuelve a llevarlo             |
+| `955ae6c`            | formateadores y marca de agua fuera de las dos plantillas que más repetían     |
+| `21f0e84`            | lint del backend sin hallazgos reales                                          |
+| `07a6f44`            | inventario pasa a la maquinaria compartida                                     |
+| `3ea80c6`            | informe de la intervención                                                     |
+| `c6d8450`            | paleta ARGB, borde y estilo de encabezado a la maquinaria compartida           |
+| `1cc8d73`            | la suite completa pasa con el contenedor aislado en pie                        |
+| `0bfe391`            | una sola definición de los colores del PDF                                     |
+| `19e5c01`, `2868358` | caracterización de la proyección de la jornada                                 |
+| `8498bd6`            | la proyección de la jornada sale de `routes.service`                           |
+| `71cffdf`            | las estadísticas del listado salen de `routes.service`                         |
+| `43cb7cf`            | la exportación de la hoja de ruta sale de `routes.service`                     |
 
 **Frontend** (`refactor/estructura-2026-12`, sobre `origin/main`):
 
-| SHA | Qué |
-|---|---|
-| `78beedc9` | lint del frontend en cero |
+| SHA        | Qué                                                                          |
+| ---------- | ---------------------------------------------------------------------------- |
+| `78beedc9` | lint del frontend en cero                                                    |
 | `698e3bfe` | registro de que admin y supervisor calculan el recaudo por caminos distintos |
+| `dd47525c` | las dos metas operativas, reproducidas caso por caso                         |
+| `e1d0426c` | la leyenda de la lista de ruta, en un solo sitio                             |
 
 Cada commit es independiente y reversible. Ninguno mezcla reorganización con
 funcionalidad nueva.
@@ -65,38 +73,38 @@ diagnóstico.
 
 ### Backend
 
-| Indicador | Antes | Después | Variación |
-|---|---:|---:|---:|
-| Archivos de producción | 273 | 274 | +1 |
-| Líneas de producción | 85.575 | 85.548 | −27 |
-| Archivos de pruebas | 136 | 138 | +2 |
-| Líneas de pruebas | 40.670 | 41.219 | +549 |
-| Archivos de producción > 800 líneas | 20 | 20 | 0 |
-| Duplicación (ventana de 14 líneas) | 14,87 % | **13,55 %** | −1,32 pp |
-| Líneas duplicadas | 7.532 | **6.860** | −672 |
-| Bloques repetidos | 177 | **153** | −24 |
-| Dependencias circulares | 0 | 0 | 0 |
-| Errores de TypeScript | 0 | 0 | 0 |
-| Hallazgos de ESLint que no son formato | 19 | **0** | −19 |
-| Avisos de ESLint | 9 | **0** | −9 |
-| Errores de formato de ESLint | 3.921 | 3.931 | +10 *(no se tocan, ver abajo)* |
-| `any` en producción | 2 | 2 | 0 |
-| Suites de pruebas | 134 | 136 | +2 |
-| Pruebas | 1.324 | 1.343 | +19 |
-| Compilación de producción | correcta | correcta | — |
+| Indicador                              |    Antes |     Después |                      Variación |
+| -------------------------------------- | -------: | ----------: | -----------------------------: |
+| Archivos de producción                 |      273 |         274 |                             +1 |
+| Líneas de producción                   |   85.575 |      85.548 |                            −27 |
+| Archivos de pruebas                    |      136 |         138 |                             +2 |
+| Líneas de pruebas                      |   40.670 |      41.219 |                           +549 |
+| Archivos de producción > 800 líneas    |       20 |          20 |                              0 |
+| Duplicación (ventana de 14 líneas)     |  14,87 % | **13,55 %** |                       −1,32 pp |
+| Líneas duplicadas                      |    7.532 |   **6.860** |                           −672 |
+| Bloques repetidos                      |      177 |     **153** |                            −24 |
+| Dependencias circulares                |        0 |           0 |                              0 |
+| Errores de TypeScript                  |        0 |           0 |                              0 |
+| Hallazgos de ESLint que no son formato |       19 |       **0** |                            −19 |
+| Avisos de ESLint                       |        9 |       **0** |                             −9 |
+| Errores de formato de ESLint           |    3.921 |       3.931 | +10 _(no se tocan, ver abajo)_ |
+| `any` en producción                    |        2 |           2 |                              0 |
+| Suites de pruebas                      |      134 |         136 |                             +2 |
+| Pruebas                                |    1.324 |       1.343 |                            +19 |
+| Compilación de producción              | correcta |    correcta |                              — |
 
 ### Frontend
 
-| Indicador | Antes | Después | Variación |
-|---|---:|---:|---:|
-| Líneas de producción | 120.879 | 120.883 | +4 |
-| Duplicación | 7,93 % | 7,93 % | 0 |
-| Dependencias circulares | 0 | 0 | 0 |
-| Errores de TypeScript | 0 | 0 | 0 |
-| Errores de ESLint | 2 | **0** | −2 |
-| Avisos de ESLint | 3 | **0** | −3 |
-| Suites / pruebas | 143 / 8.933 | 143 / 8.933 | 0 |
-| Compilación de producción | correcta | correcta (55 s) | — |
+| Indicador                 |       Antes |         Después | Variación |
+| ------------------------- | ----------: | --------------: | --------: |
+| Líneas de producción      |     120.879 |         120.883 |        +4 |
+| Duplicación               |      7,93 % |          7,93 % |         0 |
+| Dependencias circulares   |           0 |               0 |         0 |
+| Errores de TypeScript     |           0 |               0 |         0 |
+| Errores de ESLint         |           2 |           **0** |        −2 |
+| Avisos de ESLint          |           3 |           **0** |        −3 |
+| Suites / pruebas          | 143 / 8.933 |     143 / 8.933 |         0 |
+| Compilación de producción |    correcta | correcta (55 s) |         — |
 
 ### Lo que estas cifras no dicen
 
@@ -213,6 +221,268 @@ anotado en la propia prueba con el motivo.
 
 ---
 
+## 5 bis. Segunda tanda: el reparto de `routes.service.ts`
+
+### Lo que se movió, y por qué ese criterio
+
+`routes.service.ts` tenía 6.744 líneas de producción y 58 métodos. El criterio
+no fue el tamaño: se midió, método por método, **cuáles no abren transacción ni
+tocan la base de datos**, porque fragmentar una transacción es justo lo que no
+se puede hacer. Los diez `$transaction` del archivo siguen enteros donde
+estaban; ninguno de los tres bloques movidos tenía uno.
+
+| Qué                                        | Líneas | A dónde                                             | Dependencias que tenía                               |
+| ------------------------------------------ | -----: | --------------------------------------------------- | ---------------------------------------------------- |
+| `proyectarVisitas` + 7 ayudantes + 2 tipos |  1.547 | `proyeccion-visitas.ts`                             | ninguna: función pura de `(rutaId, fechaKey, datos)` |
+| `getStatistics`                            |    108 | `estadisticas-listado.ts` _(módulo que ya existía)_ | solo Prisma                                          |
+| `exportarRuta`                             |    330 | `exportar-ruta.ts`                                  | Prisma y una comprobación de permisos                |
+
+Los tres contratos públicos se conservan como delegación, así que ni los
+llamadores ni las pruebas que los espían notan el cambio. **La autorización no
+se movió**: `assertCollectorOwnRoute` se queda en el servicio, que sigue siendo
+la autoridad sobre quién puede ver qué ruta; la función extraída recibe un
+`rutaId` ya autorizado y no sabe quién pregunta.
+
+De los siete ayudantes de la proyección solo se exportan tres. Los otros cuatro
+se contaron primero como compartidos —el recuento ingenuo decía 3, 1, 2 y 1
+usos— y al medirlo resultó que **todos esos usos estaban dentro del bloque
+movido**, así que se quedan privados del módulo en vez de ensanchar su interfaz.
+
+### Caracterización antes de mover
+
+Dos de los tres bloques no tenían **ninguna** prueba. Se escribieron antes de
+tocar nada, y las tres se comprobaron al revés metiendo el defecto a mano:
+
+| Prueba                                   | Qué fija                                                                                                                           | Comprobada al revés con                                                               |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `la-proyeccion-de-la-jornada-sale-igual` | la forma del resultado, las 11 cifras de dinero, qué clientes quedan en la ruta y una huella del resto                             | sumar **un peso** a la meta: caen 2 de 4                                              |
+| `las-estadisticas-del-listado`           | las 8 cifras, la exclusión de los pagos de cierre pendiente, el `_sum` en vez de `_max`, la división por cero, el 0 que no es nulo | cambiar `CIERRE_PENDIENTE` por otro valor: cae 1 y solo esa                           |
+| `la-exportacion-de-la-ruta-sale-igual`   | la huella del Excel celda por celda (84 celdas) y la del PDF con sus 2.008.396 bytes                                               | _(la huella es el control; el reloj se congela y los temporizadores se dejan reales)_ |
+
+### Las dos cifras que empeoraron, y por qué no se deshacen
+
+|                                           |   Antes |             Después |
+| ----------------------------------------- | ------: | ------------------: |
+| `routes.service.ts`                       |   6.744 |   **4.706** (−30 %) |
+| Archivos de producción sobre 1.500 líneas |      12 |              **13** |
+| Líneas de producción (backend)            |  85.575 |   **85.768** (+193) |
+| Duplicación por ventana de 14 líneas      | 14,87 % |         **13,84 %** |
+| Líneas de prueba                          |  40.670 | **41.894** (+1.224) |
+
+Las dos que suben son reales y hay que leerlas juntas con lo demás:
+
+- **De 12 a 13 archivos sobre 1.500 líneas**: el nuevo
+  `proyeccion-visitas.ts` tiene 1.665. No es un archivo nuevo de código nuevo,
+  es un trozo que estaba dentro de otro de 6.744; el archivo más grande del
+  módulo de rutas bajó un 30 % y ahora es el tercero del repositorio, no el
+  primero. Partirlo más por quedar debajo del umbral sería dividir por el
+  número, que es justo lo que no se pide.
+- **+193 líneas de producción**: las delegaciones, los comentarios que explican
+  por qué cada bloque era separable y los bloques de `import` del módulo nuevo.
+  La reducción de líneas no era el objetivo.
+
+Y una tercera, de la primera tanda: la duplicación bajó de 14,87 % a 13,55 %
+con la maquinaria de exportaciones y volvió a subir a 13,84 % al centralizar la
+paleta del PDF, porque **diez plantillas comparten ahora el mismo bloque de
+doce líneas de `destructuring`**. La duplicación de _valores_ —194 literales de
+color, 41 valores distintos, en trece archivos— desapareció; la de _líneas_
+subió 0,3 puntos. El objetivo era una definición del color, no menos líneas.
+
+### Lo que no se tocó de `routes.service.ts`, y por qué
+
+Quedan 4.706 líneas. El siguiente candidato por tamaño es `findOne`, 803
+líneas, y no se movió porque además de Prisma depende de `getDailyVisits` y de
+dos comprobaciones de permiso: sacarlo obliga a pasarle la proyección como
+parámetro, y eso es una capa de indirección que hay que justificar con algo más
+que el recuento de líneas. Los nueve métodos que abren transacción
+—`cerrarJornadaRegularizada`, `activarRutaHoy`, `create`, `update`,
+`assignClient`, `moveClient`, `updateClientOrder`, `moveLoan`,
+`removeClient`— se dejan enteros a propósito.
+
+### Frontend: la leyenda de la lista de ruta
+
+`VistaCobrador.tsx` (4.489 líneas) y `SupervisorCobroView.tsx` tenían la
+leyenda de colores escrita a mano, y **comprobado línea por línea antes de
+unificarlas: las 22 líneas significativas eran idénticas**. Ahora es un
+componente, y las etiquetas, los puntos y el tinte del chip salen de
+`lib/display-labels.ts`, el único sitio con permiso para decidir qué tono le
+toca a cada nivel. Antes la leyenda podía desdecir a los puntos de la lista que
+explica.
+
+El resto de `VistaCobrador.tsx` **no se tocó**, y el motivo es una medición:
+ninguna prueba lo renderiza. Hay seis que lo vigilan escaneando su código
+fuente, dos de ellas nombrando su ruta exacta, así que mover JSX fuera las
+deja mirando a un archivo que ya no tiene lo que buscan —el fallo de «centinela
+que pasa por no mirar», ya pagado aquí—. Sus 52 `useState`, 12 `useEffect` y 20
+`useCallback` en una sola función piden cobertura de render antes de repartirse,
+no después.
+
+---
+
+## 5 ter. Tercera tanda: la pantalla del cobrador, con pruebas que la ejecutan
+
+### El punto de partida, medido
+
+`VistaCobrador.tsx` es donde el cobrador mueve el dinero, y **ninguna prueba la
+renderizaba**. Las que la nombraban leían su código fuente con `readFileSync` y
+buscaban texto: eso detecta que una regla está escrita, no que funcione, y falla
+cuando la regla cambia de archivo —pasó en esta misma sesión con una centinela
+del backend—. Sin pruebas que la ejecuten, reorganizar 4.489 líneas es apostar.
+
+### El arnés: dónde se corta, y las cuatro cosas que hubo que medir
+
+`__tests__/components/dashboards/vista-cobrador/arnes.tsx` dobla **la frontera
+con el mundo** —servicios, `offlineStore`, socket, router, avisos— y deja correr
+de verdad todo lo de `lib/`, que es lógica del producto. Si se doblara también,
+la prueba comprobaría los dobles.
+
+El doble de cada servicio es un `Proxy` que inventa el método que le pidan.
+Enumerarlos a mano no valía: la pantalla llama a diecisiete, pero los **hooks**
+que monta llaman a más —`useCierrePendienteRuta` pide
+`rutasService.getCierrePendiente`—, y un método que falta no da un error claro:
+se cae dentro del `catch` del hook, la pantalla pinta «no se pudo conectar con
+el servidor» y la prueba parece medir el producto cuando mide el doble.
+
+Cuatro cosas no se deducían leyendo el código, y van escritas en el arnés:
+
+| Lo que había que saber                                                                                                         | Cómo se vio                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| La respuesta del día trae `visitas` **y** `obligaciones`, y la pantalla lee solo `obligaciones` (`rutas-core.ts:1343`)         | con un doble que mandaba solo `visitas`, la lista salía vacía                                |
+| El monto de la cuota no viene en la raíz: viene en `prestamo.cuotaObjetivo`                                                    | la fila salía en `$ 0`                                                                       |
+| Sin cuotas vivas, el enriquecido concluye que el crédito no debe nada y marca la fila **PAGADA**, que la lista del día esconde | la pantalla salía sin clientes                                                               |
+| `rutaOperable` incluye `!esDomingoBogota()`                                                                                    | con el reloj real, la suite entera cambiaría de resultado los domingos; se congela un martes |
+
+Lo que el doble del socket enseñó aparte: la primera versión registraba el
+manejador y nunca lo daba de baja, así que la prueba de desmontaje **acusaba al
+producto** de dejar suscripciones vivas cuando lo que seguía vivo era el doble.
+Reescrito como hook con `useEffect` y limpieza, el producto pasa.
+
+### Lo que cubren las 61 pruebas
+
+| Zona                                                        | Pruebas |
+| ----------------------------------------------------------- | ------- |
+| Apertura, carga y errores de carga                          | 10      |
+| Registrar pago y abono, validaciones de dinero, doble envío | 12      |
+| Buscar, filtrar y cerrar la jornada                         | 8       |
+| Sin conexión y arranque en frío                             | 6       |
+| Sesión, rol, eventos de tiempo real y limpieza al desmontar | 13      |
+| La pestaña «Mis clientes»                                   | 6       |
+| Área táctil sobre el DOM                                    | 4       |
+
+Ninguna es de instantánea ni de búsqueda de texto en el componente.
+
+### Lo que las pruebas encontraron
+
+**En un PAGO no hay validación de monto: hay campo que no se deja.** El campo
+llega relleno con la cuota exacta y es `readOnly`; teclear otra cifra no la
+cambia. Las reglas de dinero viven en el **ABONO**, que sí se edita: mínimo de
+$1.000 y tope del saldo del crédito.
+
+**Sin señal la jornada queda «sin activar» y no se puede cobrar.**
+`GET /routes/:id/activacion-hoy` se pide con `cacheTTL: 0`, así que sin red no
+contesta y `rutaOperable` es falso: los botones de Pago y Abono no abren nada.
+La ruta se ve, los clientes se ven, las cifras se ven —y no se puede cobrar—.
+Queda grabado como está; qué hacer sin señal con la activación de la jornada es
+una decisión de negocio.
+
+**La protección por rol de esta pantalla es la navegación, no una guarda.** El
+`setUserSession` corre antes de comprobar el rol y la carga de la ruta cuelga de
+ese estado, así que el `router.replace` no la detiene: sale un
+`GET /routes?cobradorId=…&limit=1`. No es una fuga —el `cobradorId` es el del
+propio usuario y el backend sigue siendo la autoridad—, pero si alguien cambia
+el redirector, la pantalla se queda sin ninguna comprobación de rol.
+
+### La extracción: «Mis clientes» a su propio hook
+
+`VistaCobrador.tsx` **4.489 → 4.183** líneas. El bloque sale entero a
+`hooks/use-mis-creditos-asignados.ts` (330 líneas con su comentario).
+
+El criterio no fue el tamaño. Se rastrearon las referencias del bloque al resto
+del componente y son **tres**: `hoyBogotaKey`, `rutaActual` y sus dos propios
+`set`. Es la pestaña que enseña todo lo asignado al cobrador, mire o no la ruta
+de hoy: la responsabilidad ya estaba separada, solo compartía archivo.
+
+Las seis pruebas de la pestaña se escribieron **después** del corte, así que por
+sí solas no probaban nada. Se corrieron contra el código de antes —revirtiendo
+el componente y quitando el hook— y pasaron las seis igual. Eso es lo que dice
+que el comportamiento no cambió.
+
+### Por qué no se extrajo nada más, con el dato delante
+
+Se midieron las referencias de cada bloque grande al resto del componente:
+
+| Bloque                        | Líneas | Referencias al componente |
+| ----------------------------- | -----: | ------------------------: |
+| `handleRegistrarPago`         |    373 |                        17 |
+| `handleGuardarReprogramacion` |    160 |                        13 |
+| `cargarDatosRuta`             |    621 |                        13 |
+| `handlerFull` (socket)        |    177 |                        10 |
+| `confirmarFinalizarRuta`      |     49 |                         6 |
+| `handleCrearCredito`          |     73 |                         6 |
+
+Sacar cualquiera de ellos obliga a pasarle entre seis y diecisiete cosas, lo que
+es exactamente «trasladar la complejidad a otro archivo» con un parámetro por
+cada estado. De los bloques con acoplamiento bajo, el mayor tiene 48 líneas: un
+módulo nuevo para eso añade un `import` y no quita nada.
+
+Las 4.183 líneas que quedan son la carga de la jornada, el cobro, la
+reprogramación, el cierre y el render, todas atadas al mismo estado. **El
+archivo sigue siendo grande porque lo que queda dentro lo justifica.**
+
+### Dos inventarios fijados, que son hallazgos, no arreglos
+
+**La tolerancia de un peso que se quitó en abril.** El commit `1208fe63`
+(«mostrar cuota restante con pagos parciales», 18 de abril de 2026) cambió
+`>= cuota - 1` por `>= cuota` en `shouldMarkVisitaAsPagado`, a propósito, para
+que un abono parcial dejara de salir pagado. Esa decisión llegó a la regla
+compartida y **a ningún otro sitio**: quedan seis sitios vivos en tres
+pantallas.
+
+| Pantalla                               | Líneas        |
+| -------------------------------------- | ------------- |
+| `SupervisorCobroView.tsx`              | 1714, 1743    |
+| `app/admin/rutas/[id]/ruta-client.tsx` | 562           |
+| `app/coordinador/rutas/[id]/page.tsx`  | 616, 624, 920 |
+
+El detalle del coordinador ni siquiera usa la regla compartida: tiene su propia
+copia dentro del componente. Medido: quien abona **49.999 de una cuota de
+50.000** sale PAGADO para el coordinador y PENDIENTE para el cobrador y el
+administrador, misma visita y mismo día. No se arregla ninguno, porque cambiarlos
+mueve lo que ven tres pantallas que ninguna prueba renderiza todavía.
+
+**Diez botones por debajo de 44 px.** La centinela de texto del área táctil
+busca `<button` en tres zonas de código; medir sobre el DOM renderizado encontró
+diez que no veía, porque viven en otros archivos: los cuatro de periodo
+(36 px, `RutaKpiSection.tsx:31`) y los seis del menú flotante (32 px,
+`FloatingActionMenu.tsx:133`), dos de ellos —«Registrar pago» y «Registrar
+abono»— de dinero. Son componentes compartidos con otras pantallas, así que
+agrandarlos mueve el diseño de todas.
+
+Los dos inventarios están fijados con sus líneas y sus cifras: un séptimo sitio
+o un onceavo botón hacen fallar la prueba, y arreglar uno obliga a bajar la
+lista con el commit que lo explique.
+
+### Las centinelas, clasificadas
+
+| Centinela                              | Qué garantiza                         | Qué se hizo                                                                                                                   |
+| -------------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `area-tactil-del-cobrador`             | convención de implementación          | se queda; se le añadió el equivalente de comportamiento sobre el DOM, que cubre los archivos que su lista de zonas no alcanza |
+| `lib/una-sola-regla-de-ruta`           | contrato estructural + comportamiento | ya tiene las dos mitades; no se toca                                                                                          |
+| `la-leyenda-de-mora`                   | contrato estructural                  | se queda: impide que vuelva la copia en línea                                                                                 |
+| `lo-pagado-se-decide-en-un-solo-sitio` | integridad financiera                 | nueva; comportamiento de la regla + inventario fijado                                                                         |
+| `quien-cobro-se-dice`                  | comportamiento, leído de texto        | se reapuntó al archivo nuevo tras mover la regla en el backend; la regla se comprobó intacta antes                            |
+
+Las otras tres que nombran `VistaCobrador` lo hacen **solo en comentarios**: no
+leen el archivo y el reparto no las afecta.
+
+### El cambio en `jest.config.ts`
+
+`testMatch: ['**/?(*.)+(spec|test).[jt]s?(x)']`. Sin él, el ajuste por defecto
+de `next/jest` toma como suite cualquier archivo bajo `__tests__/`, así que el
+arnés compartido fallaba con «must contain at least one test» sin tener nada que
+ver con el producto. Comprobado que no perdió ninguna suite: 145 antes, 152
+después, y las siete de diferencia son las nuevas.
+
 ## 6. Lo que se decidió NO hacer, con el dato delante
 
 Media intervención consiste en esto.
@@ -271,12 +541,12 @@ Hay **183 declaraciones de color** repartidas en 13 plantillas, y el mismo
 nombre de token tiene valores distintos en plantillas distintas. No es solo la
 notación ARGB frente a hexadecimal, que describe el mismo color:
 
-| token | valor A | valor B |
-|---|---|---|
-| `GRIS_MED` | `#94A3B8` (9 plantillas) | `#718096` (4) |
-| `AZUL_MED` | `#2676AC` (7) | `#2B7BB5` (4) |
-| `GRIS_TXT` | `#475569` (9) | `#2D3748` (4) |
-| `NAR_DARK` | `#D95C0F` (5) | `#D4600A` (2), `#C05A18` (1) |
+| token      | valor A                  | valor B                      |
+| ---------- | ------------------------ | ---------------------------- |
+| `GRIS_MED` | `#94A3B8` (9 plantillas) | `#718096` (4)                |
+| `AZUL_MED` | `#2676AC` (7)            | `#2B7BB5` (4)                |
+| `GRIS_TXT` | `#475569` (9)            | `#2D3748` (4)                |
+| `NAR_DARK` | `#D95C0F` (5)            | `#D4600A` (2), `#C05A18` (1) |
 
 Unificarlos cambiaría el aspecto impreso de algunos reportes, y el encargo
 prohíbe el rediseño visual. Cuál de los dos grises es el corporativo es una
@@ -290,10 +560,10 @@ completar.
 Corrida con la máquina sin otra carga y con el PostgreSQL aislado en pie, que
 es lo que faltaba para que la medición valga:
 
-| | Suites | Pruebas | Pasan | Fallan | No se ejecutan |
-|---|---:|---:|---:|---:|---:|
-| Backend | 136 | 1.343 | 1.341 | 0 | 0 |
-| Frontend | 143 | 8.933 | 8.933 | 0 | 0 |
+|          | Suites | Pruebas | Pasan | Fallan | No se ejecutan |
+| -------- | -----: | ------: | ----: | -----: | -------------: |
+| Backend  |    136 |   1.343 | 1.341 |      0 |              0 |
+| Frontend |    143 |   8.933 | 8.933 |      0 |              0 |
 
 (2 pruebas omitidas en el backend, las mismas que antes de la intervención.)
 
@@ -344,5 +614,5 @@ manejable:
    eso.
 2. Decidir la paleta corporativa y terminar la extracción de la maquinaria de
    PDF de las exportaciones. Quedan 153 bloques en ese directorio.
-4. Caracterizar `routes.service.ts` y `VistaCobrador.tsx` **antes** de plantear
+3. Caracterizar `routes.service.ts` y `VistaCobrador.tsx` **antes** de plantear
    su reparto, documentando primero dónde están los límites transaccionales.
