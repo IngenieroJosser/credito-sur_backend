@@ -13,6 +13,7 @@ import {
 
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import { codigoDeError } from '../common/error.util';
+import { computeEficienciaRecaudo } from '../reports/meta-recaudo';
 import { sincronizarAsignacionesCliente } from './sincronizar-asignaciones';
 
 import { AuditService } from '../audit/audit.service';
@@ -1245,8 +1246,10 @@ export class RoutesService {
         const mora = detalle?.mora ?? 0;
         const cobranza = detalle?.resumen.recaudoOperativo ?? 0;
         const meta = detalle?.resumen.meta ?? 0;
-        const avance =
-          meta > 0 ? (cobranza / meta) * 100 : cobranza > 0 ? 100 : 0;
+        // Misma regla canonica que el detalle (`src/reports/meta-recaudo.ts`).
+        // El LISTADO inventaba 100 sin meta y el detalle dejaba 0: la misma
+        // ruta daba dos cifras segun por donde se mirara.
+        const avance = computeEficienciaRecaudo(cobranza, meta) ?? 0;
         const movimiento = movimientos.get(ruta.id);
         const cierre = cierresPendientesMap.get(ruta.id);
         /*
@@ -1591,11 +1594,12 @@ export class RoutesService {
           (p) => p.estado !== 'PAGADO',
         ).length;
 
-        // Calcular avance diario
-        if (estadisticas.metaDelDia > 0) {
-          avanceDiario =
-            (estadisticas.cobranzaDelDia / estadisticas.metaDelDia) * 100;
-        }
+        // Misma regla canonica que la otra rama de este metodo.
+        avanceDiario =
+          computeEficienciaRecaudo(
+            estadisticas.cobranzaDelDia,
+            estadisticas.metaDelDia,
+          ) ?? 0;
 
         // Calcular clientes nuevos (últimos 7 días)
         const sieteDiasAtras = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
@@ -1856,12 +1860,15 @@ export class RoutesService {
 
           estadisticas.cobranzaDelDia = recaudoOperativoHoy;
           estadisticas.metaDelDia = metaOperativaHoy;
+          /*
+           * Regla canonica: `src/reports/meta-recaudo.ts`. Las DOS ramas de
+           * este mismo `findOne` calculaban el avance y no coincidian: la de
+           * arriba dejaba 0 cuando la meta era cero y esta inventaba 100. El
+           * mismo endpoint daba dos respuestas para la misma jornada.
+           */
           avanceDiario =
-            metaOperativaHoy > 0
-              ? (recaudoOperativoHoy / metaOperativaHoy) * 100
-              : recaudoOperativoHoy > 0
-                ? 100
-                : 0;
+            computeEficienciaRecaudo(recaudoOperativoHoy, metaOperativaHoy) ??
+            0;
 
           const visitasOperativas = new Map(
             (detalleOperativoHoy?.visitas || []).map((visita) => [
@@ -4311,12 +4318,15 @@ export class RoutesService {
             ? metaOperativaJornada
             : Number(detalleDia.resumen?.meta || 0);
 
+        // Sin meta no es «cumplido al 100 %». Dos decimales, como antes.
+        const cumplimientoSinRecortar = computeEficienciaRecaudo(
+          recaudoOperativoFinal,
+          metaFinal,
+        );
         const cumplimiento =
-          metaFinal > 0
-            ? Number(((recaudoOperativoFinal / metaFinal) * 100).toFixed(2))
-            : recaudoOperativoFinal > 0
-              ? 100
-              : 0;
+          cumplimientoSinRecortar === null
+            ? 0
+            : Number(cumplimientoSinRecortar.toFixed(2));
 
         const obligacionesGestionadas = obligaciones.filter((o) => {
           return o.estadoGestion !== 'PENDIENTE';

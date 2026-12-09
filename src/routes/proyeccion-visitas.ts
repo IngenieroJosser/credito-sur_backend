@@ -41,6 +41,7 @@ import {
 } from './ruta-operational-rules';
 import { type DatosVisitas } from './datos-visitas';
 import { objetoDeJson, textoDeJson } from '../common/json.util';
+import { computeEficienciaRecaudo } from '../reports/meta-recaudo';
 import { ORIGEN_OFICINA } from '../payments/origen-de-gestion';
 
 /**
@@ -1196,12 +1197,16 @@ export function proyectarVisitas(
     0,
   );
 
+  // Regla canonica (`src/reports/meta-recaudo.ts`): sin meta no es 100 %.
+  // El redondeo a un decimal se conserva, que es otra cosa que el techo.
+  const efectividadSinRecortar = computeEficienciaRecaudo(
+    recaudoFinal,
+    totalEsperadoFinal,
+  );
   const efectividad =
-    totalEsperadoFinal > 0
-      ? Number(((recaudoFinal / totalEsperadoFinal) * 100).toFixed(1))
-      : recaudoFinal > 0
-        ? 100
-        : 0;
+    efectividadSinRecortar === null
+      ? 0
+      : Number(efectividadSinRecortar.toFixed(1));
 
   const gestionados = obligacionesOperativas.filter((item) => {
     return item.estadoGestion !== 'PENDIENTE';

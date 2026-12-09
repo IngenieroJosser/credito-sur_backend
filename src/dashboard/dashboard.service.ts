@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { computeEficienciaRecaudo } from '../reports/meta-recaudo';
 import { Prisma } from '@prisma/client';
 import { differenceInDays } from 'date-fns';
 import {
@@ -180,12 +181,12 @@ export class DashboardService {
       });
 
       const metaTotal = Number(metaCuotasRes._sum?.monto || 0);
-      const efficiency =
-        metaTotal > 0
-          ? Math.min(100, (recaudoTotal / metaTotal) * 100)
-          : recaudoTotal > 0
-            ? 100
-            : 0;
+      // Regla canonica: `src/reports/meta-recaudo.ts`. Aqui habia las dos
+      // cosas que el cierre prohibe a la vez: `Math.min(100, ...)` recortaba
+      // —recaudar el 150 % de la meta se veia como 100 %— y
+      // `recaudoTotal > 0 ? 100` inventaba el 100 % cuando no habia meta.
+      // El campo del panel es numerico, asi que el «sin meta» cae en 0.
+      const efficiency = computeEficienciaRecaudo(recaudoTotal, metaTotal) ?? 0;
 
       // Total de pagos en el período
       const totalPagos = await this.prisma.pago.count({
@@ -413,9 +414,7 @@ export class DashboardService {
           })
           .then(
             (rows) =>
-              new Map(
-                rows.map((u) => [u.id, `${u.nombres} ${u.apellidos}`]),
-              ),
+              new Map(rows.map((u) => [u.id, `${u.nombres} ${u.apellidos}`])),
           );
 
         // La agrupación de metas por cobradorId requiere un JOIN que Prisma no
