@@ -109,6 +109,37 @@ incumplen, que se saca leyendo, sin escribir.
   avisados, hay que quitarlo de la migracion antes de aplicarla. Ya paso una vez
   con los dos indices (`20260826003912`) y costo una migracion de rescate.
 
+## Que protege el CHECK que `db push` no crea (medido el 09-12-2026)
+
+Sobre la base aislada `credisur_e2e_fase4`, hecha con `db push`:
+
+```
+select count(*) from pg_constraint
+ where contype = 'c' and conrelid = '"Prestamo"'::regclass;   -->  0 filas
+```
+
+Es decir: la tabla no tiene NINGUN CHECK, y el de la migracion
+`20261127150000_expediente_historico` falta del todo.
+
+Que cambia que falte, medido con un UPDATE dentro de una transaccion que se
+deshace al final:
+
+| | sin el CHECK | con el CHECK |
+|---|---|---|
+| marcar un credito **ACTIVO** como `soloPruebaHistorica = true` | **aceptado** | rechazado: `violates check constraint` |
+
+Y que significa eso: la bandera `soloPruebaHistorica` es justamente la que saca
+al credito del calculo de mora y del planificador (`mora.service.ts` y
+`loans.scheduler.ts` filtran por `soloPruebaHistorica: false` en nueve sitios).
+Un credito con dinero de verdad marcado por error deja de generar mora y
+desaparece de los informes de mora **sin que nada falle a la vista**. Eso es lo
+que el CHECK impide.
+
+Anadirlo a una base con informacion financiera es seguro: en la base de pruebas
+**0 filas** violarian la condicion, y el `ALTER TABLE ... ADD CONSTRAINT` entra
+sin `NOT VALID`. En la base desplegada no se comprobo —no se toca—, pero la
+consulta para comprobarlo antes es la de arriba.
+
 ## Limite de esta medicion
 
 Compara **esquemas vacios**: dice que objetos crea cada camino, no como se
