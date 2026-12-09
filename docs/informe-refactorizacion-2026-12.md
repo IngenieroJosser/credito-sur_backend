@@ -740,3 +740,212 @@ cada uno, sin `pnpm-workspace.yaml`, sin Nx y sin Turborepo), resuelve el alias
 nada con Cytoscape o D3 para ver el grafo. Para vigilarlo en integración
 continua la pieza adecuada sería `dependency-cruiser`, que además valida reglas;
 no se ha añadido porque sería una dependencia nueva y eso necesita autorización.
+
+---
+
+## 5 quater. Cuarta tanda: dos reglas operativas con nueve y seis copias
+
+El §5 del mandato pide «centralización de reglas operativas equivalentes» y
+«eliminación de duplicidades que provoquen comportamientos contradictorios».
+Lo que se hizo en esta tanda no es mover archivos: es **quitar copias de una
+regla que ya no decían lo mismo**.
+
+### La eficiencia de la jornada: 14 sitios, 5 techos y 5 cienes inventados
+
+El origen único es `computeEficienciaRecaudo` en
+`src/reports/meta-recaudo.ts` (backend) y `lib/eficiencia-de-recaudo.ts`
+(frontend). La regla, que es la del mandato: **sin meta no hay porcentaje**
+(devuelve `null`, se escribe «Sin meta»), y el porcentaje **no se recorta al
+100 %**.
+
+| | antes | después |
+|---|---|---|
+| sitios del frontend con su propia fórmula | 9 | 0 |
+| sitios del backend con su propia fórmula | 5 | 0 |
+| `Math.min(100, …)` sobre recaudo/meta | 5 | 0 |
+| «si hay recaudo, 100 %» inventado | 5 | 0 |
+
+Las contradicciones que esto cerró, no hipotéticas:
+
+- **`routes.service.ts findOne` se contradecía a sí mismo**: sus dos ramas
+  calculaban la eficiencia de dos maneras distintas para la misma ruta.
+- **El listado y el detalle no coincidían**: `findAll` recortaba al 100 % y
+  `findOne` no, así que la misma ruta salía con 100 % en la lista y con 137 %
+  al abrirla.
+- **`FinalizarRutaModal` pintaba una mentira**: sin meta mostraba «0 %
+  Efectividad» en naranja, que se lee como «no cobró nada».
+- **`RutaStatsCards` recibía la eficiencia y la recalculaba**, ignorando la que
+  le llegaba.
+
+El caso de referencia del mandato queda fijado como prueba: meta 730.000,
+recaudo 100.000 → **13,6986 %**, sin recorte. Lo vigilan
+`__tests__/la-eficiencia-no-se-recorta.test.ts` (9 pruebas, 299 archivos
+barridos) y `src/reports/la-eficiencia-no-se-inventa.spec.ts` (4 pruebas, 316
+archivos). Las dos centinelas están comprobadas al revés y llevan un piso
+medido, porque una centinela que no mira nada pasa siempre.
+
+**Lo que las decimales enseñaron.** Al quitar el techo de
+`resolveRutaHoyKpiStats` fallaron dos pruebas (esperaban 36,5 y recibían
+36,508050936575316). La pregunta no era cómo ajustar la aserción: el redondeo a
+un decimal **es** un contrato, porque las pantallas imprimen ese campo tal
+cual. Se restauró el redondeo y se quitó solo el techo. Las aserciones no se
+tocaron. Por lo mismo se conservan las diferencias de presentación que son
+deliberadas: `RutaStatsCards` con dos decimales y cortes 90/70, los reportes de
+periodo con uno y cortes 80/60. Son cifras distintas, no una duplicación.
+
+### El dinero escrito en un solo sitio
+
+`formatCurrency` (`lib/utils.ts`) **trunca** y protege el cero negativo. Las
+copias locales con `toLocaleString` redondean hacia arriba y escriben `-$ 0`,
+`$ NaN` y `$ ∞`. Se unificaron las 4 copias que estaban sobre cifras de dinero
+de verdad —entre ellas los tres totales del modal de utilidad del contable y la
+previsualización del impacto en caja de una importación—. Lo fija
+`__tests__/el-dinero-se-escribe-en-un-solo-sitio.test.ts` (7 pruebas, centinela
+con piso 200 y comprobada al revés).
+
+### Los tamaños reales sobre el HEAD de las ramas
+
+El mandato pide verificarlos y conservar las extracciones previas. Verificados:
+
+| archivo | líneas |
+|---|---|
+| `src/routes/routes.service.ts` | 4.540 |
+| + `proyeccion-visitas.ts` | 1.670 |
+| + `datos-visitas.ts` | 581 |
+| + `ruta-operational-rules.ts` | 497 |
+| + `exportar-ruta.ts` | 353 |
+| + `estadisticas-listado.ts` | 202 |
+| + `detalle-de-ruta-consulta.ts` | 200 |
+| `components/dashboards/VistaCobrador.tsx` | 4.214 |
+
+Las **7.000 líneas** que citaba el diagnóstico ya no están en un archivo: unas
+3.500 viven en los seis módulos extraídos, todos presentes en la rama y con sus
+propias pruebas. Las extracciones se conservan.
+
+### Lo que se midió y se decidió NO hacer, con el dato delante
+
+- **Extraer la validación de `handleRegistrarPago`.** Sus mensajes no existen
+  en ningún otro sitio: no hay regla duplicada que unificar, así que solo
+  movería líneas de un archivo a otro. El mandato lo prohíbe expresamente.
+- **Cambiar los 10 formateadores de fecha que no son de Bogotá.** Los dos
+  `formatDateUTC` nunca reciben una fecha que parsear, y ninguno de los 8
+  sitios restantes recibe una fecha sin hora: `fechaPago` y `fechaRealPago`
+  llegan como ISO completo con desplazamiento. Para un dispositivo colombiano
+  **no cambia nada**. Límite: un dispositivo con reloj fuera de Colombia vería
+  las horas corridas ahí.
+- **Endurecer la rama «sin saldo» de `shouldMarkVisitaAsPagado`.** Inalcanzable
+  desde sus cuatro llamadores, y el API nunca omite `montoPendiente`: 0 ausentes
+  y 0 nulos en 100 créditos.
+
+---
+
+## 8. §7: validación integral (09-12-2026)
+
+Todo sobre entornos aislados. **La base desplegada no se tocó**, no hay push,
+ni fusión a `main`, ni despliegue.
+
+### Pruebas unitarias
+
+| | resultado |
+|---|---|
+| Backend, suite completa (`--maxWorkers=50%`) | **143 de 144 suites, 1.407 pruebas**, 2 omitidas, 1 fallo |
+| Frontend, suite completa (`--maxWorkers=2`) | **166 suites, 9.170 pruebas**, 0 fallos |
+
+El único fallo del backend es
+`src/utils/fechas-sin-formateador-por-llamada.spec.ts`, que mide microsegundos
+por llamada: con 8 trabajadores en paralelo el reloj de la máquina no da, y
+**corrida sola pasa 6 de 6 en 0,79 s**. Es sensibilidad a la carga, no una
+regresión; está anotado abajo entre las pruebas condicionadas.
+
+### Pruebas de extremo a extremo
+
+| suite | resultado |
+|---|---|
+| Dinero (`caos-dinero`, `pago-oficina`, `registrar-movimiento`, `saldo-de-caja-sin-bajar-el-libro`, `historial-contable`, `ruta-del-dia`, `jornada-simultanea`) | **18 de 18** |
+| Sin señal (`sin-senal`, `sin-senal-varias-pestanas`, `el-pago-sin-senal-sube-al-volver`, `la-copia-sin-senal-esta-completa`, `la-jornada-activada-vale-sin-senal`) | **6 de 6** |
+
+**Dos cosas que esta pasada enseñó, y las dos eran de la medición, no del
+producto:**
+
+1. **El `next start` viejo invalida la medición entera.** El servidor en marcha
+   anunciaba `webpack-64ff34ee…js` y en disco estaba
+   `webpack-e63a641c…js`: devolvía **500** en ese chunk, la página de login no
+   renderizaba ni un campo y **todas** las suites fallaban en `entrarComo` con
+   «waiting for getByPlaceholder». No era un fallo de login ni de hidratación.
+   Se reinició el servidor contra el build en disco y pasó de 1 de 6 a 5 de 6.
+2. **El service worker tarda unos segundos en tomar el control.** Medido con
+   una sonda: en una pestaña recién abierta el registro existe de inmediato
+   pero `navigator.serviceWorker.controller` sigue en `null`; a los 6 s está
+   `activated` y al mando, y entonces la recarga sin red funciona.
+   `sin-senal-varias-pestanas` cortaba la red antes de eso y moría con
+   `net::ERR_INTERNET_DISCONNECTED` —un fallo distinto del que la prueba mide—.
+   Le faltaba la precondición que su hermana
+   `la-jornada-activada-vale-sin-senal` ya llevaba escrita. Añadida: 2 de 2, y
+   **ninguna aserción se tocó**.
+
+### Autorización y aislamiento de datos
+
+Son dos preguntas distintas y la primera no contesta la segunda:
+
+- **Autorización HTTP (quién puede llamar):** medido rol por rol en
+  [`autorizacion-medida-rol-por-rol.md`](./autorizacion-medida-rol-por-rol.md)
+  —1.904 peticiones, 238 endpoints × 7 roles— con **0 exposiciones**. En
+  pruebas: `security/controller-guards.spec.ts` (7),
+  `auth/guards/permisos.guard.spec.ts` (10), `auth/auth.controller.spec.ts` (2),
+  todas sobre metadatos.
+- **Contenido de la respuesta (qué trae cuando la llamada sí está
+  autorizada):** medido el 09-12-2026 con los cinco roles del seed. El cobrador
+  recibe 127 clientes contra los 153 del administrador y **0** fuera de los ids
+  que el propio backend declara suyos; 0 pagos de otro cobrador; 0 créditos de
+  un cliente ajeno. La tabla completa y su límite están en el mismo documento.
+
+De esa medición salió **el único hueco real**: `GET /usuarios` recorta los
+campos según el rol —12 para los roles de mando, 5 para COBRADOR, CONTADOR y
+PUNTO_DE_VENTA— y ese recorte, escrito a propósito para no repartir los correos
+de los superadministradores, **no tenía ninguna prueba**. Lo fija ahora
+`src/users/el-directorio-no-reparte-correos.spec.ts` (14 pruebas), comprobado al
+revés: con el recorte desactivado fallan 7 de 14 y las 4 de los roles de mando
+siguen pasando.
+
+### Compilación, tipos y lint
+
+| | backend | frontend |
+|---|---|---|
+| `tsc --noEmit` | limpio | limpio |
+| `eslint` en los archivos tocados | limpio | limpio |
+| build de producción | `nest build` correcto | `npm run build` (`next build --webpack`) salida 0 |
+
+`npx next build` a secas falla con un `WorkerError` de Turbopack: es fricción de
+configuración previa a esta intervención, no un efecto de estos cambios. El
+script del proyecto es el que hay que usar.
+
+### Migraciones
+
+Cerrado en [`migraciones-vs-db-push.md`](./migraciones-vs-db-push.md) con las
+dos verificaciones: instalación desde cero (61 migraciones, 47 tablas, 32
+cuentas, `migrate diff` **vacío**) y actualización sobre una copia aislada de una
+base existente (importes, saldos, asientos y líneas idénticos al original
+intacto; cuentas 26 → 32; `migrate diff` **vacío**). Queda escrito allí que el
+historial de la copia fue **reconstruido** y no es una copia certificada del
+historial real de Neon.
+
+### Pruebas omitidas, y por qué
+
+- `src/utils/fechas-sin-formateador-por-llamada.spec.ts` y
+  `__tests__/lib/use-modal-dialog.test.tsx`: **sensibles a la carga**. Miden
+  tiempos y renderizados con plazo; en paralelo con 8 trabajadores fallan por el
+  reloj de la máquina. Pasan corridas con pocos trabajadores. No se relajó
+  ningún umbral.
+- Dos pruebas omitidas en la suite del backend (`skipped`), anteriores a esta
+  intervención.
+- **Pruebas de carga o de estrés contra el entorno desplegado**: prohibidas por
+  el mandato, y el entorno tiene que seguir disponible para las pruebas de
+  aceptación de cartera.
+- **`db push` o cualquier escritura fuera de `credisur_e2e_fase4`**: la
+  autorización no se extiende a Neon, a la base desplegada ni a `credito_sur`
+  local.
+- **El origen de los 6 asientos descuadrados** del juego de datos de prueba
+  (180.000 en total) no se determinó: no es reproducible con el código actual
+  —un pago real por el API produce un asiento cuadrado— y averiguarlo exigiría
+  entrar en la base desplegada. Queda como hallazgo con su límite escrito, no
+  como arreglo.
