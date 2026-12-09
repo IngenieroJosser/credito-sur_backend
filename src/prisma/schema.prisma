@@ -285,6 +285,19 @@ model PrecioProducto {
   @@map("precios_productos")
 }
 
+// AVISO: esta tabla tiene un CHECK creado a mano en la migracion
+// 20261127150000_expediente_historico, que Prisma no sabe representar aqui:
+//   prestamo_prueba_historica_sin_cobranza
+//     CHECK (NOT "soloPruebaHistorica"
+//            OR (estado = 'BORRADOR' AND "estadoAprobacion" = 'PENDIENTE'
+//                AND "cargaHistoricaEn" IS NOT NULL))
+// Impide que un prestamo marcado como prueba historica salga a cobrarse.
+// Mismo riesgo que los dos indices parciales avisados mas abajo
+// (AsignacionRuta y Caja): `prisma db push` NO lo crea -medido comparando
+// una base hecha con `migrate deploy` contra otra hecha con `db push`-, y
+// `prisma migrate dev` lo puede detectar como drift y generar un DROP.
+// Si aparece un DROP CONSTRAINT con ese nombre en una migracion generada,
+// quitalo. La via de despliegue es `migrate deploy`, no `db push`.
 model Prestamo {
   id                   String               @id @default(uuid())
   numeroPrestamo       String               @unique @db.VarChar(50)
