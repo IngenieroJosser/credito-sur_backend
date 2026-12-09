@@ -83,7 +83,7 @@ diagnóstico.
 | Duplicación (ventana de 14 líneas)     |  14,87 % | **13,55 %** |                       −1,32 pp |
 | Líneas duplicadas                      |    7.532 |   **6.860** |                           −672 |
 | Bloques repetidos                      |      177 |     **153** |                            −24 |
-| Dependencias circulares                |        0 |           0 |                              0 |
+| Dependencias circulares                |        4 |           4 | 0 _(cifra corregida, ver §11)_ |
 | Errores de TypeScript                  |        0 |           0 |                              0 |
 | Hallazgos de ESLint que no son formato |       19 |       **0** |                            −19 |
 | Avisos de ESLint                       |        9 |       **0** |                             −9 |
@@ -95,16 +95,16 @@ diagnóstico.
 
 ### Frontend
 
-| Indicador                 |       Antes |         Después | Variación |
-| ------------------------- | ----------: | --------------: | --------: |
-| Líneas de producción      |     120.879 |         120.883 |        +4 |
-| Duplicación               |      7,93 % |          7,93 % |         0 |
-| Dependencias circulares   |           0 |               0 |         0 |
-| Errores de TypeScript     |           0 |               0 |         0 |
-| Errores de ESLint         |           2 |           **0** |        −2 |
-| Avisos de ESLint          |           3 |           **0** |        −3 |
-| Suites / pruebas          | 143 / 8.933 |     143 / 8.933 |         0 |
-| Compilación de producción |    correcta | correcta (55 s) |         — |
+| Indicador                 |       Antes |         Después |            Variación |
+| ------------------------- | ----------: | --------------: | -------------------: |
+| Líneas de producción      |     120.879 |         120.883 |                   +4 |
+| Duplicación               |      7,93 % |          7,93 % |                    0 |
+| Dependencias circulares   |          34 |              34 | 0 _(corregida, §11)_ |
+| Errores de TypeScript     |           0 |               0 |                    0 |
+| Errores de ESLint         |           2 |           **0** |                   −2 |
+| Avisos de ESLint          |           3 |           **0** |                   −3 |
+| Suites / pruebas          | 143 / 8.933 |     143 / 8.933 |                    0 |
+| Compilación de producción |    correcta | correcta (55 s) |                    — |
 
 ### Lo que estas cifras no dicen
 
@@ -495,11 +495,15 @@ Corregirlo no cambia ningún resultado y rompería la lectura del historial para
 el otro desarrollador. Lo que sí tenía coste era que el informe de lint fuera
 ilegible, y eso se resolvió dejando los hallazgos reales en cero.
 
-**No se persiguen las dependencias circulares ni el `any`.** Cero ciclos en los
-dos repositorios, medido sobre el grafo completo de imports —390 archivos en el
-backend, 674 en el frontend— por componentes fuertemente conexos. Y 2 `any` en
-85.548 líneas de producción del backend, 1 en 120.883 del frontend; los 51 del
-backend están en pruebas y son los dobles tipados, que es su sitio.
+**No se persiguen las dependencias circulares ni el `any`.** Hay **4 ciclos en
+el backend y 34 en el frontend** —la cifra de «cero» que decían las versiones
+anteriores de este informe era falsa; por qué, en el §11—. No se tocan en esta
+intervención: los cuatro del backend son el patrón `forwardRef` de NestJS entre
+`NotificacionesService`, `NotificacionesGateway` y `RoutesService`, y los 34 del
+frontend están casi todos en el subsistema offline, que es el que no se puede
+mover sin tocar los contratos de sincronización. Y 2 `any` en 85.548 líneas de
+producción del backend, 1 en 120.883 del frontend; los 51 del backend están en
+pruebas y son los dobles tipados, que es su sitio.
 
 **No se tocan `routes.service.ts` ni `VistaCobrador.tsx`.** 6.744 y 4.489 líneas,
 y los dos mueven dinero. El reparto exige pruebas de caracterización delante, y
@@ -616,3 +620,102 @@ manejable:
    PDF de las exportaciones. Quedan 153 bloques en ese directorio.
 3. Caracterizar `routes.service.ts` y `VistaCobrador.tsx` **antes** de plantear
    su reparto, documentando primero dónde están los límites transaccionales.
+
+## 11. Corrección: la cifra de dependencias circulares era falsa
+
+### Qué decía, y qué es verdad
+
+Las versiones anteriores de este informe afirmaban **cero dependencias
+circulares en los dos repositorios**, «medido sobre el grafo completo de
+imports por componentes fuertemente conexos». Esa cifra no vale. Lo real,
+medido con [skott](https://npmjs.com/package/skott):
+
+|          | Archivos procesados | Ciclos |
+| -------- | ------------------: | -----: |
+| Backend  |                 433 |  **4** |
+| Frontend |                 641 | **34** |
+
+### Por qué el cero
+
+El script propio (`mide-grafo.py`) construía las rutas de dos maneras distintas
+sin darse cuenta. `os.walk` conserva la raíz **tal como se le pasó en la línea
+de órdenes** —con barras normales, `C:/Users/.../credito-sur_backend`— y le pega
+los tramos con la barra invertida de Windows. El resolvedor de imports, en
+cambio, pasaba por `os.path.normpath`, que reescribe **toda** la ruta a barras
+invertidas. Las dos cadenas apuntan al mismo archivo y no son iguales, así que
+la comprobación `if resuelto in archivos` fallaba siempre.
+
+El grafo acabó con **398 nodos y 0 aristas**. Tarjan sobre un grafo sin aristas
+devuelve cero componentes de más de un nodo, y el script escribió «0 ciclos» con
+toda naturalidad. Es la misma clase de fallo que ya costó una centinela en esta
+sesión: **una medición que da el resultado bueno porque no está mirando nada**.
+
+Lo que esto NO invalida: la cifra de duplicación. Ese cálculo trabaja sobre el
+contenido leído durante el recorrido y no pasa por el resolvedor, así que el
+13,84 % del backend y el 7,93 % del frontend siguen en pie.
+
+### Los cuatro ciclos del backend
+
+```
+notificaciones.service.ts  ⇄  notificaciones.gateway.ts
+notificaciones.gateway.ts  ⇄  routes.service.ts
+routes.service.ts → notificaciones.service.ts → notificaciones.gateway.ts → routes.service.ts
+notificaciones.module.ts   ⇄  routes.module.ts
+```
+
+Comprobados leyendo los archivos, no solo con la herramienta:
+`notificaciones.service.ts:5` importa el gateway, `notificaciones.gateway.ts:17`
+importa el servicio y su `:21` importa `RoutesService`, y
+`routes.service.ts:20` y `:22` importan el gateway y el servicio.
+
+Son el patrón `forwardRef` de NestJS, que es cómo el framework resuelve esto a
+propósito. **No se tocan**: romperlos es rediseñar la mensajería en tiempo real,
+no reorganizar código.
+
+### Los 34 del frontend, y dónde se concentran
+
+| Archivo                       | Ciclos en los que aparece |
+| ----------------------------- | ------------------------: |
+| `lib/auth/offlineAuth.ts`     |                        30 |
+| `lib/offline/offlineDb.ts`    |                        29 |
+| `lib/offline/syncManager.ts`  |                        24 |
+| `lib/offline/offlineQueue.ts` |                        23 |
+| `lib/offline/syncService.ts`  |                        23 |
+| `lib/rutas-core.ts`           |                        21 |
+| `services/rutas-service.ts`   |                        21 |
+| `lib/offline/index.ts`        |                        13 |
+| `lib/api/api.ts`              |                        12 |
+
+El más corto es de dos archivos y es solo de tipos:
+`types/domain.ts ⇄ lib/types/cobranza.ts`. El patrón de fondo es un anillo:
+`api.ts → offlineAuth.ts → rutas-core.ts → rutas-service.ts → api.ts`, con el
+barril `lib/offline/index.ts` cerrando varios más.
+
+**No se tocan en esta intervención**, y la razón es la misma que gobierna todo
+el encargo: el subsistema offline no se reorganiza sin tocar los contratos de
+sincronización, que están explícitamente fuera de alcance. Pero ahora la cifra
+está en el informe en vez de un cero inventado, y hay una herramienta que la
+vuelve a dar en un comando.
+
+### Cómo volver a verlo
+
+```sh
+# el número y la lista, en texto
+npx skott --displayMode=raw --showCircularDependencies
+
+# el grafo, en el navegador
+npx skott --displayMode=webapp
+```
+
+En el frontend conviene añadir `--ignorePattern="e2e/**"`. Las dos banderas no
+se pueden combinar: `--showCircularDependencies` no es compatible con
+`--displayMode=webapp`.
+
+No se instaló nada: `npx` lo descarga y lo descarta. Se eligió skott sobre las
+alternativas por tres razones medidas en este proyecto: trabaja a nivel de
+**archivo** (no de paquete, que aquí sería inútil: son dos repos de un paquete
+cada uno, sin `pnpm-workspace.yaml`, sin Nx y sin Turborepo), resuelve el alias
+`@/` leyendo el `tsconfig.json`, y trae visor propio, así que no hay que montar
+nada con Cytoscape o D3 para ver el grafo. Para vigilarlo en integración
+continua la pieza adecuada sería `dependency-cruiser`, que además valida reglas;
+no se ha añadido porque sería una dependencia nueva y eso necesita autorización.
