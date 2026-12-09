@@ -45,7 +45,11 @@ function huella(valor: unknown): string {
     }
     return v;
   });
-  return crypto.createHash('sha256').update(ordenado).digest('hex').slice(0, 24);
+  return crypto
+    .createHash('sha256')
+    .update(ordenado)
+    .digest('hex')
+    .slice(0, 24);
 }
 
 type ConProyeccion = {
