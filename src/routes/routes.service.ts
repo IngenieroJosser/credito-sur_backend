@@ -54,7 +54,11 @@ import {
   RutaCobradorMeta,
 } from '../templates/exports';
 import { cargarVisitas, type DatosVisitas } from './datos-visitas';
-import { leerRecaudoContable, moraDelListado } from './estadisticas-listado';
+import {
+  leerRecaudoContable,
+  leerEstadisticasDeRutas,
+  moraDelListado,
+} from './estadisticas-listado';
 import { normalizarCodigoRuta } from './codigo-ruta';
 import {
   describirPendiente,
@@ -2498,113 +2502,15 @@ export class RoutesService {
     }
   }
 
+  /**
+   * Las cifras del encabezado del listado de rutas.
+   *
+   * El calculo esta en `estadisticas-listado.ts`, con las otras lecturas del
+   * listado: no dependia de nada del servicio mas que de Prisma. Se conserva
+   * el metodo porque es el que llama el controlador.
+   */
   async getStatistics() {
-    try {
-      const [
-        totalRutas,
-
-        rutasActivas,
-
-        rutasInactivas,
-
-        totalClientesAsignados,
-
-        cobranzaHoy,
-
-        metaHoy,
-      ] = await Promise.all([
-        this.prisma.ruta.count({ where: { eliminadoEn: null } }),
-
-        this.prisma.ruta.count({ where: { activa: true, eliminadoEn: null } }),
-
-        this.prisma.ruta.count({ where: { activa: false, eliminadoEn: null } }),
-
-        this.prisma.asignacionRuta.count({ where: { activa: true } }),
-
-        // Cobranza de hoy
-
-        (async () => {
-          const { startDate: hoyInicio, endDate: hoyFin } =
-            getBogotaStartEndOfDay(new Date());
-
-          const result = await this.prisma.pago.aggregate({
-            where: {
-              fechaPago: {
-                gte: hoyInicio,
-                lte: hoyFin,
-              },
-              OR: [
-                { origenGestion: null },
-                { origenGestion: { not: 'CIERRE_PENDIENTE' } },
-              ],
-            },
-
-            _sum: {
-              montoTotal: true,
-            },
-          });
-
-          return result._sum.montoTotal?.toNumber() || 0;
-        })(),
-
-        // Meta de hoy (nominal: una cuota por crédito activo/mora/pagado hoy)
-        (async () => {
-          const { startDate: hoyUTC } = getBogotaStartEndOfDay(new Date());
-          // BUG-07 FIX: usar _sum en vez de _max para reflejar la meta real (cuotas acumuladas).
-          const result = await this.prisma.cuota.groupBy({
-            by: ['prestamoId'],
-            where: {
-              fechaVencimiento: { lte: hoyUTC },
-              prestamo: { estado: { in: ['ACTIVO', 'EN_MORA', 'PAGADO'] } },
-              estado: { in: ['PENDIENTE', 'PARCIAL', 'VENCIDA', 'PRORROGADA'] },
-            },
-            _sum: { monto: true },
-          });
-          return result.reduce(
-            (sum, r) => sum + (Number(r._sum.monto) || 0),
-            0,
-          );
-        })(),
-      ]);
-
-      // Obtener supervisores únicos
-
-      const supervisores = await this.prisma.ruta.groupBy({
-        by: ['supervisorId'],
-
-        where: {
-          eliminadoEn: null,
-
-          supervisorId: { not: null },
-        },
-
-        _count: {
-          _all: true,
-        },
-      });
-
-      const totalSupervisores = supervisores.length;
-
-      return {
-        totalRutas,
-
-        rutasActivas,
-
-        rutasInactivas,
-
-        totalClientesAsignados,
-
-        cobranzaHoy,
-
-        metaHoy,
-
-        porcentajeAvance: metaHoy > 0 ? (cobranzaHoy / metaHoy) * 100 : 0,
-
-        totalSupervisores,
-      };
-    } catch (error) {
-      throw new InternalServerErrorException('Error al obtener estadísticas');
-    }
+    return leerEstadisticasDeRutas(this.prisma);
   }
 
   async getCobradores() {
