@@ -98,6 +98,34 @@ describe('el catalogo contable esta completo', () => {
     }
   });
 
+  it('los seeds delegan en el catalogo y no llevan lista propia', () => {
+    /*
+     * El defecto original no fue una cuenta mal escrita: fueron TRES listas que
+     * dejaron de decir lo mismo. Por eso no basta con que el catalogo este
+     * completo; hay que impedir que vuelva a aparecer una segunda lista.
+     *
+     * Se comprobo al reves pegando de vuelta en `seed.ts` un trozo de la lista
+     * vieja (cuatro cuentas): esta prueba falla y nombra el archivo.
+     */
+    const seeds = ['seed.ts', 'seed-accounting.ts'];
+    for (const nombre of seeds) {
+      const texto = readFileSync(join(__dirname, nombre), 'utf8');
+
+      expect(texto).toContain('sembrarCatalogoContable');
+
+      // Una lista propia se reconoce por los literales con forma de cuenta.
+      // Ninguno debe quedar: el catalogo es el unico que los escribe.
+      const codigos = [...texto.matchAll(/'([1-9](?:\.[0-9A-Z]+)+)'/g)]
+        .map((m) => m[1])
+        .filter((c) => !NO_SON_CUENTAS.has(c));
+
+      expect({ archivo: nombre, codigos }).toEqual({
+        archivo: nombre,
+        codigos: [],
+      });
+    }
+  });
+
   it('la migracion que completa el catalogo inserta exactamente lo que falta', () => {
     const sql = readFileSync(
       join(

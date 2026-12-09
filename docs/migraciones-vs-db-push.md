@@ -209,3 +209,87 @@ cuentas que faltaban entran como catalogo: **ni un movimiento contable nuevo**
 La base desplegada no se toco ni se tocara. `db push` sigue sin ser la
 estrategia de produccion: el camino es `migrate deploy`, y ahora esta probado en
 las dos direcciones.
+## Comprobaciones pedidas antes del cierre (09-12-2026)
+
+### El upsert no pisa atributos que haya que conservar
+
+Medido, no razonado. Primero: **ningun camino del codigo escribe `Account`**
+salvo `sembrarCatalogoContable`. No hay endpoint, controlador ni pantalla que
+renombre o desactive una cuenta (`grep` de `account.create|update|delete|upsert`
+en todo `src`: una sola coincidencia, la de la siembra). Segundo: las **26**
+cuentas que ya existian en la base de pruebas se compararon campo a campo
+—`name`, `type`, `nature`, `description`, `isActive`— contra el catalogo
+canonico, y **no hay ni una diferencia**; lo unico que cambia son las 6
+ausentes.
+
+Limite dicho: la sonda ve una base. Como ningun codigo escribe `Account`, una
+divergencia solo podria venir de SQL a mano. Si eso pasara, el `update` del
+upsert pondria `isActive = true` y devolveria el nombre canonico. **No se añade
+una guarda** porque hoy no cambia ningun resultado; queda anotado aqui para que
+la decision sea visible si algun dia se abre una pantalla de edicion de cuentas.
+
+### Importes, saldos y movimientos, no solo conteos
+
+La primera verificacion comparaba filas. Esta compara dinero, entre la base
+original intacta y la copia actualizada:
+
+| suma | original | copia actualizada |
+|---|---|---|
+| pagos | 19.496.000 | 19.496.000 |
+| saldo pendiente de prestamos | 46.264.000 | 46.264.000 |
+| monto de prestamos | 54.800.000 | 54.800.000 |
+| total pagado | 19.496.000 | 19.496.000 |
+| interes total | 10.760.000 | 10.760.000 |
+| debitos / creditos del libro | 109.052.000 / 109.232.000 | 109.052.000 / 109.232.000 |
+| cajaDelta | 1.422.000 | 1.422.000 |
+| transacciones | 109.202.000 | 109.202.000 |
+
+Identicas al centavo.
+
+### Lo que la comprobacion de integridad encontro de paso
+
+Debitos y creditos globales no coinciden: **180.000 de diferencia, 6 asientos de
+PAGO descuadrados**. Tres cosas, por orden:
+
+1. **No lo causo esta intervencion**: los mismos 6 estan en la base original y
+   en la copia.
+2. **La primera consulta no los veia.** `sum("debitAmount") <> sum("creditAmount")`
+   agrupando por asiento daba **cero**, porque cada linea tiene uno de los dos
+   campos en `NULL` (463 y 323 de 786) y `NULL <> x` no es verdadero. Con
+   `coalesce(...,0)` salen los 6. La reconciliacion del producto
+   (`ledger.service.ts`, `verificarIntegridad`) **ya usa `coalesce`**, asi que
+   los detecta ella sola: no hace falta añadir nada.
+3. **El codigo actual no los reproduce.** Les falta la linea de debito de caja,
+   y `registrarPago` la añade sin condicion mientras `registrarAsiento` rechaza
+   cualquier asiento que no cuadre. Se comprobo registrando un pago real por la
+   API: el asiento sale cuadrado (debito `1.2.1.E` 5.000 / credito `3.1` 5.000)
+   y el recuento de descuadrados sigue en 6 con un asiento mas.
+
+Limite: **no se determino que los produjo**. Se crearon entre las 13:29 y las
+13:31 del 09-12-2026 en la base de pruebas, dentro del mismo proceso que
+despues escribio asientos sanos, y son indistinguibles de los sanos en ruta,
+metodo de pago, transaccion de caja y clave de idempotencia. Queda como
+anomalia de la base de fixtures, no como defecto reproducible del producto.
+
+### El historial de la copia es reconstruido, no certificado
+
+Importante para leer bien la segunda verificacion: `credisur_e2e_fase4` se creo
+con `db push` y **no tiene `_prisma_migrations`**. El historial de la copia se
+**reconstruyo** insertando las 59 migraciones previas como aplicadas, tomando
+los checksums de la base recien construida con `migrate deploy`. Eso prueba que
+las dos migraciones nuevas entran sobre un esquema con datos reales sin
+perderlos, pero **no es una copia certificada del historial real de Neon**: la
+base desplegada no se toco ni se copio, y su historial no se ha verificado
+aqui.
+
+### Los nombres fisicos de tablas: era un error de medicion
+
+El reporte inicial decia que las migraciones dejaban la tabla de usuarios como
+`Usuario` y no `usuarios`. No habia nada que arreglar: los modelos `Usuario`,
+`Cliente`, `Pago`, `Prestamo`, `Producto`, `Gasto`, `Transaccion` y
+`EfectoProvisional` **no llevan `@@map`**, asi que sus tablas estan en
+PascalCase a proposito y la consulta `select ... from usuarios` fallaba porque
+esa tabla no existe ni debe existir. Lo que si habia era otra cosa, y es lo que
+se arreglo: las **7** operaciones de `migrate diff` (6 claves ajenas con
+`NO ACTION` y un nombre de indice truncado por PostgreSQL en vez de por Prisma).
+Las dos cosas son independientes.
