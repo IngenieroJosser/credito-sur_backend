@@ -697,6 +697,27 @@ sincronización, que están explícitamente fuera de alcance. Pero ahora la cifr
 está en el informe en vez de un cero inventado, y hay una herramienta que la
 vuelve a dar en un comando.
 
+### Las dos cifras no se contradicen: cuentan cosas distintas
+
+Con el separador arreglado, el script propio da **2** en el backend y **2** en el
+frontend, no 4 y 34. No es otro desacuerdo: skott enumera **ciclos distintos**
+(caminos) y el script agrupa en **componentes fuertemente conexos** (nudos). Los
+dos ven exactamente los mismos archivos.
+
+|          | skott (ciclos) | script (nudos) | archivos implicados |
+| -------- | -------------: | -------------: | ------------------- |
+| Backend  |              4 |              2 | 5                   |
+| Frontend |             34 |              2 | 18                  |
+
+El nudo grande del frontend tiene **16 archivos** —`api.ts`, `offlineAuth.ts`,
+`offlineDb.ts`, el barril `lib/offline/index.ts`, los mapeadores y la cola— y es
+de donde salen los 34 caminos que lista skott. El otro es el par de tipos
+`types/domain.ts ⇄ lib/types/cobranza.ts`. En el backend, los 4 caminos son el
+triángulo de notificaciones (3 archivos) y el par de módulos (2).
+
+La lectura útil es la del nudo: **no hay 34 problemas, hay uno de 16 archivos**,
+y es el subsistema offline entero.
+
 ### Cómo volver a verlo
 
 ```sh
