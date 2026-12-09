@@ -225,3 +225,24 @@ export function computeEficienciaRecaudo(
   if (!(m > 0)) return null;
   return (numero(recaudo) / m) * 100;
 }
+
+/**
+ * Lo que se escribe donde no cabe un `null`: una celda de Excel, una fila de
+ * PDF. Mismo texto que `textoDeEficiencia` en
+ * `credito-sur_frontend/lib/eficiencia-de-recaudo.ts`, para que la pantalla y
+ * la exportacion del mismo reporte no digan cosas distintas. Si se cambia
+ * aqui, hay que cambiarlo alli.
+ */
+export const EFICIENCIA_SIN_META = 'Sin meta';
+
+/** La eficiencia como texto, con un decimal, o «Sin meta» si no aplica. */
+export function textoDeEficiencia(valor: number | null | undefined): string {
+  if (typeof valor !== 'number' || !Number.isFinite(valor)) {
+    return EFICIENCIA_SIN_META;
+  }
+  const redondeado = Math.round(valor * 10) / 10;
+  const escrito = Number.isInteger(redondeado)
+    ? String(redondeado)
+    : redondeado.toFixed(1).replace('.', ',');
+  return `${escrito}%`;
+}

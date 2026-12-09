@@ -13,6 +13,10 @@ import {
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
 import { rutaDelLogoCorporativo, PALETA_PDF } from './maquinaria-export';
+import {
+  EFICIENCIA_SIN_META,
+  textoDeEficiencia,
+} from '../../reports/meta-recaudo';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -21,7 +25,8 @@ export interface OperativoRow {
   cobrador: string;
   meta: number;
   recaudado: number;
-  eficiencia: number;
+  /** `null` cuando la meta del periodo era cero: el porcentaje no aplica. */
+  eficiencia: number | null;
   nuevosPrestamos: number;
   nuevosClientes: number;
   montoNuevosPrestamos?: number;
@@ -30,10 +35,10 @@ export interface OperativoRow {
 export interface OperativoResumen {
   totalRecaudo: number;
   totalMeta: number;
-  porcentajeGlobal: number;
+  porcentajeGlobal: number | null;
   totalPrestamosNuevos: number;
   totalAfiliaciones: number;
-  efectividadPromedio: number;
+  efectividadPromedio: number | null;
   periodo: string;
   fechaInicio?: Date | string;
   fechaFin?: Date | string;
@@ -123,7 +128,7 @@ export async function generarExcelOperativo(
       cobrador: fila.cobrador,
       meta: fila.meta,
       recaudado: fila.recaudado,
-      eficiencia: fila.eficiencia,
+      eficiencia: fila.eficiencia ?? EFICIENCIA_SIN_META,
       nuevosPrestamos: fila.nuevosPrestamos,
       nuevosClientes: fila.nuevosClientes,
       montoNuevosPrestamos: fila.montoNuevosPrestamos || 0,
@@ -147,7 +152,7 @@ export async function generarExcelOperativo(
     // Color rojo si eficiencia < 70%
     const eficienciaIdx =
       ws.columns.findIndex((c) => c.key === 'eficiencia') + 1;
-    if (eficienciaIdx > 0 && fila.eficiencia < 70) {
+    if (eficienciaIdx > 0 && (fila.eficiencia ?? 100) < 70) {
       row.getCell(eficienciaIdx).font = {
         color: { argb: 'FFDC2626' },
         bold: true,
@@ -160,7 +165,7 @@ export async function generarExcelOperativo(
     ruta: 'TOTALES',
     meta: resumen.totalMeta,
     recaudado: resumen.totalRecaudo,
-    eficiencia: resumen.porcentajeGlobal,
+    eficiencia: resumen.porcentajeGlobal ?? EFICIENCIA_SIN_META,
     nuevosPrestamos: resumen.totalPrestamosNuevos,
     nuevosClientes: resumen.totalAfiliaciones,
   });
@@ -217,12 +222,15 @@ export async function generarExcelOperativo(
   [
     { indicador: 'Total Recaudado', valor: resumen.totalRecaudo },
     { indicador: 'Meta Total', valor: resumen.totalMeta },
-    { indicador: 'Eficiencia Global (%)', valor: resumen.porcentajeGlobal },
+    {
+      indicador: 'Eficiencia Global (%)',
+      valor: resumen.porcentajeGlobal ?? EFICIENCIA_SIN_META,
+    },
     { indicador: 'Préstamos Nuevos', valor: resumen.totalPrestamosNuevos },
     { indicador: 'Clientes Nuevos', valor: resumen.totalAfiliaciones },
     {
       indicador: 'Efectividad Promedio Rutas (%)',
-      valor: resumen.efectividadPromedio,
+      valor: resumen.efectividadPromedio ?? EFICIENCIA_SIN_META,
     },
   ].forEach((item) => {
     const row = ws2.addRow({ indicador: item.indicador, valor: item.valor });
@@ -342,7 +350,7 @@ export async function generarPDFOperativo(
       },
       {
         label: 'EFICIENCIA',
-        val: `${resumen.porcentajeGlobal}%`,
+        val: textoDeEficiencia(resumen.porcentajeGlobal),
         bg: PALETA_PDF.FILA_ALTERNA,
         color: GRIS_TXT,
       },
@@ -422,7 +430,7 @@ export async function generarPDFOperativo(
       fila.cobrador || '',
       fmtCOP(fila.meta || 0),
       fmtCOP(fila.recaudado || 0),
-      `${fila.eficiencia || 0}%`,
+      textoDeEficiencia(fila.eficiencia),
       String(fila.nuevosPrestamos || 0),
       String(fila.nuevosClientes || 0),
       fmtCOP(fila.montoNuevosPrestamos || 0),
@@ -450,7 +458,9 @@ export async function generarPDFOperativo(
     }
 
     const baseBg = i % 2 === 0 ? BLANCO : AZUL_PALE;
-    const bg = fila.eficiencia < 70 ? PALETA_PDF.ROJO_SUAVE : baseBg; // Rojo muy claro si eficiencia baja
+    // Sin meta no se pinta de rojo: no es una eficiencia baja, es que no
+    // habia nada que cobrar.
+    const bg = (fila.eficiencia ?? 100) < 70 ? PALETA_PDF.ROJO_SUAVE : baseBg;
 
     doc.rect(tableLeft, y, tableWidth, maxRowHeight).fill(bg);
     doc
@@ -471,7 +481,7 @@ export async function generarPDFOperativo(
 
       if (ci === 3) {
         doc.font('Helvetica-Bold').fillColor(AZUL_DARK);
-      } else if (ci === 4 && fila.eficiencia < 70) {
+      } else if (ci === 4 && (fila.eficiencia ?? 100) < 70) {
         doc.font('Helvetica-Bold').fillColor(PALETA_PDF.ROJO);
       } else if (ci === 1) {
         doc.font('Helvetica-Bold').fillColor(AZUL_DARK);
@@ -505,7 +515,7 @@ export async function generarPDFOperativo(
   [
     `$${resumen.totalMeta.toLocaleString('es-CO')}`,
     `$${resumen.totalRecaudo.toLocaleString('es-CO')}`,
-    `${resumen.porcentajeGlobal}%`,
+    textoDeEficiencia(resumen.porcentajeGlobal),
     String(resumen.totalPrestamosNuevos),
     String(resumen.totalAfiliaciones),
     `$${filas.reduce((acc, f) => acc + (f.montoNuevosPrestamos || 0), 0).toLocaleString('es-CO')}`,

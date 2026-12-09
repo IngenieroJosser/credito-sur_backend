@@ -1684,7 +1684,9 @@ export class ReportsService {
         cobrador: r.cobrador || '',
         meta: Number(r.meta || 0),
         recaudado: Number(r.recaudado || 0),
-        eficiencia: Number(r.eficiencia || 0),
+        // Sin `|| 0`: la exportacion escribe «Sin meta» donde la pantalla
+        // dice «Sin meta», y no un 0 % que se lee como «no recaudo nada».
+        eficiencia: r.eficiencia,
         nuevosPrestamos: Number(r.nuevosPrestamos || 0),
         nuevosClientes: Number(r.nuevosClientes || 0),
       }),
@@ -1693,10 +1695,10 @@ export class ReportsService {
     const resumen: OperativoResumen = {
       totalRecaudo: Number(reportData.totalRecaudo || 0),
       totalMeta: Number(reportData.totalMeta || 0),
-      porcentajeGlobal: Number(reportData.porcentajeGlobal || 0),
+      porcentajeGlobal: reportData.porcentajeGlobal,
       totalPrestamosNuevos: Number(reportData.totalPrestamosNuevos || 0),
       totalAfiliaciones: Number(reportData.totalAfiliaciones || 0),
-      efectividadPromedio: Number(reportData.efectividadPromedio || 0),
+      efectividadPromedio: reportData.efectividadPromedio,
       periodo: String(reportData.periodo || filters.period || ''),
       fechaInicio: String(reportData.fechaInicio || filters.startDate || ''),
       fechaFin: String(reportData.fechaFin || filters.endDate || ''),
