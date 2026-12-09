@@ -146,3 +146,66 @@ Compara **esquemas vacios**: dice que objetos crea cada camino, no como se
 comporta cada uno sobre una base con datos. La ruta de actualizacion de una base
 existente con informacion financiera no se probo aqui, y no se probara sobre la
 desplegada.
+## Actualizacion: si habia divergencia, y ya no la hay (09-12-2026)
+
+El resumen de arriba se midio comparando **dos bases entre si** (una hecha con
+`db push` y otra con `migrate deploy`). Eso responde "que crea cada camino",
+pero no responde "lo que crean las migraciones es lo que dice
+`schema.prisma`". La comprobacion que faltaba es otra:
+
+    prisma migrate diff --from-config-datasource --to-schema src/prisma/schema.prisma
+
+contra una base construida **solo** con las migraciones. Daba **7 operaciones**,
+no cero. Las dos causas, medidas:
+
+| causa | cuantas | de donde sale |
+|---|---|---|
+| claves ajenas con `NO ACTION` donde el esquema dice `Restrict` | 6 | `20261127150000_expediente_historico` se escribio a mano con `REFERENCES ... ON UPDATE CASCADE` dentro del `CREATE TABLE` y sin `ON DELETE`; PostgreSQL aplica `NO ACTION` por omision, y una relacion obligatoria de Prisma significa `Restrict` |
+| un indice con otro nombre | 1 | `20261128000000_indice_mora_prestamo_cuota` escribio el nombre completo (77 caracteres) y PostgreSQL lo trunco a 63 dejando `..._soloPruebaHistoric`; Prisma trunca conservando el sufijo y espera `..._soloPruebaHist_idx` |
+
+Con constraints no diferibles `NO ACTION` y `RESTRICT` rechazan igual el borrado
+del padre, asi que **ninguna de las siete cambiaba un resultado**. Lo que si
+rompian es la premisa del mandato: que el historial complete de migraciones
+permita reconstruir el sistema. Se arreglan en
+`20261209130000_alinear_migraciones_con_esquema`, que no crea ni borra filas y
+no cambia tipos ni columnas.
+
+### Las dos verificaciones que pedia el mandato
+
+**1. Instalacion nueva.** Base `credisur_nueva2` creada vacia en el contenedor
+aislado `credisur-aislada` (puerto 55483) y construida con `prisma migrate
+deploy`:
+
+| medida | resultado |
+|---|---|
+| migraciones aplicadas | 61 |
+| tablas | 47 |
+| cuentas contables | 32 |
+| codigos criticos presentes | 8 de 8 |
+| `migrate diff` contra el esquema | **vacio** |
+
+**2. Actualizacion sobre una copia aislada de una base existente.** Esta es la
+ruta que el limite de abajo decia que no se habia probado. `credisur_e2e_fase4`
+se hizo con `db push` y por eso **no tiene `_prisma_migrations`**; se copio con
+`pg_dump | psql` a `credisur_copia`, se marco como base de la version anterior
+(las 59 migraciones previas) y se corrio `migrate deploy`, que aplico solo las
+dos nuevas. Comparada con la original, que no se toco:
+
+| medida | original | copia actualizada |
+|---|---|---|
+| clientes / prestamos / pagos | 146 / 121 / 185 | 146 / 121 / 185 |
+| asientos contables / lineas | 329 / 786 | 329 / 786 |
+| claves ajenas | 96 | 96 |
+| CHECKs | 2 | 2 |
+| cuentas contables | 26 | **32** |
+| `migrate diff` contra el esquema | — | **vacio** |
+
+Los datos quedan intactos, las restricciones SQL siguen todas en pie y las seis
+cuentas que faltaban entran como catalogo: **ni un movimiento contable nuevo**
+(asientos y lineas no se mueven).
+
+### Lo que sigue sin medirse
+
+La base desplegada no se toco ni se tocara. `db push` sigue sin ser la
+estrategia de produccion: el camino es `migrate deploy`, y ahora esta probado en
+las dos direcciones.
