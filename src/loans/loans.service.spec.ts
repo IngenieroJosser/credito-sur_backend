@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import {
   EstadoAprobacion,
   FrecuenciaPago,
@@ -2164,8 +2164,12 @@ describe('LoansService accounting impact for approved loans', () => {
       const { prisma, service } = fixture([{ estado: EstadoCuota.PARCIAL, montoPagado: 12000 }]);
       const cambios = { tasaInteres: 18, version: 4 };
       await expect(service.simularEdicion(credito.id, cambios)).rejects.toBeInstanceOf(BadRequestException);
-      await expect(service.updateLoan(credito.id, cambios, 'admin-1')).rejects.toBeInstanceOf(BadRequestException);
-      await service.updateLoan(credito.id, { notas: 'Nota revisada', version: 4 }, 'admin-1');
+      await expect(service.updateLoan(credito.id, cambios, 'admin-1', RolUsuario.ADMIN)).rejects.toBeInstanceOf(BadRequestException);
+      await expect(service.updateLoan(credito.id, { notas: 'No autorizada' }, 'coord-1', RolUsuario.COORDINADOR))
+        .rejects.toBeInstanceOf(ForbiddenException);
+      await expect(service.updateLoan(credito.id, { garantia: 'Cambiar contrato' }, 'admin-1', RolUsuario.SUPER_ADMINISTRADOR))
+        .rejects.toBeInstanceOf(BadRequestException);
+      await service.updateLoan(credito.id, { notas: 'Nota revisada', version: 4 }, 'admin-1', RolUsuario.ADMIN);
       expect(prisma.cuota.deleteMany).not.toHaveBeenCalled();
       expect(prisma.prestamo.update.mock.calls[0][0].data).toEqual({
         notas: 'Nota revisada', estadoSincronizacion: 'PENDIENTE', version: { increment: 1 },

@@ -793,8 +793,7 @@ export class LoansController {
     @Body() updateData: UpdateLoanDto,
     @Request() req: RequestConUsuario,
   ) {
-    const userId = req.user.id;
-    return this.loansService.updateLoan(id, updateData, userId);
+    return this.loansService.updateLoan(id, updateData, req.user.id, req.user.rol);
   }
 
   @Patch(':id/restore')

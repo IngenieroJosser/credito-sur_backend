@@ -3133,7 +3133,7 @@ export class LoansService implements OnModuleInit {
     }
   }
 
-  async updateLoan(id: string, updateData: UpdateLoanData, userId: string) {
+  async updateLoan(id: string, updateData: UpdateLoanData, userId: string, rol?: RolUsuario) {
     try {
       const prestamo = await this.prisma.prestamo.findFirst({
         where: { id, eliminadoEn: null },
@@ -3149,6 +3149,10 @@ export class LoansService implements OnModuleInit {
         );
       }
       this.validarVersionEdicion(prestamo, updateData);
+      const bloqueoPlan = motivoBloqueoPlan(prestamo, prestamo.cuotas);
+      if (bloqueoPlan && rol !== RolUsuario.ADMIN && rol !== RolUsuario.SUPER_ADMINISTRADOR) {
+        throw new ForbiddenException('Solo Admin y Super Administrador pueden editar observaciones de un crédito con historial.');
+      }
 
       const datosAnteriores = {
         monto: prestamo.monto,
@@ -3156,6 +3160,7 @@ export class LoansService implements OnModuleInit {
         plazoMeses: prestamo.plazoMeses,
         frecuenciaPago: prestamo.frecuenciaPago,
         estado: prestamo.estado,
+        ...(updateData.notas !== undefined ? { notas: prestamo.notas } : {}),
       };
 
       const archivos = updateData?.archivos;
@@ -3212,10 +3217,11 @@ export class LoansService implements OnModuleInit {
       if (
         cambiaPlan ||
         data.cuotaInicial !== undefined ||
-        data.tasaInteresMora !== undefined
+        data.tasaInteresMora !== undefined ||
+        data.garantia !== undefined ||
+        archivos !== undefined
       ) {
-        const bloqueo = motivoBloqueoPlan(prestamo, prestamo.cuotas);
-        if (bloqueo) throw new BadRequestException(bloqueo);
+        if (bloqueoPlan) throw new BadRequestException(bloqueoPlan);
       }
 
       if (cambiaPlan) {
