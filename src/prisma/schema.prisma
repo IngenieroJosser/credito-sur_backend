@@ -339,6 +339,13 @@ model Prestamo {
   totalPagado          Decimal              @default(0) @db.Decimal(12, 2)
   capitalPagado        Decimal              @default(0) @db.Decimal(12, 2)
   interesPagado        Decimal              @default(0) @db.Decimal(12, 2)
+  /// Interes pactado que el cliente ya no va a pagar porque abono por
+  /// adelantado. El interes de Credisur es plano: se calcula una vez al abrir
+  /// el credito y se reparte entre las cuotas, asi que quien prepaga capital no
+  /// debe el interes de las semanas que ya no va a deber. `interesTotal` se
+  /// conserva intacto -son las condiciones originales del contrato- y el total
+  /// que el cliente acabara pagando es `monto + interesTotal - interesCondonado`.
+  interesCondonado     Decimal              @default(0) @db.Decimal(12, 2)
   interesMoraPagado    Decimal              @default(0) @db.Decimal(12, 2)
   saldoPendiente       Decimal              @default(0) @db.Decimal(12, 2)
   creadoEn             DateTime             @default(now())

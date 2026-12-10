@@ -58,10 +58,16 @@ function mesesDeInteresSimple(plazo: number): number {
   return Math.max(1, plazo);
 }
 
-function interesSimpleEnPesos(monto: number, tasa: number, plazo: number): number {
+function interesSimpleEnPesos(
+  monto: number,
+  tasa: number,
+  plazo: number,
+): number {
   // La tasa se guarda con dos decimales. Multiplicar antes de dividir evita
   // perder un peso por redondeo binario (por ejemplo, con 29%).
-  return Math.trunc((monto * Math.round(tasa * 100) * mesesDeInteresSimple(plazo)) / 10000);
+  return Math.trunc(
+    (monto * Math.round(tasa * 100) * mesesDeInteresSimple(plazo)) / 10000,
+  );
 }
 
 const CAMPOS_HISTORIAL_CUOTA = {
@@ -78,19 +84,32 @@ const ESTADOS_CUOTA_POR_COBRAR: EstadoCuota[] = [
   EstadoCuota.VENCIDA,
 ];
 
-function cuotaVencidaEn(cuota: {
-  estado: EstadoCuota;
-  fechaVencimiento: Date;
-  fechaVencimientoProrroga: Date | null;
-}, hoyBogota: string): boolean {
+function cuotaVencidaEn(
+  cuota: {
+    estado: EstadoCuota;
+    fechaVencimiento: Date;
+    fechaVencimientoProrroga: Date | null;
+  },
+  hoyBogota: string,
+): boolean {
   if (!ESTADOS_CUOTA_POR_COBRAR.includes(cuota.estado)) return false;
-  const vencimiento = new Date(cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento);
-  return Number.isFinite(vencimiento.getTime()) && vencimiento.toISOString().slice(0, 10) < hoyBogota;
+  const vencimiento = new Date(
+    cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
+  );
+  return (
+    Number.isFinite(vencimiento.getTime()) &&
+    vencimiento.toISOString().slice(0, 10) < hoyBogota
+  );
 }
 
-export function estadoEfectivoCredito(estado: EstadoPrestamo, cuotasVencidas: number): EstadoPrestamo {
+export function estadoEfectivoCredito(
+  estado: EstadoPrestamo,
+  cuotasVencidas: number,
+): EstadoPrestamo {
   return estado === EstadoPrestamo.ACTIVO || estado === EstadoPrestamo.EN_MORA
-    ? (cuotasVencidas > 0 ? EstadoPrestamo.EN_MORA : EstadoPrestamo.ACTIVO)
+    ? cuotasVencidas > 0
+      ? EstadoPrestamo.EN_MORA
+      : EstadoPrestamo.ACTIVO
     : estado;
 }
 
@@ -98,14 +117,24 @@ function motivoBloqueoPlan(
   prestamo: Pick<Prestamo, 'estado' | 'totalPagado'>,
   cuotas: Prisma.CuotaGetPayload<{ select: typeof CAMPOS_HISTORIAL_CUOTA }>[],
 ): string | null {
-  if (prestamo.estado === EstadoPrestamo.PAGADO || prestamo.estado === EstadoPrestamo.PERDIDA) {
+  if (
+    prestamo.estado === EstadoPrestamo.PAGADO ||
+    prestamo.estado === EstadoPrestamo.PERDIDA
+  ) {
     return 'El crédito está cerrado. Solo se pueden editar las observaciones.';
   }
-  if (Number(prestamo.totalPagado) > 0 || cuotas.some((c) =>
-    Number(c.montoPagado) > 0 || Number(c.montoInteresMora) > 0 ||
-    c.estado === EstadoCuota.PAGADA || c.estado === EstadoCuota.PARCIAL ||
-    c.extensionId || c.fechaVencimientoProrroga,
-  )) {
+  if (
+    Number(prestamo.totalPagado) > 0 ||
+    cuotas.some(
+      (c) =>
+        Number(c.montoPagado) > 0 ||
+        Number(c.montoInteresMora) > 0 ||
+        c.estado === EstadoCuota.PAGADA ||
+        c.estado === EstadoCuota.PARCIAL ||
+        c.extensionId ||
+        c.fechaVencimientoProrroga,
+    )
+  ) {
     return 'El crédito ya tiene pagos, cargos de mora o prórrogas. Solo se pueden editar las observaciones.';
   }
   return null;
@@ -257,7 +286,9 @@ export class LoansService implements OnModuleInit {
   ): Prisma.PrestamoWhereInput {
     const rol = String(actor?.rol || '').toUpperCase();
     if (rol === RolUsuario.PUNTO_DE_VENTA) {
-      return actor?.id ? { tipoPrestamo: 'ARTICULO', creadoPorId: actor.id } : { id: { in: [] } };
+      return actor?.id
+        ? { tipoPrestamo: 'ARTICULO', creadoPorId: actor.id }
+        : { id: { in: [] } };
     }
     if (!actor?.id) return {};
 
@@ -291,7 +322,9 @@ export class LoansService implements OnModuleInit {
     return Math.trunc(n * 100) / 100;
   }
 
-  async idsAutorizadosParaCopia(actor?: { id?: string; rol?: RolUsuario } | null) {
+  async idsAutorizadosParaCopia(
+    actor?: { id?: string; rol?: RolUsuario } | null,
+  ) {
     if (!actor?.id || !actor.rol) throw new ForbiddenException();
     const filas = await this.prisma.prestamo.findMany({
       where: {
@@ -305,18 +338,22 @@ export class LoansService implements OnModuleInit {
     const ids = filas.map(({ id }) => id);
     // El encabezado no cambia en todos los flujos que modifican cuotas.
     // Una huella incluye altas, bajas y cambios aun con la misma marca de tiempo.
-    const revisiones = ids.length ? await this.prisma.$queryRaw<{ id: string; huella: string }[]>`
+    const revisiones = ids.length
+      ? await this.prisma.$queryRaw<{ id: string; huella: string }[]>`
       SELECT q."prestamoId" AS id,
              md5(string_agg(md5(to_jsonb(q)::text), '' ORDER BY q.id)) AS huella
       FROM cuotas q
       WHERE q."prestamoId" = ANY(${ids}::text[])
       GROUP BY q."prestamoId"
-    ` : [];
+    `
+      : [];
     const huellas = new Map(revisiones.map(({ id, huella }) => [id, huella]));
     return {
       ids,
       total: ids.length,
-      revisionesCuotas: Object.fromEntries(ids.map(id => [id, huellas.get(id) ?? 'sin-cuotas'])),
+      revisionesCuotas: Object.fromEntries(
+        ids.map((id) => [id, huellas.get(id) ?? 'sin-cuotas']),
+      ),
     };
   }
 
@@ -1060,9 +1097,16 @@ export class LoansService implements OnModuleInit {
     };
   }
 
-  async generarContrato(prestamoId: string, actor?: { id?: string; rol?: RolUsuario }) {
+  async generarContrato(
+    prestamoId: string,
+    actor?: { id?: string; rol?: RolUsuario },
+  ) {
     const prestamo = await this.prisma.prestamo.findUnique({
-      where: { id: prestamoId, eliminadoEn: null, AND: [this.alcanceLecturaCreditos(actor)] },
+      where: {
+        id: prestamoId,
+        eliminadoEn: null,
+        AND: [this.alcanceLecturaCreditos(actor)],
+      },
       include: {
         cliente: true,
         producto: true,
@@ -1417,7 +1461,8 @@ export class LoansService implements OnModuleInit {
 
   private plazoRegistradoParaEdicion(prestamo: Prestamo): number {
     const estimado = this.recuperarPlazoExacto(prestamo);
-    if (prestamo.tipoAmortizacion !== TipoAmortizacion.INTERES_SIMPLE) return estimado;
+    if (prestamo.tipoAmortizacion !== TipoAmortizacion.INTERES_SIMPLE)
+      return estimado;
 
     const guardado = Number(prestamo.plazoMeses);
     const monto = Number(prestamo.monto);
@@ -1425,7 +1470,8 @@ export class LoansService implements OnModuleInit {
     const interes = Number(prestamo.interesTotal);
     if (!(monto > 0 && tasa > 0 && interes > 0)) return estimado;
 
-    const coincide = (plazo: number) => interesSimpleEnPesos(monto, tasa, plazo) === interes;
+    const coincide = (plazo: number) =>
+      interesSimpleEnPesos(monto, tasa, plazo) === interes;
     // El entero puede ser el plazo elegido o un redondeo. El interés ya
     // pactado permite distinguirlos sin recalcular el contrato al abrirlo.
     if (coincide(guardado)) return guardado;
@@ -1435,7 +1481,12 @@ export class LoansService implements OnModuleInit {
     // usó. Solo se recupera un decimal si reproduce el interés al peso.
     const interesPorMes = (monto * Math.round(tasa * 100)) / 10000;
     const deducido = Math.round((interes / interesPorMes) * 100) / 100;
-    if (deducido >= 1 && Math.round(deducido) === guardado && coincide(deducido)) return deducido;
+    if (
+      deducido >= 1 &&
+      Math.round(deducido) === guardado &&
+      coincide(deducido)
+    )
+      return deducido;
     return estimado;
   }
 
@@ -1761,11 +1812,17 @@ export class LoansService implements OnModuleInit {
        * lo borrado seguia vivo en el aparato.
        */
       const desdeFecha = desde ? new Date(desde) : null;
-      const delta = cursorDeltaPrestamos(desde, filters.cursorId, filters.hasta);
+      const delta = cursorDeltaPrestamos(
+        desde,
+        filters.cursorId,
+        filters.hasta,
+      );
       const ids = idsParaRecuperacion(filters.ids);
       if (ids && (!actor?.id || !actor.rol)) throw new ForbiddenException();
-      if (ids && desde) throw new BadRequestException('Use IDs o cursor, no ambos.');
-      if (ids) where.AND = [{ id: { in: ids }, cliente: { eliminadoEn: null } }];
+      if (ids && desde)
+        throw new BadRequestException('Use IDs o cursor, no ambos.');
+      if (ids)
+        where.AND = [{ id: { in: ids }, cliente: { eliminadoEn: null } }];
       const esIncremental = Boolean(
         desdeFecha && !Number.isNaN(desdeFecha.getTime()),
       );
@@ -1775,7 +1832,11 @@ export class LoansService implements OnModuleInit {
         else if (desdeFecha) where.actualizadoEn = { gt: desdeFecha };
       }
 
-      if (actor?.rol !== RolUsuario.PUNTO_DE_VENTA && tipo !== 'todos' && tipo !== '') {
+      if (
+        actor?.rol !== RolUsuario.PUNTO_DE_VENTA &&
+        tipo !== 'todos' &&
+        tipo !== ''
+      ) {
         where.tipoPrestamo = tipo;
       }
 
@@ -1924,7 +1985,9 @@ export class LoansService implements OnModuleInit {
                 categoria: true,
               },
             },
-            articuloHistorico: { select: { descripcion: true, codigoOrigen: true } },
+            articuloHistorico: {
+              select: { descripcion: true, codigoOrigen: true },
+            },
             precioProducto: {
               select: {
                 id: true,
@@ -1972,7 +2035,9 @@ export class LoansService implements OnModuleInit {
            */
           orderBy: delta
             ? [{ actualizadoEn: 'asc' }, { id: 'asc' }]
-            : esIncremental ? { actualizadoEn: 'asc' } : { creadoEn: 'desc' },
+            : esIncremental
+              ? { actualizadoEn: 'asc' }
+              : { creadoEn: 'desc' },
         }),
         this.prisma.prestamo.count({ where }),
       ]);
@@ -2055,37 +2120,44 @@ export class LoansService implements OnModuleInit {
         totales,
         moraTotal,
       ] = esIncremental
-        ? [0, 0, 0, 0, 0, 0,
+        ? [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
             { _sum: { monto: null, interesTotal: null, saldoPendiente: null } },
-            { _sum: { saldoPendiente: null } }]
+            { _sum: { saldoPendiente: null } },
+          ]
         : await Promise.all([
-        this.prisma.prestamo.count({ where: whereStats }),
-        this.prisma.prestamo.count({ where: activosStatsWhere }),
-        this.prisma.prestamo.count({ where: moraStatsWhere }),
-        this.prisma.prestamo.count({
-          where: { ...whereStats, estado: EstadoPrestamo.INCUMPLIDO },
-        }),
-        this.prisma.prestamo.count({
-          where: { ...whereStats, estado: EstadoPrestamo.PERDIDA },
-        }),
-        this.prisma.prestamo.count({
-          where: { ...whereStats, estado: EstadoPrestamo.PAGADO },
-        }),
-        this.prisma.prestamo.aggregate({
-          where: whereStats,
-          _sum: {
-            monto: true,
-            interesTotal: true,
-            saldoPendiente: true,
-          },
-        }),
-        this.prisma.prestamo.aggregate({
-          where: moraStatsWhere,
-          _sum: {
-            saldoPendiente: true,
-          },
-        }),
-      ]); // fin Promise.all estadísticas
+            this.prisma.prestamo.count({ where: whereStats }),
+            this.prisma.prestamo.count({ where: activosStatsWhere }),
+            this.prisma.prestamo.count({ where: moraStatsWhere }),
+            this.prisma.prestamo.count({
+              where: { ...whereStats, estado: EstadoPrestamo.INCUMPLIDO },
+            }),
+            this.prisma.prestamo.count({
+              where: { ...whereStats, estado: EstadoPrestamo.PERDIDA },
+            }),
+            this.prisma.prestamo.count({
+              where: { ...whereStats, estado: EstadoPrestamo.PAGADO },
+            }),
+            this.prisma.prestamo.aggregate({
+              where: whereStats,
+              _sum: {
+                monto: true,
+                interesTotal: true,
+                saldoPendiente: true,
+              },
+            }),
+            this.prisma.prestamo.aggregate({
+              where: moraStatsWhere,
+              _sum: {
+                saldoPendiente: true,
+              },
+            }),
+          ]); // fin Promise.all estadísticas
 
       // Transformar datos para el frontend de forma segura
       const hoyKeyBogota = getBogotaDayKey(new Date());
@@ -2133,7 +2205,9 @@ export class LoansService implements OnModuleInit {
           ).length;
           const cuotasTotales = cuotas.length;
 
-          const cuotasVencidasReal = cuotas.filter((c) => cuotaVencidaEn(c, hoyKeyBogota));
+          const cuotasVencidasReal = cuotas.filter((c) =>
+            cuotaVencidaEn(c, hoyKeyBogota),
+          );
 
           const cuotasVencidas = cuotasVencidasReal.length;
 
@@ -2215,10 +2289,15 @@ export class LoansService implements OnModuleInit {
             clienteDni: prestamo.cliente.dni || '',
             clienteTelefono: prestamo.cliente.telefono || '',
             clienteDireccion: prestamo.cliente.direccion || '',
-            producto: prestamo.producto?.nombre || (esArticulo
-              ? prestamo.articuloHistorico?.descripcion || prestamo.articuloHistorico?.codigoOrigen ||
-                (prestamo.articuloHistorico ? 'Artículo histórico sin catálogo' : 'Artículo sin identificar')
-              : 'Préstamo en efectivo'),
+            producto:
+              prestamo.producto?.nombre ||
+              (esArticulo
+                ? prestamo.articuloHistorico?.descripcion ||
+                  prestamo.articuloHistorico?.codigoOrigen ||
+                  (prestamo.articuloHistorico
+                    ? 'Artículo histórico sin catálogo'
+                    : 'Artículo sin identificar')
+                : 'Préstamo en efectivo'),
             tipoProducto,
             tipoPrestamo: prestamo.tipoPrestamo,
             montoTotal,
@@ -2366,7 +2445,9 @@ export class LoansService implements OnModuleInit {
             },
           },
           producto: true,
-          articuloHistorico: { select: { referencia: true, codigoOrigen: true, descripcion: true } },
+          articuloHistorico: {
+            select: { referencia: true, codigoOrigen: true, descripcion: true },
+          },
           precioProducto: true,
           cuotas: {
             orderBy: { numeroCuota: 'asc' },
@@ -2561,18 +2642,31 @@ export class LoansService implements OnModuleInit {
       const totalPagadoNum = Number(prestamo.totalPagado) || 0;
 
       const hoy = getBogotaDayKey(new Date());
-      const cuotasVencidas = cuotasDelPrestamo.filter((c) => cuotaVencidaEn(c, hoy)).length;
+      const cuotasVencidas = cuotasDelPrestamo.filter((c) =>
+        cuotaVencidaEn(c, hoy),
+      ).length;
 
       return {
         ...prestamo,
         cuotasVencidas,
         estadoEfectivo: estadoEfectivoCredito(prestamo.estado, cuotasVencidas),
-        plazoInteresMeses: prestamo.tipoAmortizacion === TipoAmortizacion.INTERES_SIMPLE
-          ? mesesDeInteresSimple(this.plazoRegistradoParaEdicion(prestamo))
-          : null,
+        plazoInteresMeses:
+          prestamo.tipoAmortizacion === TipoAmortizacion.INTERES_SIMPLE
+            ? mesesDeInteresSimple(this.plazoRegistradoParaEdicion(prestamo))
+            : null,
         motivoBloqueoPlan: motivoBloqueoPlan(prestamo, cuotasDelPrestamo),
         montoPrestado,
-        montoTotal: montoPrestado + interesTotalNum,
+        // Lo que el cliente acabara pagando, no lo que se pacto. Un abono
+        // extraordinario prepaga capital desde el final del cronograma y
+        // condona el interes no corrido de esas cuotas, asi que hay que
+        // restarlo o el expediente anuncia un total que ya nadie debe.
+        // `interesTotal` se conserva intacto: son las condiciones originales, y
+        // `interesCondonado` viaja en el `...prestamo` para quien las compare.
+        // En un credito sin abonos la columna es 0 y la cifra no cambia.
+        montoTotal:
+          montoPrestado +
+          interesTotalNum -
+          Number(prestamo.interesCondonado || 0),
         montoPendiente:
           cuotasTotales > 0 && cuotasPagadas === cuotasTotales
             ? 0
@@ -2609,7 +2703,9 @@ export class LoansService implements OnModuleInit {
             },
           },
           producto: true,
-          articuloHistorico: { select: { referencia: true, codigoOrigen: true, descripcion: true } },
+          articuloHistorico: {
+            select: { referencia: true, codigoOrigen: true, descripcion: true },
+          },
           precioProducto: true,
           cuotas: {
             orderBy: { numeroCuota: 'asc' },
@@ -2958,15 +3054,28 @@ export class LoansService implements OnModuleInit {
   private calcularPlanDeEdicion(prestamo: Prestamo, cambios: UpdateLoanData) {
     const monto = cambios.monto ?? Number(prestamo.monto);
     const esArticulo = prestamo.tipoPrestamo === 'ARTICULO';
-    const tasa = esArticulo ? 0 : (cambios.tasaInteres ?? Number(prestamo.tasaInteres));
+    const tasa = esArticulo
+      ? 0
+      : (cambios.tasaInteres ?? Number(prestamo.tasaInteres));
     const cantidad = cambios.cantidadCuotas ?? prestamo.cantidadCuotas;
-    const plazo = cambios.plazoMeses ?? this.plazoRegistradoParaEdicion(prestamo);
-    if (monto <= 0 || !Number.isInteger(cantidad) || cantidad < 1 || cantidad > 1000 || plazo <= 0) {
-      throw new BadRequestException('Ingresa un capital y un plazo positivos, con entre 1 y 1.000 cuotas.');
+    const plazo =
+      cambios.plazoMeses ?? this.plazoRegistradoParaEdicion(prestamo);
+    if (
+      monto <= 0 ||
+      !Number.isInteger(cantidad) ||
+      cantidad < 1 ||
+      cantidad > 1000 ||
+      plazo <= 0
+    ) {
+      throw new BadRequestException(
+        'Ingresa un capital y un plazo positivos, con entre 1 y 1.000 cuotas.',
+      );
     }
 
-    const tipo = esArticulo ? TipoAmortizacion.INTERES_SIMPLE
-      : ((cambios.tipoAmortizacion ?? prestamo.tipoAmortizacion) as TipoAmortizacion);
+    const tipo = esArticulo
+      ? TipoAmortizacion.INTERES_SIMPLE
+      : ((cambios.tipoAmortizacion ??
+          prestamo.tipoAmortizacion) as TipoAmortizacion);
     const plan = this.calculateInterestAndCuotas(
       tipo,
       monto,
@@ -2974,7 +3083,8 @@ export class LoansService implements OnModuleInit {
       cantidad,
       plazo,
       (cambios.frecuenciaPago ?? prestamo.frecuenciaPago) as FrecuenciaPago,
-      typeof cambios.fechaInicio === 'string' ? this.parseBogotaDayKey(cambios.fechaInicio)
+      typeof cambios.fechaInicio === 'string'
+        ? this.parseBogotaDayKey(cambios.fechaInicio)
         : (cambios.fechaInicio ?? prestamo.fechaInicio),
       prestamo.fechaPrimerCobro ?? undefined,
       false,
@@ -2982,7 +3092,10 @@ export class LoansService implements OnModuleInit {
     return {
       monto,
       cantidad,
-      plazoInteresMeses: tipo === TipoAmortizacion.INTERES_SIMPLE ? mesesDeInteresSimple(plazo) : null,
+      plazoInteresMeses:
+        tipo === TipoAmortizacion.INTERES_SIMPLE
+          ? mesesDeInteresSimple(plazo)
+          : null,
       interesTotal: plan.interesTotal,
       cuotas: plan.cuotas,
     };
@@ -2998,7 +3111,8 @@ export class LoansService implements OnModuleInit {
     const bloqueo = motivoBloqueoPlan(prestamo, prestamo.cuotas);
     if (bloqueo) throw new BadRequestException(bloqueo);
 
-    const { monto, plazoInteresMeses, interesTotal, cuotas } = this.calcularPlanDeEdicion(prestamo, cambios);
+    const { monto, plazoInteresMeses, interesTotal, cuotas } =
+      this.calcularPlanDeEdicion(prestamo, cambios);
     return {
       interesTotal,
       totalFinal: monto + interesTotal,
@@ -3008,7 +3122,10 @@ export class LoansService implements OnModuleInit {
     };
   }
 
-  private validarVersionEdicion(prestamo: Pick<Prestamo, 'version'>, cambios: UpdateLoanData) {
+  private validarVersionEdicion(
+    prestamo: Pick<Prestamo, 'version'>,
+    cambios: UpdateLoanData,
+  ) {
     if (cambios.version != null && cambios.version !== prestamo.version) {
       throw new ConflictException(
         'El préstamo fue actualizado por otro usuario. Recarga la información antes de guardar.',
@@ -3027,7 +3144,9 @@ export class LoansService implements OnModuleInit {
         throw new NotFoundException('Préstamo no encontrado');
       }
       if (prestamo.soloPruebaHistorica) {
-        throw new BadRequestException('Revise los créditos de prueba desde el expediente histórico.');
+        throw new BadRequestException(
+          'Revise los créditos de prueba desde el expediente histórico.',
+        );
       }
       this.validarVersionEdicion(prestamo, updateData);
 
@@ -3056,7 +3175,10 @@ export class LoansService implements OnModuleInit {
         data.cantidadCuotas = updateData.cantidadCuotas;
       if (updateData.frecuenciaPago !== undefined)
         data.frecuenciaPago = updateData.frecuenciaPago;
-      if (updateData.estado !== undefined && updateData.estado !== prestamo.estado) {
+      if (
+        updateData.estado !== undefined &&
+        updateData.estado !== prestamo.estado
+      ) {
         throw new BadRequestException(
           'El estado del crédito se actualiza desde Revisiones, los pagos y el vencimiento de las cuotas.',
         );
@@ -3071,16 +3193,27 @@ export class LoansService implements OnModuleInit {
       if (updateData.tipoAmortizacion !== undefined)
         data.tipoAmortizacion = updateData.tipoAmortizacion;
       if (updateData.fechaInicio !== undefined)
-        data.fechaInicio = typeof updateData.fechaInicio === 'string'
-          ? this.parseBogotaDayKey(updateData.fechaInicio) : updateData.fechaInicio;
+        data.fechaInicio =
+          typeof updateData.fechaInicio === 'string'
+            ? this.parseBogotaDayKey(updateData.fechaInicio)
+            : updateData.fechaInicio;
 
       let rehacerCalendario = false;
       let cuotasARehacer: Prisma.CuotaCreateManyInput[] = [];
-      const cambiaPlan = data.cantidadCuotas !== undefined || data.monto !== undefined ||
-        data.tasaInteres !== undefined || data.frecuenciaPago !== undefined ||
-        data.tipoAmortizacion !== undefined || data.plazoMeses !== undefined || data.fechaInicio !== undefined;
+      const cambiaPlan =
+        data.cantidadCuotas !== undefined ||
+        data.monto !== undefined ||
+        data.tasaInteres !== undefined ||
+        data.frecuenciaPago !== undefined ||
+        data.tipoAmortizacion !== undefined ||
+        data.plazoMeses !== undefined ||
+        data.fechaInicio !== undefined;
 
-      if (cambiaPlan || data.cuotaInicial !== undefined || data.tasaInteresMora !== undefined) {
+      if (
+        cambiaPlan ||
+        data.cuotaInicial !== undefined ||
+        data.tasaInteresMora !== undefined
+      ) {
         const bloqueo = motivoBloqueoPlan(prestamo, prestamo.cuotas);
         if (bloqueo) throw new BadRequestException(bloqueo);
       }
@@ -3088,11 +3221,15 @@ export class LoansService implements OnModuleInit {
       if (cambiaPlan) {
         rehacerCalendario = true;
         const plan = this.calcularPlanDeEdicion(prestamo, updateData);
-        cuotasARehacer = plan.cuotas.map((cuota) => ({ ...cuota, prestamoId: id }));
+        cuotasARehacer = plan.cuotas.map((cuota) => ({
+          ...cuota,
+          prestamoId: id,
+        }));
         data.fechaFin = plan.cuotas.at(-1)?.fechaVencimiento;
         data.cantidadCuotas = plan.cantidad;
         data.interesTotal = plan.interesTotal;
-        data.saldoPendiente = plan.monto + plan.interesTotal - Number(prestamo.totalPagado || 0);
+        data.saldoPendiente =
+          plan.monto + plan.interesTotal - Number(prestamo.totalPagado || 0);
       }
 
       /*
@@ -3113,7 +3250,9 @@ export class LoansService implements OnModuleInit {
               },
             });
             if (borradas.count !== prestamo.cuotas.length) {
-              throw new ConflictException('El plan cambió. Recarga el crédito antes de guardar.');
+              throw new ConflictException(
+                'El plan cambió. Recarga el crédito antes de guardar.',
+              );
             }
             if (cuotasARehacer.length > 0) {
               await tx.cuota.createMany({ data: cuotasARehacer });
@@ -3211,7 +3350,6 @@ export class LoansService implements OnModuleInit {
         }
       }
 
-
       // Auditoría
       await this.auditService.create({
         usuarioId: userId,
@@ -3226,7 +3364,9 @@ export class LoansService implements OnModuleInit {
       return prestamoActualizado;
     } catch (error) {
       if (codigoDeError(error) === 'P2025') {
-        throw new ConflictException('El crédito cambió. Recarga la información antes de guardar.');
+        throw new ConflictException(
+          'El crédito cambió. Recarga la información antes de guardar.',
+        );
       }
       this.logger.error(`Error updating loan ${id}:`, error);
       throw error;
@@ -3697,7 +3837,11 @@ export class LoansService implements OnModuleInit {
 
       if (idempotencyKey) {
         const prestamoExistente = await this.prisma.prestamo.findFirst({
-          where: { idempotencyKey, creadoPorId: data.creadoPorId, tipoPrestamo: data.tipoPrestamo },
+          where: {
+            idempotencyKey,
+            creadoPorId: data.creadoPorId,
+            tipoPrestamo: data.tipoPrestamo,
+          },
           select: { id: true, numeroPrestamo: true },
         });
 
@@ -3747,8 +3891,13 @@ export class LoansService implements OnModuleInit {
       if (!creador) {
         throw new NotFoundException('Usuario creador no encontrado');
       }
-      if (creador.rol === RolUsuario.PUNTO_DE_VENTA && data.tipoPrestamo !== TipoPrestamoDto.ARTICULO) {
-        throw new ForbiddenException('Punto de Venta solo puede crear créditos de artículo.');
+      if (
+        creador.rol === RolUsuario.PUNTO_DE_VENTA &&
+        data.tipoPrestamo !== TipoPrestamoDto.ARTICULO
+      ) {
+        throw new ForbiddenException(
+          'Punto de Venta solo puede crear créditos de artículo.',
+        );
       }
 
       // Un credito se cobra en una ruta: sin ruta no entra a ninguna jornada,
