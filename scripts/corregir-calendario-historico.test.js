@@ -39,6 +39,7 @@ test('simula, aplica y revierte sin tocar un pago y un abono posteriores', {
       VALUES ($1,$2,$3,$4,'ARTICULO',360000,240000,0,0,2,'QUINCENAL',4,
       '2028-01-01 17:00','2028-04-25 17:00','2028-06-09 17:00',now(),'2028-02-01 17:00',100000,260000,'ACTIVO')`,
     [prestamo, numero, cliente, usuario]);
+    await client.query('UPDATE "Prestamo" SET "capitalPagado" = 100000 WHERE id = $1', [prestamo]);
     await client.query(`INSERT INTO cuotas
       (id,"prestamoId","numeroCuota","fechaVencimiento",monto,"montoCapital","montoInteres","montoPagado",estado,"actualizadoEn")
       VALUES ($1,$5,1,'2028-04-25 17:00',90000,90000,0,90000,'PAGADA',now()),
@@ -58,7 +59,8 @@ test('simula, aplica y revierte sin tocar un pago y un abono posteriores', {
     const leer = async () => (await leerCartera(client, [prestamo]))[0];
     const antes = await leer();
     const manifiesto = {
-      lote, responsableId: usuario, evidencia: 'Regla de quincena verificada en prueba sintética',
+      lote, responsableId: usuario, origen: 'ERROR_DE_IMPORTACION',
+      evidencia: 'Regla de quincena verificada en prueba sintética',
       creditos: [{ id: prestamo, numero, huellaActual: huellaSnapshot(antes), calendarioOrdinarioConfirmado: true }],
     };
     const ejecutarEnCorte = (accion, m = manifiesto) => ejecutar(client, accion, m, '2028-05-11');
@@ -82,8 +84,35 @@ test('simula, aplica y revierte sin tocar un pago y un abono posteriores', {
     assert.deepEqual(restaurado.pagos, antes.pagos);
     assert.deepEqual(restaurado.cuotas.map(c => c.vence), antes.cuotas.map(c => c.vence));
     assert.equal(restaurado.fechaFin, antes.fechaFin);
+    const manifiestoFinanciero = {
+      ...manifiesto, lote: lote + '-finanzas', modo: 'IMPORTES_ARTICULO', creditos: [{
+        id: prestamo, numero, huellaActual: huellaSnapshot(restaurado),
+        condicionesConfirmadas: { precio: 620003, inicial: 260000, abonosPosterioresALaInicial: 0 },
+      }],
+    };
+    const { plan } = await ejecutarEnCorte('simular', manifiestoFinanciero);
+    assert.equal(plan[0].pagosPosterioresConservados, 100000);
+    assert.equal(plan[0].despues.monto, 360003);
+    assert.equal(plan[0].despues.saldo, 260003);
+    assert.deepEqual(await leer(), restaurado);
+    await assert.rejects(ejecutarEnCorte('aplicar', manifiestoFinanciero), /simulación aprobada/);
+    const firmado = {
+      ...manifiestoFinanciero,
+      creditos: [{ ...manifiestoFinanciero.creditos[0], huellaPropuesta: plan[0].huellaPropuesta }],
+    };
+    assert.equal((await ejecutarEnCorte('aplicar', firmado)).estado, 'CONFIRMADO');
+    assert.equal((await ejecutarEnCorte('aplicar', firmado)).estado, 'YA_PROCESADO');
+    const financiero = await leer();
+    assert.equal(financiero.financiado, 360003);
+    assert.deepEqual(financiero.pagos, antes.pagos);
+    assert.deepEqual(financiero.cuotas.map(c => c.vence), antes.cuotas.map(c => c.vence));
+    assert.equal(financiero.cuotas[0].pagado, 90000);
+    assert.equal(financiero.cuotas[1].pagado, 10000);
+    assert.equal((await ejecutarEnCorte('revertir', firmado)).estado, 'CONFIRMADO');
+    assert.equal((await leer()).financiado, 360000);
+    assert.deepEqual((await leer()).pagos, antes.pagos);
   } finally {
-    await client.query('DELETE FROM registros_auditoria WHERE "entidadId" = $1 AND "usuarioId" = $2', [lote, usuario]);
+    await client.query('DELETE FROM registros_auditoria WHERE "entidadId" = ANY($1) AND "usuarioId" = $2', [[lote, lote + '-finanzas'], usuario]);
     await client.query('DELETE FROM detalles_pago WHERE "pagoId" = ANY($1)', [[pago, abono]]);
     await client.query('DELETE FROM "Pago" WHERE id = ANY($1)', [[pago, abono]]);
     await client.query('DELETE FROM cuotas WHERE "prestamoId" = $1', [prestamo]);

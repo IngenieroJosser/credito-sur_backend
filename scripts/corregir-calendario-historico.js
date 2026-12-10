@@ -2,15 +2,20 @@ const { parseArgs } = require('node:util');
 const { Client } = require('pg');
 const { leerArchivo } = require('./preparar-historicos');
 const { comprobarCopiaAislada, leerCartera } = require('./correccion-historica-dry-run');
+const { leerBaseFinanciera, cambiarImportes } = require('./ajuste-financiero-historico');
 
 function validarManifiesto(m) {
+  const modosValidos = [undefined, 'CALENDARIO', 'IMPORTES_ARTICULO'];
   if (!m || typeof m.lote !== 'string' || !/^[a-zA-Z0-9_-]{8,60}$/.test(m.lote) ||
+      !modosValidos.includes(m.modo) || m.origen !== 'ERROR_DE_IMPORTACION' ||
       typeof m.responsableId !== 'string' || !m.responsableId ||
       typeof m.evidencia !== 'string' || !m.evidencia.trim() || m.evidencia.length > 2000 ||
       !Array.isArray(m.creditos) || m.creditos.length === 0 || m.creditos.length > 200 ||
       m.creditos.some(c => !c || typeof c.id !== 'string' || !c.id || typeof c.numero !== 'string' ||
         !c.numero || typeof c.huellaActual !== 'string' || !/^[a-f0-9]{64}$/.test(c.huellaActual) ||
-        c.calendarioOrdinarioConfirmado !== true) ||
+        (m.modo === 'IMPORTES_ARTICULO'
+          ? !c.condicionesConfirmadas
+          : c.calendarioOrdinarioConfirmado !== true)) ||
       new Set(m.creditos.map(c => c.id)).size !== m.creditos.length) {
     throw new Error('Manifiesto inválido: identifique responsable, evidencia y créditos aprobados sin duplicados.');
   }
@@ -31,10 +36,13 @@ async function ejecutar(client, accion, manifiesto, hoyBogota) {
   if (!['simular', 'aplicar', 'revertir'].includes(accion)) throw new Error('Acción no admitida.');
   require('ts-node/register/transpile-only');
   const { prepararAjusteCalendario, huellaSnapshot } = require('../src/importaciones/preparacion/calendario-historico');
+  const { prepararCorreccionFinanciera } = require('../src/importaciones/preparacion/ajuste-financiero-historico');
+  const { getBogotaDayKey } = require('../src/utils/date-utils');
+  const financiero = manifiesto.modo === 'IMPORTES_ARTICULO';
   const lectura = accion === 'simular';
   const firma = huellaSnapshot(manifiesto);
   const ids = manifiesto.creditos.map(c => c.id);
-  const clave = 'correccion-calendario:' + manifiesto.lote;
+  const clave = (financiero ? 'correccion-importes:' : 'correccion-calendario:') + manifiesto.lote;
   const claveReversa = clave + ':reversa';
   await client.query(lectura
     ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'
@@ -47,6 +55,7 @@ async function ejecutar(client, accion, manifiesto, hoyBogota) {
       await client.query(`LOCK TABLE "Prestamo", cuotas, "Pago", detalles_pago,
         aprobaciones, extensiones_pago, referencias_expedientes_historicos, registros_auditoria
         IN SHARE ROW EXCLUSIVE MODE`);
+      if (financiero) await client.query('LOCK TABLE "Transaccion", asientos_contables IN SHARE MODE');
     }
     const { rows: [responsable] } = await client.query(
       `SELECT rol FROM "Usuario" WHERE id = $1 AND estado = 'ACTIVO' AND "eliminadoEn" IS NULL
@@ -72,29 +81,55 @@ async function ejecutar(client, accion, manifiesto, hoyBogota) {
     const observados = await leerCartera(client, ids);
     const porId = new Map(observados.map(p => [p.id, p]));
     const revisiones = new Map((aplicado?.nuevos ?? []).map(p => [p.id, p]));
-    const plan = manifiesto.creditos.map(autorizado => {
+    const bases = new Map();
+    const plan = [];
+    for (const autorizado of manifiesto.creditos) {
       const actual = porId.get(autorizado.id);
       if (!actual || actual.numero !== autorizado.numero) throw new Error('Un crédito no coincide con su referencia.');
       const huella = huellaSnapshot(actual);
+      const base = financiero ? await leerBaseFinanciera(client, actual.id) : null;
+      if (base) bases.set(actual.id, base);
       if (accion === 'revertir') {
         const revision = revisiones.get(actual.id);
-        if (!revision || huella !== revision.huellaDespues) {
+        if (!revision || huella !== revision.huellaDespues ||
+            (base && huellaSnapshot(base) !== revision.huellaFinancieraDespues)) {
           throw new Error('El crédito tiene cambios posteriores al lote. La reversa no se aplicó.');
         }
-        if (revision.cambios.some(c => c.actual.slice(0, 10) <= hoyBogota || c.propuesta.slice(0, 10) <= hoyBogota)) {
+        if (!financiero && revision.cambios.some(c =>
+          getBogotaDayKey(new Date(c.actual)) <= hoyBogota || getBogotaDayKey(new Date(c.propuesta)) <= hoyBogota)) {
           throw new Error('No se permite una reversa automática de fechas cuyo vencimiento ya alcanzó la fecha actual.');
         }
-        return revision;
+        if (financiero && revision.cambios.some(c =>
+          getBogotaDayKey(new Date(c.antes.vence.replace(' ', 'T') + 'Z')) <= hoyBogota &&
+          c.antes.monto - c.antes.pagado > c.despues.monto - c.despues.pagado)) {
+          throw new Error('La reversa aumentaría deuda en un período ya exigible.');
+        }
+        plan.push(revision);
+        continue;
       }
       if (huella !== autorizado.huellaActual) throw new Error('El crédito cambió desde el diagnóstico.');
-      return { id: actual.id, numero: actual.numero, ...prepararAjusteCalendario(actual, hoyBogota) };
-    });
+      const fila = { id: actual.id, numero: actual.numero };
+      if (!base) {
+        plan.push({ ...fila, ...prepararAjusteCalendario(actual, hoyBogota) });
+        continue;
+      }
+      const propuesto = prepararCorreccionFinanciera(actual, base, autorizado.condicionesConfirmadas, hoyBogota);
+      const huellaPropuesta = huellaSnapshot({ base, propuesto });
+      if (!lectura && autorizado.huellaPropuesta !== huellaPropuesta) {
+        throw new Error('El ajuste financiero no coincide con la simulación aprobada.');
+      }
+      plan.push({ ...fila, ...propuesto, huellaPropuesta });
+    }
     if (lectura) {
       await client.query('ROLLBACK');
       return { accion, estado: 'SIMULADO', lote: manifiesto.lote, plan };
     }
     const deshacer = accion === 'revertir';
     for (const fila of plan) {
+      if (financiero) {
+        await cambiarImportes(client, fila.id, fila, deshacer);
+        continue;
+      }
       for (const cambio of fila.cambios) {
         const result = await client.query(`
           UPDATE cuotas SET "fechaVencimiento" = $1::timestamp, "actualizadoEn" = now() AT TIME ZONE 'UTC'
@@ -110,14 +145,21 @@ async function ejecutar(client, accion, manifiesto, hoyBogota) {
       if (result.rowCount !== 1) throw new Error('Conflicto actualizando la fecha final.');
     }
     const despuesPorId = new Map((await leerCartera(client, ids)).map(p => [p.id, p]));
-    const nuevos = plan.map(p => ({ ...p, huellaDespues: huellaSnapshot(despuesPorId.get(p.id)) }));
+    const nuevos = [];
+    for (const p of plan) {
+      nuevos.push({ ...p, huellaDespues: huellaSnapshot(despuesPorId.get(p.id)),
+        ...(financiero ? { huellaFinancieraDespues: huellaSnapshot(await leerBaseFinanciera(client, p.id)) } : {}) });
+    }
     await client.query(`
       INSERT INTO registros_auditoria (id, "usuarioId", "rolUsuario", accion, entidad, "entidadId",
         "valoresAnteriores", "valoresNuevos", cambios)
       VALUES ($1, $2, $3, $4, 'LOTE_CORRECCION_HISTORICA', $5, $6::jsonb, $7::jsonb, $8::jsonb)
     `, [deshacer ? claveReversa : clave, manifiesto.responsableId, responsable.rol,
-      deshacer ? 'REVERTIR_CALENDARIO_HISTORICO' : 'CORREGIR_CALENDARIO_HISTORICO', manifiesto.lote,
-      JSON.stringify(observados), JSON.stringify(nuevos), JSON.stringify({ firma, evidencia: manifiesto.evidencia })]);
+      financiero
+        ? (deshacer ? 'REVERTIR_IMPORTES_HISTORICOS' : 'CORREGIR_IMPORTES_HISTORICOS')
+        : (deshacer ? 'REVERTIR_CALENDARIO_HISTORICO' : 'CORREGIR_CALENDARIO_HISTORICO'), manifiesto.lote,
+      JSON.stringify(observados.map(p => bases.has(p.id) ? { ...p, financiero: bases.get(p.id) } : p)),
+      JSON.stringify(nuevos), JSON.stringify({ firma, evidencia: manifiesto.evidencia })]);
     await client.query('COMMIT');
     return { accion, estado: 'CONFIRMADO', lote: manifiesto.lote, creditos: plan.length };
   } catch (error) {

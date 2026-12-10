@@ -49,7 +49,9 @@ En una instancia local de pruebas dedicada, desconectada de la aplicación,
 crear un manifiesto privado con `lote` único, `responsableId` administrador,
 `evidencia` de la aprobación y un arreglo `creditos` con
 `id`, `numero`, `huellaActual` del diagnóstico y
-`calendarioOrdinarioConfirmado: true` por registro.
+`calendarioOrdinarioConfirmado: true` por registro. El manifiesto exige
+`origen: "ERROR_DE_IMPORTACION"`. Un cambio contractual, aunque tenga
+justificación, debe tramitarse como reprogramación, no como corrección.
 
 ```sh
 node scripts/corregir-calendario-historico.js --manifiesto lote.json --accion simular
@@ -60,9 +62,25 @@ node scripts/corregir-calendario-historico.js --manifiesto lote.json --accion re
 Se aplican todos los cambios del manifiesto o ninguno. El lote y su reversa
 son idempotentes y quedan en auditoría. Si cambian los créditos, aparecen
 nuevos pagos o ya llegó una fecha de vencimiento, la reversa se rechaza.
-El comando no modifica capital, inicial, abonos, saldos, asientos o caja.
-La corrección de capital para créditos con pagos exige otra conciliación;
-no se reescriben obligaciones financieras con este comando.
+En modo calendario no modifica capital, inicial, abonos, saldos, asientos o caja.
+
+## Ajuste de importes de artículos históricos
+
+El mismo comando admite `modo: "IMPORTES_ARTICULO"` para un error documental
+confirmado. En cada crédito se indica `condicionesConfirmadas` con `precio`,
+`inicial` y `abonosPosterioresALaInicial` en pesos enteros. La simulación
+devuelve `huellaPropuesta`; copiarla a la entrada de ese crédito para
+autorizar la aplicación exacta que se revisó. La reversa usa el mismo
+manifiesto firmado por huella y no altera el historial de pagos.
+
+Los pagos y abonos registrados conservan sus IDs, detalles, fechas y cuotas.
+Se concilian por separado del avance histórico. El procedimiento rechaza
+asientos directos del préstamo, mora o interés, ajustes contractuales,
+incrementos de deuda retroactivos, diferencias en la aplicación de pagos
+y cierres que necesitan otra autorización. No contabiliza ni cambia fechas.
+
+Para consolidar decisiones desde un diagnóstico ya generado, sin volver a
+leer la base: `node scripts/consolidar-decisiones-articulo.js --diagnostico informe.json --salida /ruta/privada/decisiones.json`.
 
 Antes de autorizar cualquier aplicación futura: vincular cada fila
 inequívocamente, aprobar sus condiciones y el tratamiento de los abonos,
