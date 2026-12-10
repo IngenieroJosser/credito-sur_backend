@@ -250,7 +250,9 @@ function escribirFila(
       columnas.get(clave) ??
       (clave === normalizarEncabezado('CC cliente')
         ? columnas.get(normalizarEncabezado('Cliente / Referencia'))
-        : undefined);
+        : clave === normalizarEncabezado('Total abonado')
+          ? columnas.get(normalizarEncabezado('Abonos posteriores a la inicial'))
+          : undefined);
     if (!columna) {
       throw new Error(
         `La hoja "${hoja.name}" no tiene la columna "${encabezado}"`,
@@ -306,7 +308,7 @@ const creditoArticuloMinimo = {
   'Fecha crédito': '2026-05-01',
   'Tipo carga': 'HISTORICA',
   'Cuota inicial': 190000,
-  'Precio total pactado': 690000,
+  'Precio total de venta pactado': 690000,
   'Total financiado': 500000,
   'Total abonado': 0,
 };
@@ -1673,7 +1675,7 @@ describe('Cuota inicial en créditos de artículo', () => {
   it('respeta el monto escrito a mano por encima del cálculo', async () => {
     const resultado = await validarCreditoArticulo({
       ...creditoArticuloMinimo,
-      'Precio total pactado': 590000,
+      'Precio total de venta pactado': 590000,
       'Total financiado': 400000,
       'Cuota inicial': 190000,
     });
@@ -1783,7 +1785,7 @@ describe('Conciliación de cartera histórica', () => {
     it('con el precio pactado financia 1.440.000 en 16 cuotas de 90.000', async () => {
       const resultado = await validarCreditoArticulo({
         ...filaDelTelevisor,
-        'Precio total pactado': 1680000,
+        'Precio total de venta pactado': 1680000,
         'Total financiado': 1440000,
       });
 
@@ -1799,7 +1801,7 @@ describe('Conciliación de cartera histórica', () => {
     it('deduce el financiado del precio pactado sin que lo escriban', async () => {
       const resultado = await validarCreditoArticulo({
         ...filaDelTelevisor,
-        'Precio total pactado': 1680000,
+        'Precio total de venta pactado': 1680000,
       });
 
       expect(resultado.errores).toHaveLength(0);
@@ -1830,10 +1832,42 @@ describe('Conciliación de cartera histórica', () => {
     });
   });
 
+  it('sigue aceptando el encabezado anterior «Precio total pactado»', async () => {
+    const plantilla = await plantillaClientesCacheada();
+    const archivo = await editarLibro(plantilla.data, (workbook) => {
+      const hoja = workbook.getWorksheet('Créditos de artículo')!;
+      hoja.getRow(6).eachCell({ includeEmpty: false }, (celda) => {
+        if (
+          normalizarEncabezado(celda.value) === 'PRECIO TOTAL DE VENTA PACTADO'
+        ) {
+          celda.value = 'Precio total pactado';
+        }
+      });
+      const { 'Precio total de venta pactado': precio, ...resto } =
+        creditoArticuloMinimo;
+      escribirFila(hoja, FILA_DATOS, {
+        ...resto,
+        'Precio total pactado': precio,
+      });
+    });
+    const db = prismaMock({
+      clientes: [clienteEnBd],
+      productos: [{ codigo: 'CEL-A15', nombre: 'Artículo', precios: [] }],
+    });
+
+    const resultado = await new ClientesCreditosParser(db).parseAndValidate(
+      archivo,
+      'anterior.xlsx',
+    );
+
+    expect(resultado.errores).toHaveLength(0);
+    expect(resultado.creditos?.[0].monto).toBe(500000);
+  });
+
   it('no financia un histórico con el precio de catálogo aunque exista un plan', async () => {
     const {
       'Total financiado': _sinMonto,
-      'Precio total pactado': _sinPrecio,
+      'Precio total de venta pactado': _sinPrecio,
       ...resto
     } = creditoArticuloMinimo;
     const resultado = await validarCreditoArticulo(resto);
@@ -1848,7 +1882,7 @@ describe('Conciliación de cartera histórica', () => {
     const resultado = await validarCreditoArticulo({
       ...resto,
       'Cuota inicial': 0,
-      'Precio total pactado': 450000,
+      'Precio total de venta pactado': 450000,
       'Saldo informado por cartera': 450000,
     });
     expect(resultado.errores).toHaveLength(0);
@@ -1890,7 +1924,7 @@ describe('Conciliación de cartera histórica', () => {
     const plantilla = await plantillaClientesCacheada();
     const archivo = await editarLibro(plantilla.data, (workbook) => {
       const hoja = workbook.getWorksheet('Créditos de artículo')!;
-      const { 'Precio total pactado': _sinPrecio, ...resto } =
+      const { 'Precio total de venta pactado': _sinPrecio, ...resto } =
         creditoArticuloMinimo;
       escribirFila(hoja, FILA_DATOS, resto);
     });
@@ -2290,7 +2324,7 @@ describe('Plantillas descargadas antes del cambio de nombres', () => {
         'Fecha crédito': '2026-05-01',
         'Tipo carga': 'HISTORICA',
         'Cuota inicial': 190000,
-        'Precio total pactado': 690000,
+        'Precio total de venta pactado': 690000,
         'Total financiado': 500000,
         'Total abonado': 0,
       });
@@ -2956,7 +2990,7 @@ describe('Créditos de artículo: sin exigencia ni asunción de tipo de amortiza
         'CC cliente': '12345678',
         'Código del artículo': 'CEL-A15',
         'Plazo meses': 3,
-        'Precio total pactado': 690000,
+        'Precio total de venta pactado': 690000,
         'Cuota inicial': 90000,
         'Total abonado': 0,
         'Frecuencia pago': 'MENSUAL',

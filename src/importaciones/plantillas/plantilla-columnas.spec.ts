@@ -125,6 +125,40 @@ const COMBINACIONES: Array<{
   },
 ];
 
+it('separa la captura histórica de las fórmulas protegidas del crédito de artículo', async () => {
+  const { data } = await generarPlantillaClientesCreditos(base, { integral: true });
+  const libro = new ExcelJS.Workbook();
+  await libro.xlsx.load(bufferDeExcel(data));
+  const hoja = libro.getWorksheet('Créditos de artículo')!;
+  const encabezados = new Map<string, number>();
+  hoja.getRow(6).eachCell((celda, col) => encabezados.set(String(celda.value), col));
+  const precio = encabezados.get('Precio total de venta pactado*')!;
+  const legado = encabezados.get('Total financiado')!;
+  expect(hoja.getColumn(precio).hidden).toBeFalsy();
+  expect(hoja.getCell(7, precio).protection.locked).toBe(false);
+  expect(hoja.getColumn(legado).hidden).toBe(true);
+  expect(hoja.getCell('C7').numFmt).toBe('@');
+  expect(hoja.getCell('I6').value).toBe('Abonos posteriores a la inicial');
+  for (const titulo of ['Última cuota (automático)', 'Total recibido con inicial (automático)']) {
+    const celda = hoja.getCell(7, encabezados.get(titulo)!);
+    expect(celda.formula).toBeTruthy();
+    expect(celda.protection).toMatchObject({ locked: true, hidden: true });
+  }
+});
+
+it('usa el catálogo cargado para resolver referencias en ambas variantes', async () => {
+  for (const integral of [false, true]) {
+    const { data } = await generarPlantillaClientesCreditos({
+      ...base, codigosArticulo: ['0042', '42', 'ABC'],
+    }, { integral });
+    const libro = new ExcelJS.Workbook();
+    await libro.xlsx.load(bufferDeExcel(data));
+    expect(libro.getWorksheet('Créditos de artículo')?.getCell('AI7').formula)
+      .toContain('MATCH("X:"');
+    expect(libro.getWorksheet('Valores')?.getCell('H2').value).toBe('0042');
+  }
+});
+
 const cargar = async (data: Buffer) => {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(bufferDeExcel(data));
@@ -200,7 +234,7 @@ describe('Plantilla de clientes y créditos: estructura con varias combinaciones
     expect(dinero[24]).toBe('Número de crédito');
 
     const articulo = encabezados(wb, 'Créditos de artículo');
-    expect(articulo[9]).toBe('Total abonado');
+    expect(articulo[9]).toBe('Abonos posteriores a la inicial');
     expect(articulo[10]).toBe('Fecha último pago');
     expect(articulo[14]).toContain('Cliente encontrado');
     expect(articulo[24]).toContain('Debe de la cuota');

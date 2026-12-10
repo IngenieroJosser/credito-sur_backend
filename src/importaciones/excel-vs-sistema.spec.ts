@@ -307,6 +307,12 @@ describe('El Excel da lo mismo que el sistema, con sus fórmulas de verdad', () 
       // Con montos ínfimos la cuota puede caer a cero y no hay nada que
       // repartir; la fórmula deja la celda en blanco a propósito.
       if (!(cuota > 0)) continue;
+      const plan = construirTablaCuotas(
+        'INTERES_SIMPLE',
+        monto,
+        Number(base.interesTotal),
+        cuotas,
+      );
 
       const abonos = [
         0,
@@ -334,7 +340,11 @@ describe('El Excel da lo mismo que el sistema, con sus fórmulas de verdad', () 
 
         // Cuántas cuotas completas caben en esa plata, sin pasarse del
         // crédito: la última absorbe el residuo y vale unos pesos más.
-        const esperado = Math.min(cuotas, Math.floor(totalAbonado / cuota));
+        let acumulado = 0;
+        const esperado = plan.filter(({ monto }) => {
+          acumulado += monto;
+          return acumulado <= totalAbonado;
+        }).length;
 
         if (r.cuotasPagadas !== esperado) {
           fallos.push(

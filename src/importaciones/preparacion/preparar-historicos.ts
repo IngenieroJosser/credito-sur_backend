@@ -3,6 +3,7 @@ import {
   esReferenciaHistoricaCliente,
 } from '../cedula-provisional';
 import { diasEntreCuotas } from '../../common/frecuencia-comercial';
+import { codigoNumerico } from '../referencia-articulo';
 import { esCodigoArticuloHistorico } from '../parsers/control-historico-xlsx';
 import {
   calcularInteresTotal,
@@ -118,10 +119,6 @@ function agrupar<T>(filas: T[], clave: (fila: T) => string): Map<string, T[]> {
 function documento(v: Valor | undefined): string {
   const texto = leerTexto(v);
   return /^[\d.\s]+$/.test(texto) ? texto.replace(/[.\s]/g, '') : texto;
-}
-
-function codigoNumerico(codigo: string): string {
-  return /^\d+$/.test(codigo) ? codigo.replace(/^0+(?=\d)/, '') : codigo;
 }
 
 function importe(input: Valor | undefined): number | null {
@@ -656,7 +653,7 @@ function conciliar(
 ) {
   const art = fila.tipo === 'CREDITO_ARTICULO';
   const precio = importe(fila.valores.precio_pactado);
-  const monto = importe(fila.valores.monto);
+  let monto = importe(fila.valores.monto);
   let financiado = importe(fila.valores.financiado);
   let inicial = importe(fila.valores.inicial);
   let abonado = importe(fila.valores.abonado);
@@ -675,6 +672,13 @@ function conciliar(
     problema(fila, 'frecuencia', 'No se conoce una frecuencia de pago válida.');
   }
   if (art) {
+    // Un encabezado antiguo no certifica que la inicial ya se descontó.
+    // Se conserva el dato de origen y una aprobación por fila sí lo puede fijar.
+    if (precio === null && inicial !== null && inicial > 0 &&
+        financiado !== null && !decision(fila, 'financiado')) {
+      monto ??= financiado;
+      financiado = null;
+    }
     const plazo = leerNumero(fila.valores.plazo);
     if (plazo === null || !Number.isFinite(plazo) || plazo <= 0)
       problema(fila, 'plazo', 'No se conoce el plazo pactado.');
@@ -917,6 +921,10 @@ function conciliar(
         : null;
       fila.valores[categoria + 'saldo_pendiente'] =
         abonado === null ? null : contractual - abonado;
+      fila.valores[categoria + 'saldo_si_abono_incluye_inicial'] =
+        abonado === null || inicial === null || abonado < inicial
+          ? null
+          : contractual - (abonado - inicial);
     }
   }
   const saldo = total !== null && abonado !== null ? total - abonado : null;

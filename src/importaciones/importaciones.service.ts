@@ -2523,7 +2523,7 @@ export class ImportacionesService {
               { idempotencyKey: cred.codigoImp },
             ],
           },
-          select: { id: true, cantidadCuotas: true },
+          select: { id: true, cantidadCuotas: true, cargaHistoricaEn: true },
         });
 
         if (!cred.esActualizacion && prestamoExistente) {
@@ -2795,12 +2795,9 @@ export class ImportacionesService {
               interesPagado: avance.interesPagado,
               estado: estadoPrestamo,
               garantia: cred.garantia || null,
-              // Queda constancia de que este credito vino de una carga
-              // historica. Sus cuotas pagadas no tienen Pago ni recibo
-              // detras, a proposito, y sin esta marca eso parece un dato
-              // perdido. `isHistorica` ya distingue HISTORICA+NO de una
-              // carga operativa, que si desembolsa y si mueve caja.
-              cargaHistoricaEn: isHistorica ? new Date() : null,
+              // Corregir una fila no cambia el día en que entró en cartera.
+              cargaHistoricaEn: prestamoExistente.cargaHistoricaEn ??
+                (isHistorica ? new Date() : null),
               notas: cred.notas || null,
               cuotaInicial: cred.cuotaInicial || 0,
             },

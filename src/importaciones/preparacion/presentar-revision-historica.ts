@@ -39,6 +39,7 @@ export function presentarRevisionHistorica(preparacion: PreparacionHistorica) {
         cuota: fila.valores[`escenario_${tipo}_valor_cuota`] ?? null,
         abonado: fila.valores.abonado ?? null,
         saldo: fila.valores[`escenario_${tipo}_saldo_pendiente`] ?? null,
+        saldoSiIncluyeInicial: fila.valores[`escenario_${tipo}_saldo_si_abono_incluye_inicial`] ?? null,
       })),
     } : {}),
     excepciones: fila.excepciones.map((excepcion) => ({

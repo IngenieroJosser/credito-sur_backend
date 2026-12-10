@@ -56,6 +56,7 @@ import {
 } from '../interes-credito';
 import { pesos } from '../../common/dinero.util';
 import { normalizarCodigoRuta } from '../../routes/codigo-ruta';
+import { indexarReferenciasArticulo } from '../referencia-articulo';
 
 const SHEETS = {
   clientes: ['Clientes'],
@@ -328,6 +329,10 @@ export class ClientesCreditosParser {
         else preciosPorPlazo.set(llave, precio.precio);
       }
     }
+    const resolverArticulo = indexarReferenciasArticulo([
+      ...productosEnBd.keys(),
+      ...catalogoDelLibro,
+    ]);
 
     // Cédulas ya registradas: importar de nuevo una cédula existente crearía un
     // cliente duplicado (o, peor, quedaría silenciosamente omitido al confirmar).
@@ -905,7 +910,9 @@ export class ClientesCreditosParser {
       );
       const creMontoFinanciado = colsCre.indice('Total financiado');
       const creMonto = creMontoFinanciado || colsCre.indice('Monto');
-      const crePrecioPactado = colsCre.indice('Precio total pactado');
+      const crePrecioVentaExplicito = colsCre.indice('Precio total de venta pactado');
+      const crePrecioPactado =
+        crePrecioVentaExplicito || colsCre.indice('Precio total pactado');
       const creSaldoInformado = colsCre.indice('Saldo informado por cartera');
       const creCuotaInicial = colsCre.indice('Cuota inicial');
       const creTasaInteres = colsCre.indice('Tasa interés');
@@ -933,7 +940,7 @@ export class ClientesCreditosParser {
       // ponía una cuota y un abono creía haber declarado el abono solo, y el
       // saldo le salía más bajo de lo que esperaba. Las viejas se siguen
       // leyendo para no romper un archivo ya descargado.
-      const creTotalAbonado = colsCre.indice('Total abonado');
+      const creTotalAbonado = colsCre.indice('Abonos posteriores a la inicial', 'Total abonado');
       const creCuotasPagadas = colsCre.indice('Cuotas pagadas');
       const creAbonoAdicional = colsCre.indice('Abono adicional');
       const creFechaUltimoPago = colsCre.indice('Fecha último pago');
@@ -1010,7 +1017,7 @@ export class ClientesCreditosParser {
         const tipoPrestamo =
           tipoFijo ?? leerTextoMayus(celda(row, creTipoPrestamo));
         const esArticulo = tipoPrestamo === 'ARTICULO';
-        const productoCodigo = leerTextoMayus(celda(row, creProductoCodigo));
+        const codigoArticuloOriginal = leerTextoMayus(celda(row, creProductoCodigo));
         const montoCelda = leerNumero(celda(row, creMonto));
         const cuotaInicialCelda = leerNumero(celda(row, creCuotaInicial));
         const precioPactado = leerNumero(celda(row, crePrecioPactado));
@@ -1028,6 +1035,10 @@ export class ClientesCreditosParser {
         const fechaPrimerCobro = leerFecha(celda(row, creFechaPrimerCobro));
         const tipoCarga = leerTextoMayus(celda(row, creTipoCarga));
         const esHistorica = tipoCarga === 'HISTORICA';
+        const referenciaArticulo = esArticulo && esHistorica
+          ? resolverArticulo(codigoArticuloOriginal)
+          : { codigo: codigoArticuloOriginal, ambiguo: false };
+        const productoCodigo = referenciaArticulo.codigo;
         if (esHistorica) totalCreditosHistoricos++;
         const descontarCajaCelda = leerTextoMayus(celda(row, creDescontarCaja));
         const garantia = leerTexto(celda(row, creGarantia));
@@ -1292,7 +1303,13 @@ export class ClientesCreditosParser {
         }
 
         if (tipoPrestamo === 'ARTICULO') {
-          if (!productoCodigo) {
+          if (referenciaArticulo.ambiguo) {
+            addError(
+              'producto_codigo',
+              'El código sin ceros iniciales coincide con varios artículos. Use el código exacto.',
+              codigoArticuloOriginal,
+            );
+          } else if (!productoCodigo) {
             // Mismo caso que la ruta: con el inventario vacio el desplegable de
             // esa columna no se pone, asi que decirle «es requerido» le señala
             // una celda cuando lo que falta es el paso anterior.
@@ -1327,6 +1344,12 @@ export class ClientesCreditosParser {
               'El producto no existe en la base de datos (importe primero el inventario)',
               productoCodigo,
             );
+          } else if (productoCodigo !== codigoArticuloOriginal) {
+            addAdver(
+              'producto_codigo',
+              `Código original ${codigoArticuloOriginal} resuelto a ${productoCodigo} por ceros iniciales.`,
+              codigoArticuloOriginal,
+            );
           }
         }
 
@@ -1336,7 +1359,13 @@ export class ClientesCreditosParser {
         let inicialCubreElPrecio = false;
 
         if (esHistorica && esArticulo) {
-          if (
+          if (crePrecioVentaExplicito && precioPactado === null) {
+            addError(
+              'precio_total_pactado',
+              'Indique el Precio total de venta pactado, antes de descontar la inicial.',
+              monto,
+            );
+          } else if (
             precioPactado !== null &&
             (!Number.isSafeInteger(precioPactado) || precioPactado <= 0)
           ) {

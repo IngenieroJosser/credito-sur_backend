@@ -1,4 +1,5 @@
 import * as ExcelJS from 'exceljs';
+import { claveArticuloExcel } from '../referencia-articulo';
 import { declararCapacidad } from '../parsers/header-map.util';
 import {
   activarFiltro,
@@ -140,7 +141,7 @@ const ART = {
   fechaUltimoPago: 10,
   // Opcionales
   fechaPrimerCobro: 11,
-  monto: 12,
+  precioPactado: 12,
   notas: 13,
   // Automáticas / calculadas, al final (ver nota en DIN sobre el número).
   cliente: 14,
@@ -155,13 +156,16 @@ const ART = {
   movimiento: 23,
   debeCuotaAuto: 24,
   numeroCredito: 25,
-  precioPactado: 26,
+  monto: 26,
   saldoInformado: 27,
   cuotasPactadas: 28,
   valorCuotaPactado: 29,
   numeroManual: 30,
   cuotaAplicada: 31,
   diferenciaCuota: 32,
+  ultimaCuota: 33,
+  totalRecibido: 34,
+  referenciaResuelta: 35,
 };
 
 const COLUMNAS_CLIENTES: ColumnaPlantilla[] = [
@@ -346,9 +350,9 @@ const COLUMNAS_CREDITOS_ARTICULO: ColumnaPlantilla[] = [
   },
   // Lo ya cobrado, para créditos que vienen andando: una sola cifra en pesos.
   {
-    header: 'Total abonado',
+    header: 'Abonos posteriores a la inicial',
     key: 'total_abonado',
-    width: 16,
+    width: 22,
     numFmt: FORMATO_MONEDA,
   },
   {
@@ -365,9 +369,9 @@ const COLUMNAS_CREDITOS_ARTICULO: ColumnaPlantilla[] = [
     numFmt: FORMATO_FECHA,
   },
   {
-    header: 'Total financiado',
-    key: 'monto',
-    width: 17,
+    header: 'Precio total de venta pactado*',
+    key: 'precio_pactado',
+    width: 26,
     numFmt: FORMATO_MONEDA,
   },
   { header: 'Notas', key: 'notas', width: 26 },
@@ -411,7 +415,7 @@ const COLUMNAS_CREDITOS_ARTICULO: ColumnaPlantilla[] = [
     numFmt: FORMATO_MONEDA,
   },
   {
-    header: 'Valor cuota (automático)',
+    header: 'Valor cuota ordinaria (automático)',
     key: 'valor_cuota_auto',
     width: 15,
     automatica: true,
@@ -450,9 +454,9 @@ const COLUMNAS_CREDITOS_ARTICULO: ColumnaPlantilla[] = [
     automatica: true,
   },
   {
-    header: 'Precio total pactado',
-    key: 'precio_pactado',
-    width: 20,
+    header: 'Total financiado',
+    key: 'monto',
+    width: 17,
     numFmt: FORMATO_MONEDA,
   },
   {
@@ -482,6 +486,27 @@ const COLUMNAS_CREDITOS_ARTICULO: ColumnaPlantilla[] = [
     width: 23,
     automatica: true,
     numFmt: FORMATO_MONEDA,
+  },
+  {
+    header: 'Última cuota (automático)',
+    key: 'ultima_cuota',
+    width: 18,
+    automatica: true,
+    numFmt: FORMATO_MONEDA,
+  },
+  {
+    header: 'Total recibido con inicial (automático)',
+    key: 'total_recibido',
+    width: 19,
+    automatica: true,
+    numFmt: FORMATO_MONEDA,
+  },
+  {
+    header: 'Referencia resuelta (automático)',
+    key: 'referencia_resuelta',
+    width: 20,
+    automatica: true,
+    oculta: true,
   },
 ];
 
@@ -562,6 +587,7 @@ function formulaCuotasPagadas(
   colValorCuota: number,
   colCuotas: number,
   colCarga: number,
+  colTotal: number,
 ): string {
   const cuota = ref(colValorCuota);
   const cuotas = ref(colCuotas);
@@ -569,7 +595,7 @@ function formulaCuotasPagadas(
 
   return (
     `IF(OR(${abonoHistoricoDesconocido(colCarga, colTotalAbonado)},NOT(ISNUMBER(${cuota})),${cuota}<=0,NOT(ISNUMBER(${cuotas}))),"",` +
-    `MIN(${cuotas},INT(${abonado}/${cuota})))`
+    `IF(${abonado}>=${ref(colTotal)},${cuotas},MIN(${cuotas}-1,INT(${abonado}/${cuota}))))`
   );
 }
 
@@ -708,6 +734,7 @@ function formulaDebeCuota(
   colAbonado: number,
   colTotalPagar: number,
   colCarga: number,
+  colCuotas: number,
 ): string {
   const cuota = ref(colValorCuota);
   const total = ref(colTotalPagar);
@@ -715,8 +742,9 @@ function formulaDebeCuota(
   return (
     `IF(OR(${abonoHistoricoDesconocido(colCarga, colAbonado)},NOT(ISNUMBER(${cuota})),${cuota}=0),"",` +
     `IF(${abonado}>=${total},0,` +
+    `IF(${abonado}>${cuota}*(${ref(colCuotas)}-1),${total}-${abonado},` +
     `IF(MOD(${abonado},${cuota})=0,0,` +
-    `${cuota}-MOD(${abonado},${cuota}))))`
+    `${cuota}-MOD(${abonado},${cuota})))))`
   );
 }
 
@@ -937,7 +965,7 @@ export async function generarPlantillaClientesCreditos(
           '# Diferencias entre los dos tipos de crédito',
           'Préstamo en efectivo: usted escribe el monto, la tasa y cuántas cuotas. El plazo en meses se deduce de las cuotas y la frecuencia.',
           'Crédito de artículo OPERATIVA: el precio sale del plazo vigente, menos la cuota inicial.',
-          'Crédito de artículo HISTORICA: indique el Total financiado, o el Precio total pactado y la inicial. No se usa el precio vigente. Escriba 0 en la inicial solo si sabe que no hubo inicial.',
+          'Crédito de artículo HISTORICA: indique el precio de venta acordado antes de descontar la inicial. Escriba 0 en la inicial solo si sabe que no hubo inicial. La última cuota ajusta el redondeo para que la suma sea exacta.',
           '',
           '# Los dos métodos de interés (solo créditos de dinero)',
           '• Interés simple: la tasa se aplica por cada mes de plazo. $500.000 al 10% a 2 meses = $100.000 de interés.',
@@ -952,7 +980,7 @@ export async function generarPlantillaClientesCreditos(
           '',
           '# Créditos ya existentes y avanzados',
           'Las dos hojas admiten créditos que ya llevan tiempo cobrándose:',
-          '• Total abonado: pagos recibidos después de la inicial. En históricos, escriba 0 solo si verificó que no hubo abonos.',
+          '• Abonos posteriores a la inicial: no vuelva a sumar la cuota inicial. En históricos, escriba 0 solo si verificó que no hubo abonos.',
           '• Saldo informado por cartera: saldo independiente del cálculo, tomado al mismo corte que el total abonado. Si no coincide, revise la obligación antes de confirmar.',
           '   La columna gris "Cuotas pagadas" le dice sola cuántas cuotas cubre esa plata: esas quedan como PAGADAS y la siguiente como PARCIAL con lo que sobre.',
           '   Se escribe la plata y no el número de cuotas a propósito: antes eran dos casillas que se sumaban, y quien anotaba una cuota y un abono de 150.000 veía bajar el saldo 325.000 sin entender por qué.',
@@ -1151,6 +1179,7 @@ export async function generarPlantillaClientesCreditos(
       DIN.valorCuota,
       DIN.cantidadCuotas,
       DIN.tipoCarga,
+      DIN.totalPagar,
     ),
   );
   formulaEnColumna(
@@ -1166,6 +1195,7 @@ export async function generarPlantillaClientesCreditos(
       DIN.totalAbonado,
       DIN.totalPagar,
       DIN.tipoCarga,
+      DIN.cantidadCuotas,
     ),
   );
 
@@ -1223,11 +1253,8 @@ export async function generarPlantillaClientesCreditos(
   // ── Hoja Créditos de artículo ─────────────────────────────────────────────
   const wsArticulo = workbook.addWorksheet('Créditos de artículo');
   declararColumnas(wsArticulo, COLUMNAS_CREDITOS_ARTICULO);
-  // Fuera de la vista: los campos pactados históricos, el saldo informado, el
-  // número manual y las columnas derivadas de la cuota pactada (cuota aplicada
-  // y diferencia). Se ocultan, no se borran: el importador y la conciliación
-  // interna las siguen leyendo si llegan desde un archivo histórico.
-  wsArticulo.getColumn(ART.precioPactado).hidden = true;
+  // Los campos de conciliación y compatibilidad no son captura operativa.
+  wsArticulo.getColumn(ART.monto).hidden = true;
   wsArticulo.getColumn(ART.saldoInformado).hidden = true;
   wsArticulo.getColumn(ART.cuotasPactadas).hidden = true;
   wsArticulo.getColumn(ART.valorCuotaPactado).hidden = true;
@@ -1237,7 +1264,7 @@ export async function generarPlantillaClientesCreditos(
   escribirCabecera(
     wsArticulo,
     'Créditos de artículo',
-    'Una fila por crédito de artículo. El precio del plazo ya incluye el financiamiento: aquí no se escribe tasa.',
+    'Una fila por crédito de artículo. El precio del plazo ya incluye el financiamiento: aquí no se escribe tasa. En carga HISTORICA escriba el Precio total de venta pactado SIN descontar la inicial: el capital financiado se calcula solo.',
     '📝 Escriba los datos desde la fila 7 hacia abajo. Las columnas grises se calculan solas.',
     colLetra(ART.movimiento),
   );
@@ -1264,9 +1291,26 @@ export async function generarPlantillaClientesCreditos(
   );
 
   wsArticulo.getColumn(ART.cc).numFmt = '@';
+  wsArticulo.getColumn(ART.productoCodigo).numFmt = '@';
+  wsArticulo.getCell(6, ART.totalAbonado).note =
+    'Ingrese solo los pagos recibidos después de la inicial. No sume la inicial otra vez.';
 
   formulaEnColumna(wsArticulo, ART.cliente, formulaCliente(ART.cc));
-  const codigoArticulo = ref(ART.productoCodigo);
+  const codigoOriginal = ref(ART.productoCodigo);
+  const ultimaReferenciaArticulo = Math.min(datos.codigosArticulo.length, MAX_FILAS_REFERENCIA)
+    + (inventarioIntegral ? FILAS_PREPARADAS : 0) + 1;
+  const rangoCodigosExcel = `Valores!$H$2:$H$${ultimaReferenciaArticulo}`;
+  const exactosExcel = `Valores!$L$2:$L$${ultimaReferenciaArticulo}`;
+  const normalizadosExcel = `Valores!$M$2:$M$${ultimaReferenciaArticulo}`;
+  const claveNumerica = claveArticuloExcel(codigoOriginal);
+  const referenciaResuelta = ultimaReferenciaArticulo <= 1
+    ? codigoOriginal
+    : `IF(AND(${ref(ART.tipoCarga)}="HISTORICA",${claveNumerica}<>"",` +
+      `ISNA(MATCH("X:"&TRIM(${codigoOriginal}&""),${exactosExcel},0)),COUNTIF(${normalizadosExcel},${claveNumerica})=1),` +
+      `INDEX(${rangoCodigosExcel},MATCH(${claveNumerica},${normalizadosExcel},0)),${codigoOriginal})`;
+  const codigoArticulo = ref(ART.referenciaResuelta);
+  formulaEnColumna(wsArticulo, ART.referenciaResuelta,
+    `IF(${codigoOriginal}="","",${referenciaResuelta})`);
   const rangoArticulos = (columna: number) =>
     `'Artículos'!$${colLetra(columna)}$${FILA_INICIO_DATOS}:$${colLetra(columna)}$${ULTIMA_FILA_DATOS}`;
   const rangoCodigos = rangoArticulos(COLUMNAS_ARTICULOS.codigo);
@@ -1274,7 +1318,7 @@ export async function generarPlantillaClientesCreditos(
     `INDEX(${rangoArticulos(columna)},MATCH(${codigoArticulo},${rangoCodigos},0))`;
   const tomarArticulo = (local: string, catalogo: string, duplicado: string) =>
     inventarioIntegral
-      ? `IF(COUNTIF(${rangoCodigos},${codigoArticulo})=1,${local},IF(COUNTIF(${rangoCodigos},${codigoArticulo})>1,${duplicado},${catalogo}))`
+      ? `IF(SUMPRODUCT(--((${rangoCodigos}&"")=(${codigoArticulo}&"")))=1,${local},IF(SUMPRODUCT(--((${rangoCodigos}&"")=(${codigoArticulo}&"")))>1,${duplicado},${catalogo}))`
       : catalogo;
   const sinPrecio = '"⚠ Sin precio para ese plazo"';
   const precioLocal = [3, 2, 1].reduce((alternativa, numero) => {
@@ -1318,24 +1362,14 @@ export async function generarPlantillaClientesCreditos(
       `ROUNDUP(${ref(ART.plazoMeses)}*${factorFrecuencia(ART.frecuencia)},0)))`,
   );
 
-  // El total es el precio del plazo: el financiamiento ya está adentro.
+  // El precio histórico nunca se toma del catálogo.
   formulaEnColumna(
     wsArticulo,
     ART.totalPagar,
-    // Lo que se financia, que es sobre lo que se reparten las cuotas.
-    //
-    // La cuota inicial se resta: el cliente ya la entregó y no la vuelve a
-    // pagar en cuotas. Antes esta fórmula tomaba el precio completo, así que
-    // en un artículo con inicial el Excel mostraba una cuota más alta que la
-    // que el sistema iba a crear. Con 980.000 a 12 quincenas y 150.000 de
-    // inicial, eran 81.666 contra 69.166: 12.500 por cuota.
-    //
-    // Si se escribe el monto a mano no se resta nada, porque en ese caso el
-    // monto ya es lo que se financia. Es el mismo criterio del parser.
-    `IF(${ref(ART.monto)}<>"",${ref(ART.monto)},` +
-      `IF(${ref(ART.tipoCarga)}="HISTORICA",` +
+    `IF(${ref(ART.tipoCarga)}="HISTORICA",` +
       `IF(AND(ISNUMBER(${ref(ART.precioPactado)}),ISNUMBER(${ref(ART.cuotaInicial)})),` +
-      `MAX(0,${ref(ART.precioPactado)}-${ref(ART.cuotaInicial)}),""),` +
+      `${ref(ART.precioPactado)}-${ref(ART.cuotaInicial)},""),` +
+      `IF(${ref(ART.monto)}<>"",${ref(ART.monto)},` +
       `IF(ISNUMBER(${ref(ART.precioPlazo)}),` +
       `MAX(0,${ref(ART.precioPlazo)}-IF(${ref(ART.cuotaInicial)}="",0,${ref(ART.cuotaInicial)})),` +
       `"")))`,
@@ -1346,6 +1380,16 @@ export async function generarPlantillaClientesCreditos(
     formulaValorCuota(ART.totalPagar, ART.cantidadCuotasAuto),
   );
   const sugerida = ref(ART.valorCuota);
+  formulaEnColumna(
+    wsArticulo,
+    ART.ultimaCuota,
+    `IF(ISNUMBER(${sugerida}),${ref(ART.totalPagar)}-${sugerida}*(${ref(ART.cantidadCuotasAuto)}-1),"")`,
+  );
+  formulaEnColumna(
+    wsArticulo,
+    ART.totalRecibido,
+    `IF(AND(ISNUMBER(${ref(ART.cuotaInicial)}),ISNUMBER(${ref(ART.totalAbonado)})),${ref(ART.cuotaInicial)}+${ref(ART.totalAbonado)},"")`,
+  );
   const pactada = ref(ART.valorCuotaPactado);
   formulaEnColumna(
     wsArticulo,
@@ -1365,6 +1409,7 @@ export async function generarPlantillaClientesCreditos(
       ART.valorCuota,
       ART.cantidadCuotasAuto,
       ART.tipoCarga,
+      ART.totalPagar,
     ),
   );
   formulaEnColumna(
@@ -1380,6 +1425,7 @@ export async function generarPlantillaClientesCreditos(
       ART.totalAbonado,
       ART.totalPagar,
       ART.tipoCarga,
+      ART.cantidadCuotasAuto,
     ),
   );
 
@@ -1438,8 +1484,13 @@ export async function generarPlantillaClientesCreditos(
             '"⚠ No queda stock de este artículo: la importación se detendría"',
         },
         {
+          condicion: `AND(${ref(ART.tipoCarga)}="HISTORICA",NOT(ISNUMBER(${ref(ART.precioPactado)})))`,
+          mensaje:
+            '"⚠ Indique el precio total de venta pactado, antes de descontar la inicial"',
+        },
+        {
           condicion: `AND(${ref(ART.tipoCarga)}="HISTORICA",OR(NOT(ISNUMBER(${ref(ART.totalPagar)})),${ref(ART.totalPagar)}<=0))`,
-          mensaje: '"⚠ Indique el total financiado o el precio pactado"',
+          mensaje: '"⚠ El precio pactado debe ser mayor que la inicial"',
         },
         {
           condicion: `AND(${ref(ART.tipoCarga)}="HISTORICA",ISNUMBER(${ref(ART.monto)}),ISNUMBER(${ref(ART.precioPactado)}),${ref(ART.monto)}<>${ref(ART.precioPactado)}-${ref(ART.cuotaInicial)})`,
@@ -1468,7 +1519,7 @@ export async function generarPlantillaClientesCreditos(
   ajustarTextoLargo(wsArticulo, [ART.revision, ART.movimiento]);
 
   congelarEncabezados(wsArticulo, ART.cc);
-  activarFiltro(wsArticulo, ART.diferenciaCuota);
+  activarFiltro(wsArticulo, ART.totalRecibido);
   await protegerAutomaticas(wsArticulo);
 
   // ── Hojas de apoyo ────────────────────────────────────────────────────────
@@ -1498,6 +1549,16 @@ export async function generarPlantillaClientesCreditos(
     datos.codigosArticulo.length,
     MAX_FILAS_REFERENCIA,
   );
+  valores.getCell('L1').value = 'Código exacto';
+  valores.getCell('M1').value = 'Clave numérica única por código';
+  for (let fila = 2; fila <= ultimaReferenciaArticulo; fila++) {
+    const codigo = `H${fila}`;
+    const exacto = `L${fila}`;
+    valores.getCell(exacto).value = { formula: `IF(${codigo}="","","X:"&TRIM(${codigo}&""))` };
+    valores.getCell(`M${fila}`).value = {
+      formula: `IF(OR(${exacto}="",MATCH(${exacto},$L$2:${exacto},0)<>ROW()-1),"",${claveArticuloExcel(codigo)})`,
+    };
+  }
   if (inventarioIntegral) {
     agregarValoresInventario(
       workbook,

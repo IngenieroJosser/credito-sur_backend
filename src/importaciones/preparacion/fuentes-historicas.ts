@@ -58,17 +58,19 @@ export const COLUMNAS = {
     ultimo_pago: ['Fecha último pago'], abonado: ['Total abonado'],
     saldo_informado: ['Saldo informado por cartera'], saldo_excel: ['Saldo pendiente (automático)'],
     saldo_corte: ['Fecha de corte'], notas: ['Notas'], numero_manual: ['Número de crédito manual'],
+    numero_importado: ['Número de crédito', 'Número préstamo'],
   },
   CREDITO_ARTICULO: {
     documento: ['Cliente / Referencia', 'CC cliente'], codigo_articulo: ['Código del artículo', 'Producto código'],
-    monto: ['Monto'], financiado: ['Total financiado'], precio_pactado: ['Precio total pactado'],
+    monto: ['Monto'], financiado: ['Total financiado'], precio_pactado: ['Precio total de venta pactado', 'Precio total pactado'],
     inicial: ['Cuota inicial'], plazo: ['Plazo meses'], carga: ['Tipo carga'],
     frecuencia: ['Frecuencia pago'], cuotas: ['Cuotas pactadas', 'Cantidad cuotas'],
     valor_cuota_pactado: ['Valor de cuota pactado'],
     fecha_credito: ['Fecha crédito'], primer_cobro: ['Fecha primer cobro'],
-    ultimo_pago: ['Fecha último pago'], abonado: ['Total abonado'],
+    ultimo_pago: ['Fecha último pago'], abonado: ['Abonos posteriores a la inicial', 'Total abonado'],
     saldo_informado: ['Saldo informado por cartera'], saldo_excel: ['Saldo pendiente (automático)'],
     saldo_corte: ['Fecha de corte'], notas: ['Notas'], numero_manual: ['Número de crédito manual'],
+    numero_importado: ['Número de crédito', 'Número préstamo'],
   },
 } satisfies Record<TipoFila, Record<string, string[]>>;
 
