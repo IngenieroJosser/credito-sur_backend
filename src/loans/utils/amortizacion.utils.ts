@@ -4,6 +4,7 @@
  */
 import { FrecuenciaPago } from '@prisma/client';
 import { getBogotaDayKey, getBogotaWeekday } from '../../utils/date-utils';
+import { DIAS_ENTRE_CUOTAS } from '../../common/frecuencia-comercial';
 
 // ── Tipos ──────────────────────────────────────────────────────────────────────
 
@@ -260,10 +261,13 @@ export function calcularFechaVencimiento(
       targetKey = addDaysSkippingSunday(baseKey, offset);
       break;
     case FrecuenciaPago.SEMANAL:
-      targetKey = addDaysPlain(baseKey, offset * 7);
+      targetKey = addDaysPlain(baseKey, offset * DIAS_ENTRE_CUOTAS.SEMANAL);
       break;
     case FrecuenciaPago.QUINCENAL:
-      targetKey = addDaysPlain(baseKey, offset * 15);
+      // Eran 15 dias. La quincena comercial de Credisur son DOS SEMANAS: con
+      // 15 el dia de la semana del cobro se corre cada vez y 16 cuotas acaban
+      // 15 dias tarde. Ver `common/frecuencia-comercial.ts`.
+      targetKey = addDaysPlain(baseKey, offset * DIAS_ENTRE_CUOTAS.QUINCENAL);
       break;
     case FrecuenciaPago.MENSUAL:
       targetKey = addMonths(baseKey, offset);

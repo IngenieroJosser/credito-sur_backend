@@ -5,6 +5,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import { objetoDeJson } from '../common/json.util';
 import { repararNombreArchivo } from '../common/texto.util';
+import { diasEntreCuotas } from '../common/frecuencia-comercial';
 import { sincronizarAsignacionesCliente } from '../routes/sincronizar-asignaciones';
 
 import { avisoDeClientesSinRuta } from './aviso-clientes-sin-ruta';
@@ -2698,12 +2699,14 @@ export class ImportacionesService {
           fechasCuotas.push(new Date(fechaVencimiento));
           if (cred.frecuenciaPago === 'MENSUAL') {
             fechaVencimiento.setMonth(fechaVencimiento.getMonth() + 1);
-          } else if (cred.frecuenciaPago === 'QUINCENAL') {
-            fechaVencimiento.setDate(fechaVencimiento.getDate() + 15);
-          } else if (cred.frecuenciaPago === 'SEMANAL') {
-            fechaVencimiento.setDate(fechaVencimiento.getDate() + 7);
-          } else if (cred.frecuenciaPago === 'DIARIO') {
-            fechaVencimiento.setDate(fechaVencimiento.getDate() + 1);
+          } else {
+            // La quincena son 14 dias, no 15: regla comercial en
+            // `common/frecuencia-comercial.ts`. Antes estaba escrita aqui a
+            // mano, y distinto de como la escribia el resto del sistema.
+            const dias = diasEntreCuotas(cred.frecuenciaPago);
+            if (dias) {
+              fechaVencimiento.setDate(fechaVencimiento.getDate() + dias);
+            }
           }
         }
 

@@ -85,10 +85,15 @@ describe('calcularFechaVencimiento', () => {
     ).toBe('2026-02-28');
   });
 
-  it('QUINCENAL avanza de quince en quince', () => {
+  /*
+   * Aqui se exigia 2026-02-04, o sea quince en quince. La quincena comercial
+   * de Credisur son DOS SEMANAS: catorce dias. Lo vigila
+   * `common/la-quincena-son-dos-semanas.spec.ts`.
+   */
+  it('QUINCENAL avanza de catorce en catorce, que son dos semanas', () => {
     expect(
       dia(calcularFechaVencimiento(lunes, 3, FrecuenciaPago.QUINCENAL)),
-    ).toBe('2026-02-04');
+    ).toBe('2026-02-02');
   });
 });
 
