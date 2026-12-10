@@ -58,6 +58,8 @@ import { formatBogotaOffsetIso } from '../utils/date-utils';
 import { RequestConUsuario } from '../common/types';
 import { UpdateLoanDto } from './dto/update-loan.dto';
 import { SimularCreditoDto } from './dto/simular-credito.dto';
+import { ConfirmarCorreccionArticuloHistoricoDto, SimularCorreccionArticuloHistoricoDto } from './dto/corregir-articulo-historico.dto';
+import { corregirArticuloHistorico } from './correccion-articulo-historico';
 
 @ApiTags('loans')
 @ApiBearerAuth(SWAGGER_JWT_AUTH)
@@ -754,6 +756,23 @@ export class LoansController {
   @ApiOperation({ summary: 'Previsualizar cambios en las cuotas de un crédito existente' })
   async simularEdicion(@Param('id') id: string, @Body() cambios: UpdateLoanDto) {
     return this.loansService.simularEdicion(id, cambios);
+  }
+
+  @Post(':id/correccion-articulo-historico/simular')
+  @Roles(RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Comparar importes de un crédito de artículo histórico sin modificarlo' })
+  simularCorreccionArticulo(@Param('id') id: string,
+    @Body() datos: SimularCorreccionArticuloHistoricoDto, @Request() req: RequestConUsuario) {
+    return corregirArticuloHistorico(this.prisma, id, req.user, datos);
+  }
+
+  @Patch(':id/correccion-articulo-historico')
+  @Roles(RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR)
+  @ApiOperation({ summary: 'Confirmar una corrección histórica simulada y registrar su motivo' })
+  confirmarCorreccionArticulo(@Param('id') id: string,
+    @Body() datos: ConfirmarCorreccionArticuloHistoricoDto, @Request() req: RequestConUsuario) {
+    return corregirArticuloHistorico(this.prisma, id, req.user, datos, datos);
   }
 
   @Patch(':id')
