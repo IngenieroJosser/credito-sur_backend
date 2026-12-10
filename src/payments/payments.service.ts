@@ -34,6 +34,7 @@ import {
 } from '../templates/exports/historial-pagos.template';
 import { CloudinaryService } from '../upload/cloudinary.service';
 import {
+  formatBogotaFecha,
   formatBogotaOffsetIso,
   getBogotaDayKey,
   getBogotaStartEndOfDayFromKey,
@@ -924,6 +925,64 @@ export class PaymentsService {
    * Es tambien la proteccion contra el doble clic: el segundo envio llega con un
    * numero de cuota que ya avanzo.
    */
+  /**
+   * La fecha efectiva de un pago no puede estar en el futuro ni antes del credito.
+   *
+   * ── Lo que pasaba ──────────────────────────────────────────────────────────
+   *
+   * `fechaPago` lo valida el DTO con `@IsDateString()` y nada mas. Comprobado
+   * contra la API del entorno aislado: un pago con `fechaPago: "2027-06-01"` se
+   * registro sin una sola queja. Ese dinero desaparece del recaudo de hoy y
+   * reaparece en un reporte de dentro de seis meses, porque los reportes y el
+   * dashboard filtran por `fechaPago` -no por `creadoEn`-, que es lo correcto.
+   *
+   * ── Por que hace falta en el servidor y no en la pantalla ──────────────────
+   *
+   * En Credisur hay operaciones que se hacen un dia y se registran al
+   * siguiente, asi que la fecha efectiva TIENE que poder ser anterior a la de
+   * registro: eso se permite. Lo que no existe es cobrar dinero que todavia no
+   * se ha recibido, ni recibirlo antes de que el credito existiera.
+   *
+   * El cobrador sin señal tampoco teclea esta fecha: se le estampa la del
+   * momento en que recibio el dinero, que siempre cae dentro de la ventana.
+   */
+  protected validarFechaEfectiva(
+    fechaEfectiva: Date,
+    prestamo: { fechaInicio?: Date | null; numeroPrestamo?: string },
+    rawFechaPago: string,
+  ) {
+    if (!rawFechaPago) return;
+
+    if (Number.isNaN(fechaEfectiva.getTime())) {
+      throw new BadRequestException(
+        `La fecha del pago no se entiende: "${rawFechaPago}".`,
+      );
+    }
+
+    const { endDate: finDeHoy } = getBogotaStartEndOfDayFromKey(
+      getBogotaDayKey(new Date()),
+    );
+
+    if (fechaEfectiva.getTime() > finDeHoy.getTime()) {
+      throw new BadRequestException(
+        `La fecha del pago (${formatBogotaFecha(fechaEfectiva)}) está en el futuro. ` +
+          'Un pago se registra el día que se recibió el dinero o después, nunca antes.',
+      );
+    }
+
+    const inicio = prestamo.fechaInicio ? new Date(prestamo.fechaInicio) : null;
+    if (inicio && !Number.isNaN(inicio.getTime())) {
+      const { startDate: inicioDelDiaDelCredito } =
+        getBogotaStartEndOfDayFromKey(getBogotaDayKey(inicio));
+      if (fechaEfectiva.getTime() < inicioDelDiaDelCredito.getTime()) {
+        throw new BadRequestException(
+          `La fecha del pago (${formatBogotaFecha(fechaEfectiva)}) es anterior al inicio del crédito ` +
+            `(${formatBogotaFecha(inicio)}). Revise la fecha antes de registrarlo.`,
+        );
+      }
+    }
+  }
+
   private validatePagoIntentAgainstCurrentCuota(
     paymentDto: CreatePaymentDto,
     prestamoActual: PrestamoParaCobrar,
@@ -1178,6 +1237,8 @@ export class PaymentsService {
       }
       return new Date(rawFechaPago);
     })();
+
+    this.validarFechaEfectiva(fechaPagoBogota, prestamo, rawFechaPago);
 
     // Si es TRANSFERENCIA, se crea una aprobación pendiente. El pago NO afecta el crédito
     // hasta que sea aprobado en el módulo de Revisiones.
