@@ -644,11 +644,28 @@ function formulaMovimientoArticulo(
   );
 }
 
+/**
+ * Cuando no se sabe cuanto lleva abonado un credito historico.
+ *
+ * ── Por que no se compara con "" ────────────────────────────────────────────
+ *
+ * Aqui decia `abonado=""`. En Excel `0=""` es FALSO, pero en LibreOffice (que
+ * es con lo que se recalculan estos libros, y lo que uso quien armo el archivo
+ * original) `0=""` es VERDADERO. Resultado medido sobre
+ * `Credisur datos originales plantilla unificada.xlsx`: 22 creditos con el
+ * abono escrito explicitamente en CERO se quedaron con el saldo, las cuotas
+ * pagadas y el debe de la cuota EN BLANCO —7 de articulo y 15 de dinero—,
+ * porque la formula leyo ese cero como «no informado».
+ *
+ * «No abono nada» y «no sabemos cuanto abono» son cosas distintas: la primera
+ * es un dato y la segunda un hueco. `ISNUMBER` las separa, y de paso trata
+ * como hueco un texto escrito en la casilla, que antes pasaba por dato.
+ */
 function abonoHistoricoDesconocido(
   colCarga: number,
   colAbonado: number,
 ): string {
-  return `AND(${ref(colCarga)}="HISTORICA",${ref(colAbonado)}="")`;
+  return `AND(${ref(colCarga)}="HISTORICA",NOT(ISNUMBER(${ref(colAbonado)})))`;
 }
 
 function formulaSaldo(
