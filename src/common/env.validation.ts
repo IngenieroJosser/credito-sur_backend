@@ -76,6 +76,16 @@ const ENV_VARS: EnvVar[] = [
     validator: (v) => !isNaN(parseInt(v, 10)) && parseInt(v, 10) > 0,
     validatorMessage: 'Debe ser un número de puerto válido',
   },
+  {
+    key: 'OFFLINE_SYNC_MAX_DAYS',
+    required: false,
+    description:
+      'Días calendario que tiene un cobro sin señal para llegar solo (default: 7). ' +
+      'Pasado el plazo el pago NO se descarta: se rechaza y queda en sync-conflicts ' +
+      'para revisión administrativa.',
+    validator: (v) => !isNaN(parseInt(v, 10)) && parseInt(v, 10) >= 1,
+    validatorMessage: 'Debe ser un número de días mayor o igual a 1',
+  },
 ];
 
 export function validateEnv(): void {

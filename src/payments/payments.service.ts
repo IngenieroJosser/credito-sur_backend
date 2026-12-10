@@ -41,6 +41,11 @@ import {
 } from '../utils/date-utils';
 import { LedgerService } from '../accounting/ledger.service';
 import { esRolDeOficina, resolverOrigenDeGestion } from './origen-de-gestion';
+import {
+  clasificarFechaEfectiva,
+  diasDeVentanaOffline,
+  type ClaseDeFechaEfectiva,
+} from './ventana-de-sincronizacion';
 import { MoraService } from '../loans/mora.service';
 import { createHash, randomUUID } from 'crypto';
 
@@ -926,6 +931,59 @@ export class PaymentsService {
    * numero de cuota que ya avanzo.
    */
   /**
+   * Una operacion de una jornada ya cerrada no se cuela en silencio.
+   *
+   * ── Que se bloquea y que no ────────────────────────────────────────────────
+   *
+   * SOLO el pago con fecha efectiva ANTERIOR a hoy cuya jornada de ruta de ese
+   * dia ya esta cerrada, regularizada o anulada. El pago de hoy sigue entrando
+   * exactamente como hasta ahora.
+   *
+   * Esa frontera no es prudencia: es que hasta ahora NINGUNA pantalla mandaba
+   * `fechaPago`, asi que un pago con fecha anterior no podia existir. Bloquear
+   * solo ese caso tiene alcance cero sobre la operacion diaria, y comprobar la
+   * frecuencia real de pagos sobre jornadas cerradas exigiria consultar la base
+   * desplegada, que esta fuera de limites. No se bloquea lo que no se midio.
+   *
+   * ── Por que remite al cierre pendiente ─────────────────────────────────────
+   *
+   * Porque el procedimiento autorizado ya existe: `origenGestion =
+   * CIERRE_PENDIENTE` sobre una jornada en `PENDIENTE_CIERRE`, con su propia
+   * fecha operativa, su permiso (`assertCanRegisterRegularizedPayment`) y su
+   * rastro. Reabrir una jornada cerrada desde aqui seria inventar un segundo
+   * mecanismo para lo mismo.
+   */
+  private async rechazarSiLaJornadaYaCerro(params: {
+    claseDeFecha: ClaseDeFechaEfectiva;
+    fechaEfectiva: Date;
+    rutaId: string | null;
+    esRegularizacion: boolean;
+  }) {
+    const { claseDeFecha, fechaEfectiva, rutaId, esRegularizacion } = params;
+
+    if (claseDeFecha === 'EN_LINEA' || esRegularizacion || !rutaId) return;
+
+    const fechaOperativa = getBogotaDayKey(fechaEfectiva);
+    const jornada = await this.prisma.rutaJornada.findFirst({
+      where: {
+        rutaId,
+        fechaOperativa,
+        estado: { in: ['CERRADA', 'REGULARIZADA', 'ANULADA'] },
+      },
+      select: { estado: true },
+    });
+
+    if (!jornada) return;
+
+    throw new ConflictException(
+      `La jornada del ${formatBogotaFecha(fechaEfectiva)} de esta ruta ya está ` +
+        `${String(jornada.estado).toLowerCase()}, así que un cobro de ese día no puede ` +
+        'entrar sin más: cambiaría un cierre que ya está hecho. Use el proceso de ' +
+        'cierre pendiente para regularizarlo.',
+    );
+  }
+
+  /**
    * La fecha efectiva de un pago no puede estar en el futuro ni antes del credito.
    *
    * ── Lo que pasaba ──────────────────────────────────────────────────────────
@@ -1239,6 +1297,34 @@ export class PaymentsService {
     })();
 
     this.validarFechaEfectiva(fechaPagoBogota, prestamo, rawFechaPago);
+
+    const claseDeFecha = clasificarFechaEfectiva({
+      rawFechaPago,
+      fechaEfectiva: fechaPagoBogota,
+      rolActor,
+    });
+
+    if (claseDeFecha === 'FUERA_DE_PLAZO') {
+      /*
+       * El pago NO se descarta. Este 400 es la puerta de entrada a revision:
+       * `syncManager` lo considera fallo definitivo, lo manda a
+       * `POST /sync-conflicts/report-failed` con el payload completo y solo
+       * entonces lo borra de la cola del telefono. Queda PENDIENTE para que un
+       * administrador lo resuelva viendo el dinero, el cliente y la fecha.
+       */
+      throw new BadRequestException(
+        `Este cobro se registró el ${formatBogotaFecha(fechaPagoBogota)} y han pasado más de ` +
+          `${diasDeVentanaOffline()} días, así que no puede aplicarse solo. ` +
+          'Queda guardado para que un administrador lo revise y lo autorice.',
+      );
+    }
+
+    await this.rechazarSiLaJornadaYaCerro({
+      claseDeFecha,
+      fechaEfectiva: fechaPagoBogota,
+      rutaId: paymentDto.rutaId || prestamo.rutaId || null,
+      esRegularizacion: paymentDto.origenGestion === 'CIERRE_PENDIENTE',
+    });
 
     // Si es TRANSFERENCIA, se crea una aprobación pendiente. El pago NO afecta el crédito
     // hasta que sea aprobado en el módulo de Revisiones.
