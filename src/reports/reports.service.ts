@@ -1347,7 +1347,7 @@ export class ReportsService {
           fechaPago: true,
           fechaVencimiento: true,
           fechaVencimientoProrroga: true,
-          prestamo: { select: { rutaId: true } },
+          prestamo: { select: { rutaId: true, cargaHistoricaEn: true } },
         },
       }),
       this.cargarNovedadesPorRuta(
@@ -1418,6 +1418,7 @@ export class ReportsService {
         fechaPago: cuota.fechaPago,
         fechaVencimiento: cuota.fechaVencimiento,
         fechaVencimientoProrroga: cuota.fechaVencimientoProrroga,
+        cargaHistoricaEn: cuota.prestamo.cargaHistoricaEn,
         aplicaciones: aplicacionesPorCuota.get(cuota.id) || [],
       });
       cuotasPorRuta.set(rutaIdCuota, lista);

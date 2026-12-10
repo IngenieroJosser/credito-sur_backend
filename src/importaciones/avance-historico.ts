@@ -133,7 +133,21 @@ export function aplicarAvanceHistorico(
     cuota.interesPagado = aplicadoInteres;
     cuota.capitalPagado = aplicadoCapital;
     cuota.estado = aplicadoCuota >= cuota.monto ? 'PAGADA' : 'PARCIAL';
-    cuota.fechaPago = cuota.fechaVencimiento;
+    /*
+     * Aqui se escribia `cuota.fechaPago = cuota.fechaVencimiento`.
+     *
+     * El Excel historico trae UN total abonado, no un historial: la fecha en
+     * que cada cuota se cobro no esta en la fuente. Estampar el vencimiento
+     * inventaba un recaudo el dia que la cuota VENCIA, y el expediente de
+     * cartera vieja mostraba pagos del 7 y del 22 de octubre que nadie
+     * registro. Peor: la fecha informada del ultimo pago se clavaba en la
+     * ultima cuota alcanzada, asi que el historial salia desordenado (la cuota
+     * 16 con fecha anterior a la 13).
+     *
+     * Queda en null. Lo que si sabemos —que el dinero entro antes de que
+     * existiera el sistema— lo dice `Prestamo.cargaHistoricaEn`, que es un
+     * dato real, y es lo que leen los reportes.
+     */
     ultimaCuotaAbonada = cuota;
 
     totalPagado = redondear(totalPagado + aplicadoCuota);

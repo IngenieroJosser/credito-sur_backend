@@ -808,7 +808,11 @@ describe('Avance histórico de créditos importados', () => {
     aplicarAvanceHistorico(plan, 3, 0, fechaUltimoPago);
 
     expect(plan[2].fechaPago).toEqual(fechaUltimoPago);
-    expect(plan[1].fechaPago).toEqual(plan[1].fechaVencimiento);
+    // Aqui se exigia `plan[1].fechaPago === plan[1].fechaVencimiento`, que era
+    // el defecto: el Excel no dice cuando se cobro cada cuota, solo el total y
+    // la fecha del ultimo pago. Lo vigila
+    // `el-avance-historico-no-inventa-fechas.spec.ts`.
+    expect(plan[1].fechaPago).toBeNull();
   });
 
   it('resuelve el estado del préstamo según el saldo y las cuotas vencidas', () => {

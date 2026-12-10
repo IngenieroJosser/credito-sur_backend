@@ -65,6 +65,17 @@ export interface CuotaParaMetaRecaudo {
   montoPagado?: Prisma.Decimal | number | string | null;
   fechaPago?: Date | string | null;
   /**
+   * Cuando el credito se cargo desde cartera vieja, si fue asi.
+   *
+   * Las cuotas importadas no tienen `DetallePago` ni fecha de pago: el Excel
+   * trae un total abonado y no el dia de cada cobro. Pero si sabemos algo
+   * cierto y respaldado por la fuente: ese dinero entro ANTES de que el
+   * sistema existiera. Esta fecha es la del traslado, y es el respaldo que
+   * sustituye a la fecha de vencimiento que antes se estampaba como si fuera
+   * la del cobro.
+   */
+  cargaHistoricaEn?: Date | string | null;
+  /**
    * Lo aplicado a esta cuota, pago a pago, desde `DetallePago`.
    *
    * Se piden las aplicaciones con su fecha, y no un total ya recortado al
@@ -184,8 +195,20 @@ export function pagadoAntesDelPeriodo(
   const pagado = numero(cuota?.montoPagado);
   if (pagado <= 0) return 0;
   const fechaPago = claveDeDiaBogota(cuota?.fechaPago);
-  if (!fechaPago) return 0;
-  return fechaPago < periodo.inicio ? pagado : 0;
+  if (fechaPago) return fechaPago < periodo.inicio ? pagado : 0;
+
+  /*
+   * Cuota importada: no hay detalles ni fecha de cobro, porque el Excel trae
+   * un total y no un historial. Lo que la fuente SI respalda es que el dinero
+   * entro antes del traslado, asi que si el traslado es anterior al periodo,
+   * lo cobrado es anterior al periodo.
+   *
+   * Sin esto, al dejar de inventar la fecha de pago cada cuota ya cobrada de
+   * cartera vieja volveria a entrar entera en la meta del periodo.
+   */
+  const carga = claveDeDiaBogota(cuota?.cargaHistoricaEn);
+  if (carga && carga < periodo.inicio) return pagado;
+  return 0;
 }
 
 /**
