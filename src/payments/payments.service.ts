@@ -247,6 +247,7 @@ export class PaymentsService {
         },
         select: {
           id: true,
+          codigo: true,
           nombre: true,
           saldoActual: true,
           rutaId: true,
@@ -290,6 +291,7 @@ export class PaymentsService {
         },
         select: {
           id: true,
+          codigo: true,
           nombre: true,
           saldoActual: true,
           rutaId: true,
@@ -315,6 +317,7 @@ export class PaymentsService {
       },
       select: {
         id: true,
+        codigo: true,
         nombre: true,
         saldoActual: true,
         rutaId: true,
@@ -1838,12 +1841,12 @@ export class PaymentsService {
         });
 
         // Asiento contable de Partida Doble
-        // Débito: 1.2.1 Caja Ruta (+montoTotal) | Crédito: 1.3.1 Cartera + 3.1 Interés + 3.2 Mora
+        // Débito en la cuenta de la caja que recibe; crédito a Cartera, interés y mora.
         // LedgerService actualiza saldoActual de la caja en la misma transacción (cajaDelta=+montoTotal)
         await this.ledgerService.registrarPago(
           {
             pagoId: pago.id,
-            cajaRutaId: cajaIngreso.id,
+            cajaReceptora: cajaIngreso,
             montoCapital: capitalTotalFinalActual,
             montoInteres: interesTotalFinalActual,
             montoMora: moraTotalFinalActual,
@@ -2748,8 +2751,6 @@ export class PaymentsService {
       const pago = await tx.pago.findUnique({
         where: { id: pagoId },
         include: {
-          detalles: true,
-          prestamo: true,
           cliente: { select: { nombres: true, apellidos: true } },
         },
       });
@@ -2767,6 +2768,13 @@ export class PaymentsService {
       }
 
       await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${pago.prestamoId} FOR UPDATE`;
+      const prestamo = await tx.prestamo.findUnique({ where: { id: pago.prestamoId } });
+      if (!prestamo) throw new NotFoundException('Préstamo no encontrado');
+      if (pago.tipoRegistro === 'ABONO' && Number(prestamo.interesCondonado) > 0) {
+        throw new ConflictException(
+          'Este abono puede incluir interés condonado. Concilie su aplicación antes de reversarlo.',
+        );
+      }
 
       const detalles = await tx.detallePago.findMany({
         where: { pagoId: pago.id },
@@ -2791,6 +2799,36 @@ export class PaymentsService {
         (s: number, d) => s + Number(d.montoInteresMora || 0),
         0,
       );
+      if (montoTotal <= 0 || capitalTotal + interesTotal + moraTotal !== montoTotal ||
+          detalles.reduce((s, d) => s + Number(d.monto), 0) !== montoTotal ||
+          Number(prestamo.totalPagado) < montoTotal || Number(prestamo.capitalPagado) < capitalTotal ||
+          Number(prestamo.interesPagado) < interesTotal || Number(prestamo.interesMoraPagado) < moraTotal) {
+        throw new ConflictException('El pago no concilia con los acumulados vigentes del crédito.');
+      }
+      const originalTransaccion = await tx.transaccion.findFirst({
+        where: { tipoReferencia: 'PAGO', referenciaId: pago.numeroPago },
+      });
+      const originalEntry = await tx.journalEntry.findFirst({
+        where: { referenceType: 'PAGO', referenceId: pago.id },
+        include: { lines: true },
+      });
+      if (!originalEntry && !originalTransaccion) {
+        throw new ConflictException('No se encontró el soporte contable del pago.');
+      }
+      if (originalTransaccion && Number(originalTransaccion.monto) !== montoTotal) {
+        throw new ConflictException('El movimiento original no coincide con el importe del pago.');
+      }
+      if (originalEntry) {
+        const debitos = originalEntry.lines.reduce((s, l) => s + Number(l.debitAmount ?? 0), 0);
+        const creditos = originalEntry.lines.reduce((s, l) => s + Number(l.creditAmount ?? 0), 0);
+        const entradaCaja = originalEntry.lines.filter(l => l.cajaId).reduce(
+          (s, l) => s + Number(l.debitAmount ?? 0) - Number(l.creditAmount ?? 0), 0,
+        );
+        if (debitos !== creditos || entradaCaja !== montoTotal ||
+            (originalTransaccion && originalEntry.lines.some(l => l.cajaId && l.cajaId !== originalTransaccion.cajaId))) {
+          throw new ConflictException('El asiento original y la caja receptora no concilian con el pago.');
+        }
+      }
 
       for (const detalle of detalles) {
         await tx.$queryRaw`SELECT id FROM "cuotas" WHERE id = ${detalle.cuotaId} FOR UPDATE`;
@@ -2800,10 +2838,10 @@ export class PaymentsService {
         if (!cuota)
           throw new NotFoundException(`Cuota ${detalle.cuotaId} no encontrada`);
 
-        const nextPaid = Math.max(
-          0,
-          Number(cuota.montoPagado || 0) - Number(detalle.monto || 0),
-        );
+        const nextPaid = Number(cuota.montoPagado) - Number(detalle.monto);
+        if (cuota.prestamoId !== pago.prestamoId || nextPaid < 0) {
+          throw new ConflictException('El detalle no coincide con el monto aplicado a la cuota.');
+        }
         const nextState = this.getCuotaStateAfterRevert(cuota, nextPaid);
         await tx.cuota.update({
           where: { id: cuota.id },
@@ -2819,11 +2857,11 @@ export class PaymentsService {
         where: { prestamoId: pago.prestamoId, estado: EstadoCuota.VENCIDA },
       });
       const saldoDespues =
-        Number(pago.prestamo.saldoPendiente || 0) + montoTotal;
+        Number(prestamo.saldoPendiente) + montoTotal;
       const estadoDespues =
-        pago.prestamo.estado === EstadoPrestamo.INCUMPLIDO ||
-        pago.prestamo.estado === EstadoPrestamo.PERDIDA
-          ? pago.prestamo.estado
+        prestamo.estado === EstadoPrestamo.INCUMPLIDO ||
+        prestamo.estado === EstadoPrestamo.PERDIDA
+          ? prestamo.estado
           : cuotasVencidas > 0
             ? EstadoPrestamo.EN_MORA
             : EstadoPrestamo.ACTIVO;
@@ -2831,22 +2869,10 @@ export class PaymentsService {
       await tx.prestamo.update({
         where: { id: pago.prestamoId },
         data: {
-          totalPagado: Math.max(
-            0,
-            Number(pago.prestamo.totalPagado || 0) - montoTotal,
-          ),
-          capitalPagado: Math.max(
-            0,
-            Number(pago.prestamo.capitalPagado || 0) - capitalTotal,
-          ),
-          interesPagado: Math.max(
-            0,
-            Number(pago.prestamo.interesPagado || 0) - interesTotal,
-          ),
-          interesMoraPagado: Math.max(
-            0,
-            Number(pago.prestamo.interesMoraPagado || 0) - moraTotal,
-          ),
+          totalPagado: Number(prestamo.totalPagado) - montoTotal,
+          capitalPagado: Number(prestamo.capitalPagado) - capitalTotal,
+          interesPagado: Number(prestamo.interesPagado) - interesTotal,
+          interesMoraPagado: Number(prestamo.interesMoraPagado) - moraTotal,
           saldoPendiente: saldoDespues,
           estado: estadoDespues,
           version: { increment: 1 },
@@ -2854,9 +2880,6 @@ export class PaymentsService {
         },
       });
 
-      const originalTransaccion = await tx.transaccion.findFirst({
-        where: { tipoReferencia: 'PAGO', referenciaId: pago.numeroPago },
-      });
       if (originalTransaccion) {
         await tx.transaccion.create({
           data: {
@@ -2875,10 +2898,6 @@ export class PaymentsService {
         });
       }
 
-      const originalEntry = await tx.journalEntry.findFirst({
-        where: { referenceType: 'PAGO', referenceId: pago.id },
-        include: { lines: true },
-      });
       if (originalEntry) {
         await tx.journalEntry.create({
           data: {

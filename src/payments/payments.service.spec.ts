@@ -86,6 +86,7 @@ const mockNotificacionesGateway = {
 
 const mockLedgerService = {
   registrarPago: jest.fn().mockResolvedValue(undefined),
+  aplicarDeltaCajaSeguro: jest.fn().mockResolvedValue(undefined),
 };
 
 const mockMoraService = {
@@ -292,6 +293,55 @@ describe('PaymentsService', () => {
   // ── Instanciación ──────────────────────────
   it('debería instanciarse correctamente', () => {
     expect(service).toBeDefined();
+  });
+
+  describe('reversa administrativa', () => {
+    function prepararReversa(soporte: boolean) {
+      const pago = { id: 'pago', prestamoId: 'credito', numeroPago: 'PAG-1', montoTotal: 1000, cobradorId: 'admin' };
+      const cuota = { id: 'cuota', prestamoId: 'credito', monto: 2000, montoPagado: 2000 };
+      return {
+        $queryRaw: jest.fn(),
+        pago: { findUnique: jest.fn().mockResolvedValue(pago), delete: jest.fn() },
+        prestamo: {
+          findUnique: jest.fn().mockResolvedValue({
+            saldoPendiente: 3000, totalPagado: 2000, capitalPagado: 2000,
+            interesPagado: 0, interesMoraPagado: 0, estado: EstadoPrestamo.ACTIVO,
+          }),
+          update: jest.fn(),
+        },
+        cuota: { findUnique: jest.fn().mockResolvedValue(cuota), count: jest.fn().mockResolvedValue(0), update: jest.fn() },
+        detallePago: { findMany: jest.fn().mockResolvedValue([
+          { cuotaId: 'cuota', monto: 1000, montoCapital: 1000, montoInteres: 0, montoInteresMora: 0 },
+        ]), deleteMany: jest.fn() },
+        transaccion: {
+          findFirst: jest.fn().mockResolvedValue(soporte ? { cajaId: 'oficina', monto: 1000 } : null),
+          create: jest.fn(),
+        },
+        journalEntry: { findFirst: jest.fn().mockResolvedValue(null) },
+        recibo: { deleteMany: jest.fn() },
+        multimedia: { deleteMany: jest.fn() },
+      };
+    }
+
+    it('rechaza un reverso sin asiento ni movimiento original sin cambiar el crédito', async () => {
+      const tx = prepararReversa(false);
+      await createModule({ $transaction: (cb: (t: typeof tx) => unknown) => cb(tx) });
+      await expect(service.revertPaymentForRepair({ pagoId: 'pago', confirmPagoId: 'pago' })).rejects.toThrow('soporte contable');
+      expect(tx.prestamo.update).not.toHaveBeenCalled();
+      expect(tx.cuota.update).not.toHaveBeenCalled();
+      expect(tx.pago.delete).not.toHaveBeenCalled();
+    });
+
+    it('lee los acumulados con el préstamo bloqueado y deja aplicado el otro pago', async () => {
+      const tx = prepararReversa(true);
+      await createModule({ $transaction: (cb: (t: typeof tx) => unknown) => cb(tx) });
+      await service.revertPaymentForRepair({ pagoId: 'pago', confirmPagoId: 'pago' });
+      expect(tx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(tx.prestamo.findUnique.mock.invocationCallOrder[0]);
+      expect(tx.prestamo.update).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ totalPagado: 1000, capitalPagado: 1000, saldoPendiente: 4000 }),
+      }));
+      expect(mockLedgerService.aplicarDeltaCajaSeguro).toHaveBeenCalledWith(tx, 'oficina', -1000);
+    });
   });
 
   describe('isDomingoBogota', () => {
@@ -1106,7 +1156,7 @@ describe('PaymentsService', () => {
       expect(mockLedgerService.registrarPago).toHaveBeenCalledWith(
         expect.objectContaining({
           createdBy: 'admin-1',
-          cajaRutaId: 'caja-1',
+          cajaReceptora: expect.objectContaining({ id: 'caja-1' }),
         }),
         expect.anything(),
       );

@@ -86,12 +86,29 @@ describe('LedgerService article sales', () => {
 });
 
 describe('LedgerService payments', () => {
+  it.each([
+    ['CAJA-OFICINA', 'PRINCIPAL', 'EFECTIVO', '1.1.1'],
+    ['CAJA-BANCO', 'PRINCIPAL', 'TRANSFERENCIA', '1.1.2'],
+    ['CAJA-DE-RUTA', 'RUTA', 'TRANSFERENCIA', '1.2.1.T'],
+  ] as const)('debita la cuenta de la caja receptora %s', async (codigo, tipo, metodoPago, cuenta) => {
+    const { service, prisma } = makeService();
+    await service.registrarPago({
+      pagoId: 'pago-1', cajaReceptora: { id: 'receptora', tipo, codigo },
+      montoCapital: 900, montoInteres: 100, montoMora: 0, metodoPago, createdBy: 'admin-1',
+    });
+    const asiento = prisma._tx.journalEntry.create.mock.calls[0][0].data;
+    expect(asiento.lines.create[0]).toMatchObject({ accountCode: cuenta, cajaId: 'receptora', debitAmount: 1000 });
+    expect(prisma._tx.caja.update).toHaveBeenCalledWith({
+      where: { id: 'receptora' }, data: { saldoActual: { increment: 1000 } },
+    });
+  });
+
   it('registra pagos sin línea de cartera cuando el abono no amortiza capital', async () => {
     const { service, prisma } = makeService();
 
     await service.registrarPago({
       pagoId: 'pago-solo-interes',
-      cajaRutaId: 'caja-ruta',
+      cajaReceptora: { id: 'caja-ruta', tipo: 'RUTA', codigo: 'CAJA-RUTA' },
       montoCapital: 0,
       montoInteres: 1000,
       montoMora: 0,

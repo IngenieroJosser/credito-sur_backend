@@ -6,7 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
-import { Prisma, ReferenceTypeContable } from '@prisma/client';
+import { Caja, MetodoPago, Prisma, ReferenceTypeContable, TipoCaja } from '@prisma/client';
 
 // Definición local del enum para desacoplar del re-export del cliente generado
 /**
@@ -53,11 +53,11 @@ export interface RegistrarAsientoDto {
 
 export interface RegistrarPagoParams {
   pagoId: string;
-  cajaRutaId: string;
+  cajaReceptora: Pick<Caja, 'id' | 'codigo' | 'tipo'>;
   montoCapital: number;
   montoInteres: number;
   montoMora: number;
-  metodoPago: string; // 'EFECTIVO' | 'TRANSFERENCIA'
+  metodoPago: MetodoPago;
   createdBy: string;
 }
 
@@ -414,15 +414,18 @@ export class LedgerService {
   async registrarPago(params: RegistrarPagoParams, tx?: TransaccionPrisma) {
     const montoTotal =
       params.montoCapital + params.montoInteres + params.montoMora;
-    const accountCodeCaja =
-      params.metodoPago === 'TRANSFERENCIA' ? '1.2.1.T' : '1.2.1.E';
+    const caja = params.cajaReceptora;
+    const accountCodeCaja = caja.codigo === 'CAJA-BANCO' ? '1.1.2'
+      : caja.tipo === TipoCaja.RUTA
+        ? params.metodoPago === MetodoPago.TRANSFERENCIA ? '1.2.1.T' : '1.2.1.E'
+        : '1.1.1';
 
     const lines: JournalLineDto[] = [
       {
         accountCode: accountCodeCaja,
         debitAmount: montoTotal,
-        cajaId: params.cajaRutaId,
-        cajaDelta: +montoTotal, // la caja de ruta RECIBE dinero
+        cajaId: caja.id,
+        cajaDelta: montoTotal,
       },
     ];
 
