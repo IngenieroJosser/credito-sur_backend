@@ -1,6 +1,11 @@
 import * as ExcelJS from 'exceljs';
 import { createHash } from 'node:crypto';
-import { claveClienteParaImportar, esMarcadorDeCedula, esReferenciaClienteRegistrado, esReferenciaHistoricaCliente } from '../cedula-provisional';
+import {
+  claveClienteParaImportar,
+  esMarcadorDeCedula,
+  esReferenciaClienteRegistrado,
+  esReferenciaHistoricaCliente,
+} from '../cedula-provisional';
 import {
   ResultadoValidacion,
   ErrorValidacion,
@@ -12,7 +17,10 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { FrecuenciaPago } from '@prisma/client';
 import { loadWorkbookFromBuffer } from './xlsx-workbook.loader';
-import { esCodigoArticuloHistorico, leerModoHistorico } from './control-historico-xlsx';
+import {
+  esCodigoArticuloHistorico,
+  leerModoHistorico,
+} from './control-historico-xlsx';
 import {
   leerFecha,
   leerNumero,
@@ -91,17 +99,29 @@ const aPesos = (valor: number | null): number | null =>
   valor === null || !Number.isFinite(valor) ? valor : Math.trunc(valor);
 
 export class ClientesCreditosParser {
-  constructor(private readonly prisma: Pick<PrismaService, 'ruta' | 'cliente' | 'producto' | 'prestamo' | 'pago' | 'caja'>) {}
+  constructor(
+    private readonly prisma: Pick<
+      PrismaService,
+      'ruta' | 'cliente' | 'producto' | 'prestamo' | 'pago' | 'caja'
+    >,
+  ) {}
 
   async parseAndValidate(
     buffer: Buffer,
     fileName: string,
   ): Promise<ResultadoValidacion> {
-    return this.validarLibro(await loadWorkbookFromBuffer(buffer), buffer, fileName);
+    return this.validarLibro(
+      await loadWorkbookFromBuffer(buffer),
+      buffer,
+      fileName,
+    );
   }
 
   async validarLibro(
-    workbook: ExcelJS.Workbook, buffer: Buffer, fileName: string, inventarioDelLibro?: ResultadoValidacion,
+    workbook: ExcelJS.Workbook,
+    buffer: Buffer,
+    fileName: string,
+    inventarioDelLibro?: ResultadoValidacion,
   ): Promise<ResultadoValidacion> {
     const capacidad = limiteOficial(workbook);
     const modoHistorico = leerModoHistorico(workbook);
@@ -263,7 +283,8 @@ export class ClientesCreditosParser {
     const catalogoDelLibro = new Set<string>();
     const hojaInventario = modoHistorico && workbook.getWorksheet('Artículos');
     if (hojaInventario) {
-      const columnaCodigo = construirMapaColumnas(hojaInventario).indice('Código');
+      const columnaCodigo =
+        construirMapaColumnas(hojaInventario).indice('Código');
       hojaInventario.eachRow((r, n) => {
         const codigo = leerTextoMayus(celda(r, columnaCodigo));
         if (n >= FILA_INICIO_DATOS && codigo) catalogoDelLibro.add(codigo);
@@ -276,25 +297,33 @@ export class ClientesCreditosParser {
     const stockPorCodigo = new Map<string, number>();
     productosBd.forEach((p) => {
       const codigo = String(p.codigo).trim().toUpperCase();
-      if (inventarioDelLibro) stockPorCodigo.set(codigo, p.activo ? p.stock : 0);
+      if (inventarioDelLibro)
+        stockPorCodigo.set(codigo, p.activo ? p.stock : 0);
       (p.precios ?? []).forEach((precio) => {
         const llave = `${codigo}|${Number(precio.meses)}`;
         plazosExistentes.add(llave);
-        if (precio.activo !== false) preciosPorPlazo.set(llave, Number(precio.precio) || 0);
+        if (precio.activo !== false)
+          preciosPorPlazo.set(llave, Number(precio.precio) || 0);
       });
     });
     const actualizables = new Set<string>();
     for (const articulo of inventarioDelLibro?.articulos ?? []) {
       if (!articulo.yaExiste || articulo.esActualizacion) {
         productosEnBd.set(articulo.codigo, articulo.nombre);
-        stockPorCodigo.set(articulo.codigo, articulo.activo === 'NO' ? 0 : articulo.stock);
+        stockPorCodigo.set(
+          articulo.codigo,
+          articulo.activo === 'NO' ? 0 : articulo.stock,
+        );
       }
       if (articulo.esActualizacion) actualizables.add(articulo.codigo);
     }
     for (const precio of inventarioDelLibro?.precios ?? []) {
       if (precio.meses === null || precio.precio === null) continue;
       const llave = `${precio.codigoProducto}|${precio.meses}`;
-      if (actualizables.has(precio.codigoProducto) || !plazosExistentes.has(llave)) {
+      if (
+        actualizables.has(precio.codigoProducto) ||
+        !plazosExistentes.has(llave)
+      ) {
         if (precio.activo === 'NO') preciosPorPlazo.delete(llave);
         else preciosPorPlazo.set(llave, precio.precio);
       }
@@ -414,7 +443,10 @@ export class ClientesCreditosParser {
       });
     }
     let siguienteAmarre = 1;
-    const huellaAmarre = createHash('sha256').update(buffer).digest('hex').slice(0, 10);
+    const huellaAmarre = createHash('sha256')
+      .update(buffer)
+      .digest('hex')
+      .slice(0, 10);
 
     hojaClientes.eachRow((row, rowNumber) => {
       if (rowNumber < FILA_INICIO_DATOS) return;
@@ -438,18 +470,26 @@ export class ClientesCreditosParser {
       let cc = leerTexto(celda(row, cliCc));
       const tipoCliente = leerTextoNormalizado(celda(row, cliTipoCliente));
       const historico = tipoCliente === 'HISTORICO';
-      const referenciaImportacion = leerTextoMayus(celda(row, cliRefImportacion));
-      const referenciaTecnica = esReferenciaHistoricaCliente(referenciaImportacion);
+      const referenciaImportacion = leerTextoMayus(
+        celda(row, cliRefImportacion),
+      );
+      const referenciaTecnica = esReferenciaHistoricaCliente(
+        referenciaImportacion,
+      );
       if (historico && !cc && referenciaTecnica) cc = referenciaImportacion;
-      const esAmarre = esMarcadorDeCedula(cc) || esReferenciaHistoricaCliente(cc);
+      const esAmarre =
+        esMarcadorDeCedula(cc) || esReferenciaHistoricaCliente(cc);
       if (historico && !cc && !esActualizacion && !referenciaImportacion) {
         while (amarresOcupados.has(String(siguienteAmarre))) siguienteAmarre++;
         if (siguienteAmarre <= 99999) {
           cc = String(siguienteAmarre++);
           amarresOcupados.add(cc);
           advertencias.push({
-            hoja: SHEET_DISPLAY.clientes, fila: rowNumber, campo: 'cc',
-            mensaje: 'Se asignó un amarre técnico para este cliente histórico; no corresponde a una cédula.',
+            hoja: SHEET_DISPLAY.clientes,
+            fila: rowNumber,
+            campo: 'cc',
+            mensaje:
+              'Se asignó un amarre técnico para este cliente histórico; no corresponde a una cédula.',
             valor: cc,
           });
         }
@@ -504,20 +544,43 @@ export class ClientesCreditosParser {
         );
       }
 
-      if (tipoCliente && tipoCliente !== 'HISTORICO' && tipoCliente !== 'OPERATIVO') {
-        addError('tipo_cliente', 'Debe ser HISTORICO u OPERATIVO.', tipoCliente);
+      if (
+        tipoCliente &&
+        tipoCliente !== 'HISTORICO' &&
+        tipoCliente !== 'OPERATIVO'
+      ) {
+        addError(
+          'tipo_cliente',
+          'Debe ser HISTORICO u OPERATIVO.',
+          tipoCliente,
+        );
       }
       if (historico && esActualizacion) {
-        addError('tipo_cliente', 'La captura histórica incompleta solo aplica a clientes nuevos; actualice los existentes desde su ficha.', tipoCliente);
+        addError(
+          'tipo_cliente',
+          'La captura histórica incompleta solo aplica a clientes nuevos; actualice los existentes desde su ficha.',
+          tipoCliente,
+        );
       }
 
       if (referenciaImportacion && (!historico || !referenciaTecnica)) {
-        addError('referencia_importacion', 'Use una referencia histórica válida y única (por ejemplo HIST-LIBRO-001), solo para clientes históricos.', referenciaImportacion);
+        addError(
+          'referencia_importacion',
+          'Use una referencia histórica válida y única (por ejemplo HIST-LIBRO-001), solo para clientes históricos.',
+          referenciaImportacion,
+        );
       }
       if (!codigoImp && cc) {
-        codigoImp = historico && esReferenciaHistoricaCliente(cc)
-          ? 'H-' + createHash('sha256').update(cc.toUpperCase()).digest('hex').slice(0, 18)
-          : historico && esMarcadorDeCedula(cc) ? `H-${huellaAmarre}-${cc}` : `CLI-${cc}`;
+        codigoImp =
+          historico && esReferenciaHistoricaCliente(cc)
+            ? 'H-' +
+              createHash('sha256')
+                .update(cc.toUpperCase())
+                .digest('hex')
+                .slice(0, 18)
+            : historico && esMarcadorDeCedula(cc)
+              ? `H-${huellaAmarre}-${cc}`
+              : `CLI-${cc}`;
       }
 
       if (!codigoImp) {
@@ -605,7 +668,11 @@ export class ClientesCreditosParser {
             cc,
           );
         } else if (!historico && esReferenciaHistoricaCliente(cc)) {
-          addError('cc', 'Una referencia técnica solo identifica clientes históricos.', cc);
+          addError(
+            'cc',
+            'Una referencia técnica solo identifica clientes históricos.',
+            cc,
+          );
         } else if (esActualizacion) {
           // Con ACTUALIZAR hay que encontrar al cliente que ya existe, y a un cliente con
           // cedula provisional no se lo puede encontrar por el numero del archivo: su
@@ -620,8 +687,7 @@ export class ClientesCreditosParser {
             hoja: SHEET_DISPLAY.clientes,
             fila: rowNumber,
             campo: 'cc',
-            mensaje:
-              `"${cc}" es una referencia de importación, no una cédula. El cliente quedará sin documento hasta que se registre el real desde su ficha.`,
+            mensaje: `"${cc}" es una referencia de importación, no una cédula. El cliente quedará sin documento hasta que se registre el real desde su ficha.`,
             valor: cc,
           });
         }
@@ -693,8 +759,11 @@ export class ClientesCreditosParser {
        */
       if (!rutaCodigo && historico) {
         advertencias.push({
-          hoja: SHEET_DISPLAY.clientes, fila: rowNumber, campo: 'ruta_codigo',
-          mensaje: 'Cliente histórico sin ruta; no se confirmarán créditos asociados hasta asignarle una ruta válida.',
+          hoja: SHEET_DISPLAY.clientes,
+          fila: rowNumber,
+          campo: 'ruta_codigo',
+          mensaje:
+            'Cliente histórico sin ruta; no se confirmarán créditos asociados hasta asignarle una ruta válida.',
           valor: null,
         });
       } else if (!rutaCodigo) {
@@ -719,7 +788,8 @@ export class ClientesCreditosParser {
         filasConError++;
         clientesConError++;
       } else {
-        if (esAmarre || esMarcadorDeCedula(cc)) codigoClientePorAmarre.set(cc, codigoImp);
+        if (esAmarre || esMarcadorDeCedula(cc))
+          codigoClientePorAmarre.set(cc, codigoImp);
         if (historico) {
           clientesHistoricos.add(cc);
           if (!rutaCodigo) historicosSinRuta.add(cc);
@@ -792,10 +862,14 @@ export class ClientesCreditosParser {
 
     const avisoClientes = avisarFilasFueraDeRango(
       filasClientes,
-      SHEET_DISPLAY.clientes, workbook,
+      SHEET_DISPLAY.clientes,
+      workbook,
     );
     if (avisoClientes) {
-      (capacidad !== null ? errores : advertencias).push({ hoja: SHEET_DISPLAY.clientes, ...avisoClientes });
+      (capacidad !== null ? errores : advertencias).push({
+        hoja: SHEET_DISPLAY.clientes,
+        ...avisoClientes,
+      });
     }
 
     porHoja[SHEET_DISPLAY.clientes] = {
@@ -817,10 +891,9 @@ export class ClientesCreditosParser {
       const creAccion = colsCre.indice('Acción');
       const creCodigo = colsCre.indice('Código importación');
       const creNumeroManual = colsCre.indice('Número de crédito manual');
-      const creNumeroPrestamo = creNumeroManual || colsCre.indice(
-        'Número de crédito',
-        'Número préstamo',
-      );
+      const creNumeroPrestamo =
+        creNumeroManual ||
+        colsCre.indice('Número de crédito', 'Número préstamo');
       const creCc = colsCre.indice('Cliente / Referencia', 'CC cliente');
       const creTipoPrestamo = colsCre.indice(
         'Tipo de crédito',
@@ -838,7 +911,10 @@ export class ClientesCreditosParser {
       const creTasaInteres = colsCre.indice('Tasa interés');
       const creTasaMora = colsCre.indice('Tasa interés mora');
       const creFrecuencia = colsCre.indice('Frecuencia pago');
-      const creCantidadCuotas = colsCre.indice('Cuotas pactadas', 'Cantidad cuotas');
+      const creCantidadCuotas = colsCre.indice(
+        'Cuotas pactadas',
+        'Cantidad cuotas',
+      );
       const creValorCuotaPactado = colsCre.indice('Valor de cuota pactado');
       const crePlazoMeses = colsCre.indice('Plazo meses');
       const creTipoAmortizacion = colsCre.indice(
@@ -928,7 +1004,9 @@ export class ClientesCreditosParser {
         const accion = leerTextoMayus(celda(row, creAccion)) || 'CREAR';
         const esActualizacion = accion === 'ACTUALIZAR';
         const documentoOReferencia = leerTexto(celda(row, creCc));
-        const ccCliente = esReferenciaHistoricaCliente(documentoOReferencia) ? documentoOReferencia.toUpperCase() : documentoOReferencia;
+        const ccCliente = esReferenciaHistoricaCliente(documentoOReferencia)
+          ? documentoOReferencia.toUpperCase()
+          : documentoOReferencia;
         const tipoPrestamo =
           tipoFijo ?? leerTextoMayus(celda(row, creTipoPrestamo));
         const esArticulo = tipoPrestamo === 'ARTICULO';
@@ -981,9 +1059,15 @@ export class ClientesCreditosParser {
         const celdaNumeroPrestamo = celda(row, creNumeroPrestamo);
         let numeroPrestamo = leerTexto(celdaNumeroPrestamo);
         const codigoAmarre = codigoClientePorAmarre.get(ccCliente);
-        const numeroAutomatico = celdaNumeroPrestamo != null && typeof celdaNumeroPrestamo === 'object' &&
-          ('formula' in celdaNumeroPrestamo || 'sharedFormula' in celdaNumeroPrestamo);
-        if (ccCliente && (!numeroPrestamo || (codigoAmarre && numeroAutomatico))) {
+        const numeroAutomatico =
+          celdaNumeroPrestamo != null &&
+          typeof celdaNumeroPrestamo === 'object' &&
+          ('formula' in celdaNumeroPrestamo ||
+            'sharedFormula' in celdaNumeroPrestamo);
+        if (
+          ccCliente &&
+          (!numeroPrestamo || (codigoAmarre && numeroAutomatico))
+        ) {
           const consecutivo = (creditosPorCliente.get(ccCliente) ?? 0) + 1;
           creditosPorCliente.set(ccCliente, consecutivo);
           numeroPrestamo = `IMP-${codigoAmarre ?? ccCliente}-${consecutivo}`;
@@ -1148,9 +1232,20 @@ export class ClientesCreditosParser {
             'Escriba la cédula del cliente dueño del crédito',
             ccCliente,
           );
-        } else if (!/^\d{6,10}$/.test(ccCliente) &&
-          !(esHistorica && (esMarcadorDeCedula(ccCliente) || esReferenciaHistoricaCliente(ccCliente)) && ccsClientes.has(ccCliente)) &&
-          !(esHistorica && esReferenciaClienteRegistrado(ccCliente) && clientesPorCcBd.has(ccCliente))) {
+        } else if (
+          !/^\d{6,10}$/.test(ccCliente) &&
+          !(
+            esHistorica &&
+            (esMarcadorDeCedula(ccCliente) ||
+              esReferenciaHistoricaCliente(ccCliente)) &&
+            ccsClientes.has(ccCliente)
+          ) &&
+          !(
+            esHistorica &&
+            esReferenciaClienteRegistrado(ccCliente) &&
+            clientesPorCcBd.has(ccCliente)
+          )
+        ) {
           addError(
             'cc_cliente',
             'Debe ser solo dígitos, entre 6 y 10 caracteres',
@@ -1165,10 +1260,21 @@ export class ClientesCreditosParser {
             'El cliente no existe en la hoja Clientes ni en la base de datos',
             ccCliente,
           );
-        } else if (tipoCarga === 'OPERATIVA' && clientesHistoricos.has(ccCliente)) {
-          addError('cc_cliente', 'Verifique primero la ficha del cliente histórico antes de originar un crédito operativo.', ccCliente);
+        } else if (
+          tipoCarga === 'OPERATIVA' &&
+          clientesHistoricos.has(ccCliente)
+        ) {
+          addError(
+            'cc_cliente',
+            'Verifique primero la ficha del cliente histórico antes de originar un crédito operativo.',
+            ccCliente,
+          );
         } else if (historicosSinRuta.has(ccCliente)) {
-          addError('cc_cliente', 'Asigne una ruta al cliente histórico antes de confirmar este crédito.', ccCliente);
+          addError(
+            'cc_cliente',
+            'Asigne una ruta al cliente histórico antes de confirmar este crédito.',
+            ccCliente,
+          );
         } else if (!ccsClientes.has(ccCliente) && ccsSinRutaBd.has(ccCliente)) {
           addError(
             'cc_cliente',
@@ -1197,13 +1303,25 @@ export class ClientesCreditosParser {
                 : 'Es requerido para créditos de ARTICULO',
               productoCodigo,
             );
-          } else if (!productosEnBd.has(productoCodigo) &&
-            !(modoHistorico && esHistorica && (catalogoDelLibro.has(productoCodigo) || esCodigoArticuloHistorico(productoCodigo))) &&
+          } else if (
+            !productosEnBd.has(productoCodigo) &&
+            !(
+              modoHistorico &&
+              esHistorica &&
+              (catalogoDelLibro.has(productoCodigo) ||
+                esCodigoArticuloHistorico(productoCodigo))
+            ) &&
             // En el libro integral (inventarioDelLibro) se admiten referencias ART-HIST-*
             // para créditos históricos cuyos artículos no tenían código comercial.
             // La autorización requiere todas las condiciones: libro integral, crédito
             // histórico sin afectación de caja y formato de referencia de historial.
-            !(inventarioDelLibro && esHistorica && descontarCaja === 'NO' && esCodigoArticuloHistorico(productoCodigo))) {
+            !(
+              inventarioDelLibro &&
+              esHistorica &&
+              descontarCaja === 'NO' &&
+              esCodigoArticuloHistorico(productoCodigo)
+            )
+          ) {
             addError(
               'producto_codigo',
               'El producto no existe en la base de datos (importe primero el inventario)',
@@ -1218,31 +1336,117 @@ export class ClientesCreditosParser {
         let inicialCubreElPrecio = false;
 
         if (esHistorica && esArticulo) {
-          if (precioPactado !== null && (!Number.isSafeInteger(precioPactado) || precioPactado <= 0)) {
-            addError('precio_total_pactado', 'Indique el precio pactado en pesos enteros, mayor a cero.', precioPactado);
-          } else if (precioPactado !== null && cuotaInicial !== null && cuotaInicial >= 0) {
+          if (
+            precioPactado !== null &&
+            (!Number.isSafeInteger(precioPactado) || precioPactado <= 0)
+          ) {
+            addError(
+              'precio_total_pactado',
+              'Indique el precio pactado en pesos enteros, mayor a cero.',
+              precioPactado,
+            );
+          } else if (
+            precioPactado !== null &&
+            cuotaInicial !== null &&
+            cuotaInicial >= 0
+          ) {
             const financiado = precioPactado - cuotaInicial;
             if (financiado <= 0) {
               inicialCubreElPrecio = true;
-              addError('cuota_inicial', 'La inicial cubre o supera el precio pactado: no queda capital por financiar.', cuotaInicial);
-            } else if (creMontoFinanciado && monto !== null && monto !== financiado) {
-              addError('monto', 'El total financiado debe coincidir con el precio total pactado menos la cuota inicial.', monto);
-            } else if (!creMontoFinanciado && monto !== null && monto !== financiado && monto !== precioPactado) {
-              addError('monto', 'El monto de la plantilla anterior no coincide con el precio pactado ni con el total financiado.', monto);
+              addError(
+                'cuota_inicial',
+                'La inicial cubre o supera el precio pactado: no queda capital por financiar.',
+                cuotaInicial,
+              );
+            } else if (
+              creMontoFinanciado &&
+              monto !== null &&
+              monto !== financiado
+            ) {
+              addError(
+                'monto',
+                'El total financiado debe coincidir con el precio total pactado menos la cuota inicial.',
+                monto,
+              );
+            } else if (
+              !creMontoFinanciado &&
+              monto !== null &&
+              monto !== financiado &&
+              monto !== precioPactado
+            ) {
+              addError(
+                'monto',
+                'El monto de la plantilla anterior no coincide con el precio pactado ni con el total financiado.',
+                monto,
+              );
             } else {
               montoEfectivo = financiado;
               if (!creMontoFinanciado || monto === null) {
-                addAdver('monto', 'Total financiado deducido del precio pactado menos la inicial, sin usar el precio del catálogo.', financiado);
+                addAdver(
+                  'monto',
+                  'Total financiado deducido del precio pactado menos la inicial, sin usar el precio del catálogo.',
+                  financiado,
+                );
               }
             }
           } else if (monto === null) {
-            addError('precio_total_pactado', 'Un crédito histórico necesita el total financiado o el precio pactado y la inicial. No se usa el precio actual del catálogo.', null);
-          } else if (!creMontoFinanciado && cuotaInicial !== 0) {
-            addError('monto', 'Confirme si el Monto de la plantilla anterior era precio total o valor financiado. Indique el Precio total pactado o use la columna Total financiado de la plantilla nueva.', monto);
+            addError(
+              'precio_total_pactado',
+              'Un crédito histórico necesita el total financiado o el precio pactado y la inicial. No se usa el precio actual del catálogo.',
+              null,
+            );
+          } else if (cuotaInicial !== null && cuotaInicial > 0) {
+            /*
+             * ── El atajo que estaba aqui ────────────────────────────────────
+             *
+             * La condicion era `!creMontoFinanciado`, o sea: si la hoja traia
+             * el encabezado «Total financiado» en vez del viejo «Monto», el
+             * parser daba por hecho que la cifra ya venia con la inicial
+             * descontada y la usaba tal cual.
+             *
+             * El encabezado no es evidencia. En
+             * `Credisur datos originales plantilla unificada.xlsx`
+             * (sha256 465f684d...a6666) la hoja Inicio, celda A13, dice
+             * literalmente: «Creditos de articulo: se traslado el campo Monto
+             * original sin reinterpretar su significado». La columna se
+             * renombro; el numero de abajo no se toco.
+             *
+             * Y el catalogo del mismo libro apunta al contrario: de los 18
+             * creditos comparables con un precio de catalogo del MISMO plazo y
+             * codigo exacto, en 17 el monto historico esta mas cerca del precio
+             * de venta que de la suma monto+inicial, y en 1 empata. Ninguno
+             * favorece la suma. El caso de referencia, IMP-11811948-1: monto
+             * 1.680.000 contra un precio de catalogo a 8 meses de 1.691.314,
+             * mientras monto+inicial da 1.920.000, que no corresponde a ningun
+             * precio del catalogo en ninguna version del inventario.
+             *
+             * Eso es evidencia auxiliar, no el contrato. Por eso aqui no se
+             * elige la otra interpretacion: se deja de elegir. Con inicial
+             * positiva y sin precio pactado, la fila no se puede importar sin
+             * que alguien diga que significa esa cifra.
+             *
+             * El saldo coincidiendo no sirve para decidirlo: el error suma
+             * +240.000 a la obligacion y el mismo +240.000 entra como abonado,
+             * asi que 1.680.000-1.600.000 y 1.440.000-1.360.000 dan los dos
+             * 80.000.
+             */
+            addError(
+              'precio_total_pactado',
+              'Indique el Precio total de venta pactado. Con una cuota inicial ' +
+                'positiva, una sola cifra no dice si ya tiene la inicial descontada, ' +
+                'y el encabezado de la columna no lo demuestra. No se usa el precio ' +
+                'actual del catalogo.',
+              monto,
+            );
           }
         }
 
-        if (esArticulo && !esHistorica && montoEfectivo === null && productoCodigo) {
+        if (
+          esArticulo &&
+          !esHistorica &&
+          montoEfectivo === null &&
+          productoCodigo
+        ) {
           // Igual que createLoan: lo que se financia es el precio del plazo
           // menos la cuota inicial, no el precio completo.
           const precioPlazo = preciosPorPlazo.get(
@@ -1310,7 +1514,10 @@ export class ClientesCreditosParser {
             leerValorCelda(celda(row, creCuotaInicial)),
           );
         }
-        if (esArticulo && (cuotaInicial === null || (!esHistorica && cuotaInicial === 0))) {
+        if (
+          esArticulo &&
+          (cuotaInicial === null || (!esHistorica && cuotaInicial === 0))
+        ) {
           addError(
             'cuota_inicial',
             esHistorica
@@ -1636,17 +1843,33 @@ export class ClientesCreditosParser {
           );
         }
 
-        const tieneAvanceLegado = (cuotasPagadas !== null && Number.isFinite(cuotasPagadas)) ||
+        const tieneAvanceLegado =
+          (cuotasPagadas !== null && Number.isFinite(cuotasPagadas)) ||
           (abonoAdicional !== null && Number.isFinite(abonoAdicional));
         if (esHistorica && !declaroTotalAbonado && !tieneAvanceLegado) {
-          addError('total_abonado', 'El avance histórico es desconocido. Escriba el total abonado; use 0 solo si se verificó que no hubo abonos.', null);
+          addError(
+            'total_abonado',
+            'El avance histórico es desconocido. Escriba el total abonado; use 0 solo si se verificó que no hubo abonos.',
+            null,
+          );
         }
 
-        if (saldoInformado !== null && (!Number.isSafeInteger(saldoInformado) || saldoInformado < 0)) {
-          addError('saldo_informado', 'Indique el saldo registrado por cartera en pesos enteros, mayor o igual a 0.', leerValorCelda(celda(row, creSaldoInformado)));
+        if (
+          saldoInformado !== null &&
+          (!Number.isSafeInteger(saldoInformado) || saldoInformado < 0)
+        ) {
+          addError(
+            'saldo_informado',
+            'Indique el saldo registrado por cartera en pesos enteros, mayor o igual a 0.',
+            leerValorCelda(celda(row, creSaldoInformado)),
+          );
         }
         if (!esHistorica && saldoInformado !== null) {
-          addError('saldo_informado', 'El saldo informado por cartera solo aplica a créditos históricos.', saldoInformado);
+          addError(
+            'saldo_informado',
+            'El saldo informado por cartera solo aplica a créditos históricos.',
+            saldoInformado,
+          );
         }
         // Aqui iba una advertencia por credito diciendo que moveria caja. Se
         // quito: la vista de impacto que se muestra antes de confirmar ya lo
@@ -1698,9 +1921,19 @@ export class ClientesCreditosParser {
           cantidadCuotas as number,
         );
         const valorCuota = tablaCuotas[0]?.monto ?? 0;
-        if (valorCuotaPactado !== null && (!esArticulo || !esHistorica ||
-          !Number.isSafeInteger(valorCuotaPactado) || valorCuotaPactado <= 0 || valorCuotaPactado !== valorCuota)) {
-          addError('valor_cuota_pactado', `El valor pactado debe corresponder a la primera cuota de un crédito de artículo histórico. Valor calculado: ${valorCuota}. Revise antes de confirmar.`, valorCuotaPactado);
+        if (
+          valorCuotaPactado !== null &&
+          (!esArticulo ||
+            !esHistorica ||
+            !Number.isSafeInteger(valorCuotaPactado) ||
+            valorCuotaPactado <= 0 ||
+            valorCuotaPactado !== valorCuota)
+        ) {
+          addError(
+            'valor_cuota_pactado',
+            `El valor pactado debe corresponder a la primera cuota de un crédito de artículo histórico. Valor calculado: ${valorCuota}. Revise antes de confirmar.`,
+            valorCuotaPactado,
+          );
           filasConError++;
           creditosConError++;
           return;
@@ -1733,8 +1966,16 @@ export class ClientesCreditosParser {
         }
 
         const saldoPendiente = pesos(totalCredito - totalAbonado);
-        if (esHistorica && saldoInformado !== null && saldoInformado !== saldoPendiente) {
-          addError('saldo_informado', `El saldo informado (${saldoInformado}) no coincide con el calculado (${saldoPendiente}). Diferencia: ${saldoPendiente - saldoInformado}. Concilie antes de confirmar.`, saldoInformado);
+        if (
+          esHistorica &&
+          saldoInformado !== null &&
+          saldoInformado !== saldoPendiente
+        ) {
+          addError(
+            'saldo_informado',
+            `El saldo informado (${saldoInformado}) no coincide con el calculado (${saldoPendiente}). Diferencia: ${saldoPendiente - saldoInformado}. Concilie antes de confirmar.`,
+            saldoInformado,
+          );
           filasConError++;
           creditosConError++;
           return;
@@ -1782,9 +2023,16 @@ export class ClientesCreditosParser {
         });
       });
 
-      const avisoCreditos = avisarFilasFueraDeRango(filasCreditos, nombre, workbook);
+      const avisoCreditos = avisarFilasFueraDeRango(
+        filasCreditos,
+        nombre,
+        workbook,
+      );
       if (avisoCreditos) {
-        (capacidad !== null ? errores : advertencias).push({ hoja: nombre, ...avisoCreditos });
+        (capacidad !== null ? errores : advertencias).push({
+          hoja: nombre,
+          ...avisoCreditos,
+        });
       }
 
       porHoja[nombre] = {
@@ -1797,16 +2045,30 @@ export class ClientesCreditosParser {
     // Vista previa del impacto en caja: lo que va a pasar al confirmar, con la
     // cifra y el motivo. Se calcula aquí, con el saldo real del momento, para
     // que el usuario lo vea antes de decidir.
-    const impactoCaja = await this.calcularImpactoCaja(creditosValidar, totalCreditosHistoricos);
+    const impactoCaja = await this.calcularImpactoCaja(
+      creditosValidar,
+      totalCreditosHistoricos,
+    );
     if (inventarioDelLibro) {
       for (const credito of creditosValidar) {
-        if (credito.tipoPrestamo !== 'ARTICULO' || credito.tipoCarga !== 'OPERATIVA' || credito.esActualizacion) continue;
+        if (
+          credito.tipoPrestamo !== 'ARTICULO' ||
+          credito.tipoCarga !== 'OPERATIVA' ||
+          credito.esActualizacion
+        )
+          continue;
         const disponible = stockPorCodigo.get(credito.productoCodigo) ?? 0;
         if (disponible > 0) {
           stockPorCodigo.set(credito.productoCodigo, disponible - 1);
         } else {
-          errores.push({ hoja: credito.hoja, fila: credito.fila, campo: 'stock',
-            mensaje: 'No hay existencias suficientes para entregar este artículo.', valor: credito.productoCodigo });
+          errores.push({
+            hoja: credito.hoja,
+            fila: credito.fila,
+            campo: 'stock',
+            mensaje:
+              'No hay existencias suficientes para entregar este artículo.',
+            valor: credito.productoCodigo,
+          });
         }
       }
     }
@@ -1840,7 +2102,10 @@ export class ClientesCreditosParser {
    */
   // `CreditoImportado` es lo que este metodo recibe de verdad: son los mismos creditos
   // que se metieron en `creditosValidar`. Se reutiliza el tipo del DTO.
-  private async calcularImpactoCaja(creditos: CreditoImportado[], totalHistoricosLeidos = 0) {
+  private async calcularImpactoCaja(
+    creditos: CreditoImportado[],
+    totalHistoricosLeidos = 0,
+  ) {
     const operativos = creditos.filter((c) => c.tipoCarga === 'OPERATIVA');
 
     const movimientos = operativos.map((credito) => {
@@ -1884,7 +2149,10 @@ export class ClientesCreditosParser {
 
     return {
       hayMovimientos: movimientos.length > 0,
-      creditosHistoricos: Math.max(creditos.length - operativos.length, totalHistoricosLeidos),
+      creditosHistoricos: Math.max(
+        creditos.length - operativos.length,
+        totalHistoricosLeidos,
+      ),
       creditosOperativos: operativos.length,
       totalSalida,
       totalEntrada,

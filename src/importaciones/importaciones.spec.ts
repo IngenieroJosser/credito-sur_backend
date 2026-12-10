@@ -290,6 +290,13 @@ async function validarCredito(
 }
 
 /** Datos mínimos de un crédito de artículo; la hoja ya fija el tipo. */
+/*
+ * Una fila historica con inicial positiva necesita su «Precio total pactado»:
+ * sin el, «Total financiado» a secas no dice si la cifra ya trae la inicial
+ * descontada, y el parser ya no lo adivina. 690.000 - 190.000 = 500.000, asi
+ * que el total financiado sigue siendo el mismo de antes y las pruebas que
+ * cuelgan de esta fila siguen midiendo lo suyo.
+ */
 const creditoArticuloMinimo = {
   'Número de crédito manual': 'IMP-ART-1',
   'CC cliente': '12345678',
@@ -299,6 +306,7 @@ const creditoArticuloMinimo = {
   'Fecha crédito': '2026-05-01',
   'Tipo carga': 'HISTORICA',
   'Cuota inicial': 190000,
+  'Precio total pactado': 690000,
   'Total financiado': 500000,
   'Total abonado': 0,
 };
@@ -1656,9 +1664,16 @@ describe('Cuota inicial en créditos de artículo', () => {
     );
   });
 
+  /*
+   * Lo que esta prueba cuida: se financia lo escrito, no el precio del
+   * catalogo. El precio pactado acompaña al monto porque con inicial positiva
+   * el parser ya no adivina si la cifra trae la inicial descontada; 590.000 -
+   * 190.000 = 400.000, asi que las dos columnas cuentan lo mismo.
+   */
   it('respeta el monto escrito a mano por encima del cálculo', async () => {
     const resultado = await validarCreditoArticulo({
       ...creditoArticuloMinimo,
+      'Precio total pactado': 590000,
       'Total financiado': 400000,
       'Cuota inicial': 190000,
     });
@@ -1738,8 +1753,89 @@ describe('Conciliación de cartera histórica', () => {
     ]);
   });
 
+  /*
+   * El caso de referencia del mandato: IMP-11811948-1, TELEVISOR KALLEY 40"
+   * GOOGLE (codigo 152), en la fila 88 de `Credisur datos originales plantilla
+   * unificada.xlsx` (sha256 465f684d...a6666).
+   *
+   * El archivo trae monto 1.680.000, inicial 240.000, abonado 1.600.000, plazo
+   * 8 meses QUINCENAL. La formula S88 usaba L88 tal cual, asi que el sistema
+   * financiaba 1.680.000 en 16 cuotas de 105.000 y derivaba un precio de venta
+   * de 1.920.000, que no corresponde a ningun precio del catalogo. Con el
+   * precio pactado declarado, la lectura correcta son 1.440.000 financiados en
+   * 16 cuotas de 90.000.
+   */
+  describe('el caso IMP-11811948-1', () => {
+    const filaDelTelevisor = {
+      'Número de crédito manual': 'IMP-11811948-1',
+      'CC cliente': '12345678',
+      'Código del artículo': 'CEL-A15',
+      'Plazo meses': 8,
+      'Frecuencia pago': 'QUINCENAL',
+      'Fecha crédito': '2026-04-15',
+      'Fecha primer cobro': '2026-04-25',
+      'Tipo carga': 'HISTORICA',
+      'Cuota inicial': 240000,
+      'Total abonado': 1360000,
+      'Fecha último pago': '2026-10-01',
+    };
+
+    it('con el precio pactado financia 1.440.000 en 16 cuotas de 90.000', async () => {
+      const resultado = await validarCreditoArticulo({
+        ...filaDelTelevisor,
+        'Precio total pactado': 1680000,
+        'Total financiado': 1440000,
+      });
+
+      expect(resultado.errores).toHaveLength(0);
+      const credito = resultado.creditos?.[0];
+      expect(credito?.monto).toBe(1440000);
+      expect(credito?.cantidadCuotas).toBe(16);
+      expect(credito?.valorCuota).toBe(90000);
+      expect(credito?.cuotaInicial).toBe(240000);
+      expect(credito?.saldoPendiente).toBe(80000);
+    });
+
+    it('deduce el financiado del precio pactado sin que lo escriban', async () => {
+      const resultado = await validarCreditoArticulo({
+        ...filaDelTelevisor,
+        'Precio total pactado': 1680000,
+      });
+
+      expect(resultado.errores).toHaveLength(0);
+      expect(resultado.creditos?.[0].monto).toBe(1440000);
+      expect(resultado.creditos?.[0].valorCuota).toBe(90000);
+    });
+
+    it('sin precio pactado no se importa: 1.680.000 a secas es ambiguo', async () => {
+      const resultado = await validarCreditoArticulo({
+        ...filaDelTelevisor,
+        'Total financiado': 1680000,
+      });
+
+      expect(resultado.creditos).toHaveLength(0);
+      expect(resultado.errores).toEqual([
+        expect.objectContaining({
+          campo: 'precio_total_pactado',
+          valor: 1680000,
+        }),
+      ]);
+    });
+
+    it('la lectura vieja daba 105.000 de cuota, que es lo que se corrige', () => {
+      expect(Math.floor(1680000 / 16)).toBe(105000);
+      expect(Math.floor((1680000 - 240000) / 16)).toBe(90000);
+      // El saldo coincide en las dos lecturas, por eso no sirve para decidir.
+      expect(1680000 - 1600000).toBe(1440000 - 1360000);
+    });
+  });
+
   it('no financia un histórico con el precio de catálogo aunque exista un plan', async () => {
-    const { 'Total financiado': _sinMonto, ...resto } = creditoArticuloMinimo;
+    const {
+      'Total financiado': _sinMonto,
+      'Precio total pactado': _sinPrecio,
+      ...resto
+    } = creditoArticuloMinimo;
     const resultado = await validarCreditoArticulo(resto);
     expect(resultado.creditos).toHaveLength(0);
     expect(resultado.errores).toEqual([
@@ -1782,15 +1878,21 @@ describe('Conciliación de cartera histórica', () => {
     ]);
   });
 
-  it('no interpreta el monto ambiguo de una plantilla anterior como valor financiado', async () => {
+  /*
+   * Antes esta prueba renombraba el encabezado a «Monto» para provocar la
+   * ambiguedad, porque el parser solo preguntaba cuando la hoja era de la
+   * plantilla vieja. El encabezado no es evidencia: la hoja Inicio del archivo
+   * original dice que el Monto se trasladó sin reinterpretar su significado.
+   * Ahora la pregunta salta con cualquiera de los dos encabezados, asi que la
+   * fila va tal cual, solo sin el precio pactado.
+   */
+  it('no interpreta un monto historico ambiguo como valor financiado', async () => {
     const plantilla = await plantillaClientesCacheada();
     const archivo = await editarLibro(plantilla.data, (workbook) => {
       const hoja = workbook.getWorksheet('Créditos de artículo')!;
-      hoja.getRow(6).eachCell((celda) => {
-        if (celda.value === 'Total financiado') celda.value = 'Monto';
-      });
-      const { 'Total financiado': monto, ...resto } = creditoArticuloMinimo;
-      escribirFila(hoja, FILA_DATOS, { ...resto, Monto: monto });
+      const { 'Precio total pactado': _sinPrecio, ...resto } =
+        creditoArticuloMinimo;
+      escribirFila(hoja, FILA_DATOS, resto);
     });
     const db = prismaMock({
       clientes: [clienteEnBd],
@@ -1803,8 +1905,8 @@ describe('Conciliación de cartera histórica', () => {
     expect(resultado.creditos).toHaveLength(0);
     expect(resultado.errores).toEqual([
       expect.objectContaining({
-        campo: 'monto',
-        mensaje: expect.stringContaining('plantilla anterior'),
+        campo: 'precio_total_pactado',
+        mensaje: expect.stringContaining('Precio total de venta pactado'),
       }),
     ]);
   });
@@ -2188,6 +2290,7 @@ describe('Plantillas descargadas antes del cambio de nombres', () => {
         'Fecha crédito': '2026-05-01',
         'Tipo carga': 'HISTORICA',
         'Cuota inicial': 190000,
+        'Precio total pactado': 690000,
         'Total financiado': 500000,
         'Total abonado': 0,
       });
