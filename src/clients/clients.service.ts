@@ -13,6 +13,7 @@ import { UpdateClientDto } from './dto/update-client.dto';
 import { PrismaService } from '../prisma/prisma.service';
 import { getBogotaDayKey } from '../utils/date-utils';
 import { calcularDiasMoraCliente } from './dias-mora-cliente';
+import { calcularSituacionFinanciera } from './situacion-financiera-cliente';
 import {
   UMBRALES_DE_MORA,
   bandaDeMora,
@@ -23,7 +24,12 @@ import {
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
 import { ConfiguracionService } from '../configuracion/configuracion.service';
-import { EstadoAprobacion, NivelRiesgo, RolUsuario } from '@prisma/client';
+import {
+  EstadoAprobacion,
+  FrecuenciaPago,
+  NivelRiesgo,
+  RolUsuario,
+} from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { Prisma } from '@prisma/client';
 import { generarPDFClientes } from '../templates/exports/clientes.template';
@@ -304,6 +310,8 @@ export class ClientsService {
       rutaId: _rutaId,
       observaciones: _observaciones,
       archivos,
+      creadoPorId: _creadoPorId,
+      idempotencyKey: _idempotencyKey,
       version: versionBase,
       ...clientData
     } = updateClientDto;
@@ -337,8 +345,16 @@ export class ClientsService {
     // esta ruta de edición de usuario (las escrituras internas del sistema no
     // la tocan, para no generar conflictos falsos).
     const clienteActualizado = await this.prisma.cliente.update({
-      where: { id },
+      where: { id, version: accesible.version, eliminadoEn: null },
       data: { ...clientData, version: { increment: 1 } },
+    }).catch((error: unknown) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+        throw new ConflictException('El cliente cambió durante la edición. Recargue su expediente.');
+      }
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002' && clientData.dni) {
+        throw new ConflictException('Ya existe un cliente con ese documento.');
+      }
+      throw error;
     });
 
     // Si vienen archivos, procesar actualización (incluso si el array está vacío, significa que se eliminaron todos)
@@ -752,6 +768,13 @@ export class ClientsService {
        * y la lista decían cosas distintas.
        */
       bandaMora?: string;
+      /**
+       * Frecuencia de pago de alguno de sus créditos (`DIARIO`, `SEMANAL`,
+       * `QUINCENAL`, `MENSUAL`). Se resuelve con `prestamos.some` para que un
+       * cliente con varios créditos aparezca una sola vez cuando al menos uno
+       * coincide, sin duplicarse ni romper conteos, paginación ni exportes.
+       */
+      frecuencia?: string;
     },
     actor?: { id?: string; rol?: RolUsuario } | null,
   ) {
@@ -771,6 +794,7 @@ export class ClientsService {
         page: pageRaw = 1,
         limit: limitRaw = 100,
         bandaMora,
+        frecuencia,
       } = filters;
 
       // Paginación: tope en 200 para evitar cargar toda la tabla en memoria.
@@ -887,6 +911,27 @@ export class ClientsService {
             activa: true,
           },
         };
+      }
+
+      // Filtro por frecuencia de pago de sus créditos.
+      // `some` (y no `every` ni un filtro en memoria) para que el cliente
+      // aparezca UNA vez cuando al menos uno de sus créditos coincide, aunque
+      // tenga otros con otra frecuencia. Al resolverse en SQL respeta la
+      // paginación, los conteos y los totales, no solo la página visible.
+      if (frecuencia && frecuencia !== '' && frecuencia !== 'all') {
+        const frecuenciaValida = unoDeLosPermitidos(
+          frecuencia,
+          Object.values(FrecuenciaPago),
+        );
+        if (frecuenciaValida) {
+          where.prestamos = {
+            some: { eliminadoEn: null, frecuenciaPago: frecuenciaValida },
+          };
+        } else {
+          this.logger.warn(
+            `Frecuencia de pago inválida recibida: ${frecuencia}`,
+          );
+        }
       }
 
       // Filtro por búsqueda
@@ -1532,14 +1577,17 @@ export class ClientsService {
   ) {
     this.logger.log(`[DEBUG] getClientById called with ID: ${id}`);
     try {
+      const alcance = this.collectorClientScope(actor);
       const cliente = await this.prisma.cliente.findFirst({
         where: {
           id,
           eliminadoEn: null,
-          ...this.collectorClientScope(actor),
+          ...alcance,
         },
         include: {
           asignacionesRuta: {
+            where: { activa: true, ruta: { eliminadoEn: null }, AND: alcance.asignacionesRuta?.some },
+            orderBy: [{ creadoEn: 'asc' }, { id: 'asc' }],
             include: {
               ruta: true,
               cobrador: {
@@ -1653,7 +1701,15 @@ export class ClientsService {
         throw new NotFoundException('Cliente no encontrado');
       }
 
-      return cliente;
+      const hoy = new Date();
+      const creditos = cliente.prestamos ?? [];
+      return {
+        ...cliente,
+        situacionFinanciera: calcularSituacionFinanciera(creditos, hoy),
+        prestamos: creditos.map(credito => ({
+          ...credito, situacionFinanciera: calcularSituacionFinanciera([credito], hoy),
+        })),
+      };
     } catch (error) {
       this.logger.error(`Error getting client ${id}:`, error);
       throw error;
@@ -2306,6 +2362,7 @@ export class ClientsService {
     data: {
       nombres?: string;
       apellidos?: string;
+      dni?: string | null;
       telefono?: string;
       correo?: string;
       direccion?: string;
@@ -2343,6 +2400,29 @@ export class ClientsService {
 
       // Separar archivos de los datos del cliente
       const { archivos, version: _version, ...clientData } = data;
+
+      /*
+       * Corregir el número de documento (por ejemplo, documentos provisionales
+       * de clientes históricos) sigue teniendo que ser único entre los activos.
+       * Si se dejara pasar, el índice único de PostgreSQL reventaría con un
+       * error crudo; aquí se traduce a un mensaje que la empleada de cartera
+       * puede entender y corregir.
+       */
+      if (typeof clientData.dni === 'string') {
+        const dniLimpio = clientData.dni.trim();
+        if (dniLimpio && dniLimpio !== (cliente.dni ?? '')) {
+          const duplicado = await this.prisma.cliente.findFirst({
+            where: { dni: dniLimpio, eliminadoEn: null, NOT: { id } },
+            select: { nombres: true, apellidos: true },
+          });
+          if (duplicado) {
+            throw new ConflictException(
+              `Ya existe un cliente activo con ese número de documento: ${duplicado.nombres} ${duplicado.apellidos}.`,
+            );
+          }
+        }
+        clientData.dni = dniLimpio || null;
+      }
 
       // Actualizar datos básicos del cliente
       await this.prisma.cliente.update({
@@ -2506,7 +2586,12 @@ export class ClientsService {
    */
   async exportarClientes(
     formato: 'excel' | 'pdf',
-    filtros?: { nivelRiesgo?: string; ruta?: string; search?: string },
+    filtros?: {
+      nivelRiesgo?: string;
+      ruta?: string;
+      search?: string;
+      frecuencia?: string;
+    },
   ): Promise<{ data: Buffer; contentType: string; filename: string }> {
     const where: Prisma.ClienteWhereInput = { eliminadoEn: null };
 
@@ -2528,6 +2613,28 @@ export class ClientsService {
     }
     if (filtros?.ruta) {
       where.asignacionesRuta = { some: { rutaId: filtros.ruta, activa: true } };
+    }
+    // Mismo criterio que el listado: `some` para no duplicar clientes que
+    // tengan varios créditos, y para que la exportación coincida con la
+    // lista que el usuario acaba de filtrar en pantalla.
+    if (
+      filtros?.frecuencia &&
+      filtros.frecuencia !== '' &&
+      filtros.frecuencia !== 'all'
+    ) {
+      const frecuenciaValida = unoDeLosPermitidos(
+        filtros.frecuencia,
+        Object.values(FrecuenciaPago),
+      );
+      if (frecuenciaValida) {
+        where.prestamos = {
+          some: { eliminadoEn: null, frecuenciaPago: frecuenciaValida },
+        };
+      } else {
+        this.logger.warn(
+          `Frecuencia de pago invalida en el filtro: ${filtros.frecuencia}`,
+        );
+      }
     }
     if (filtros?.search?.trim()) {
       const s = filtros.search.trim();
@@ -2731,6 +2838,12 @@ export class ClientsService {
 
     const cuotas = prestamos.flatMap((p) => p.cuotas || []);
 
+    // Situación financiera con los conceptos SEPARADOS. El `totalMora` de abajo
+    // suma los intereses moratorios y puede ser $0 con cuotas vencidas: por eso
+    // el saldo vencido, los días de atraso y el riesgo se calculan aparte, con la
+    // misma regla que usa el proceso de mora (fecha efectiva, prórroga incluida).
+    const situacion = calcularSituacionFinanciera(prestamos);
+
     const resumen = {
       totalPrestado: prestamos.reduce(
         (sum: number, p) => sum + Number(p.monto || 0),
@@ -2744,10 +2857,22 @@ export class ClientsService {
         (sum: number, p) => sum + Number(p.montoTotal || 0),
         0,
       ),
+      // Intereses moratorios (NO es la deuda vencida). Se conserva el nombre por
+      // compatibilidad; el saldo exigible va en `saldoVencido`.
       totalMora: cuotas.reduce(
         (sum: number, c) => sum + Number(c.montoInteresMora || 0),
         0,
       ),
+      saldoVencido: situacion.saldoVencido,
+      saldoNoVencido: situacion.saldoNoVencido,
+      interesesMora: situacion.interesesMora,
+      cuotasVencidasPendientes: situacion.cuotasVencidasPendientes,
+      cuotasPagadasConRetraso: situacion.cuotasPagadasConRetraso,
+      diasAtraso: situacion.diasAtraso,
+      vencimientoPendienteMasAntiguo: situacion.vencimientoPendienteMasAntiguo,
+      // Riesgo DERIVADO de las cuotas, no del campo guardado: así no depende de
+      // que el proceso diario de mora ya haya corrido.
+      nivelRiesgoPorDias: situacion.nivelRiesgoPorDias,
       cuotasPendientes: cuotas.filter((c) =>
         ['PENDIENTE', 'PARCIAL', 'VENCIDA', 'PRORROGADA'].includes(
           String(c.estado),

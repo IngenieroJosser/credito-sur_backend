@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import { codigoDeError } from '../common/error.util';
+import { unoDeLosPermitidos } from '../common/texto.util';
 import { cursorDeltaPrestamos } from './cursor-delta-prestamos';
 import { idsParaRecuperacion } from '../common/cursor-delta';
 import {
@@ -31,6 +32,7 @@ import { PushService } from '../push/push.service';
 import { CreateLoanDto, TipoPrestamoDto } from './dto/create-loan.dto';
 import { ConfiguracionService } from '../configuracion/configuracion.service';
 import { UpdateLoanData } from '../common/types';
+import { calcularSituacionFinanciera } from '../clients/situacion-financiera-cliente';
 import { JournalLineDto, LedgerService } from '../accounting/ledger.service';
 import { objetoDeJson, unidadesDeJson } from '../common/json.util';
 import { calcularPrecioDeArticulo } from './articulo-precio';
@@ -45,6 +47,9 @@ import {
 } from '../templates/exports/importables.template';
 import { etiquetaTipoAmortizacion } from '../importaciones/interes-credito';
 import { calcularFechaVencimiento } from './utils/amortizacion.utils';
+import { editarPlanAdministrativo } from './editar-plan-administrativo';
+import type { ConfirmarPlanAdministrativoDto, EditarPlanAdministrativoDto } from './dto/editar-plan-administrativo.dto';
+import type { UsuarioAutenticado } from '../common/types';
 import { createHash, randomUUID } from 'crypto';
 import { ContratoData, generarContratoPDF } from '../templates/exports';
 import {
@@ -1774,6 +1779,12 @@ export class LoansService implements OnModuleInit {
       cursorId?: string;
       hasta?: string;
       ids?: string;
+      /**
+       * Frecuencia de pago del crédito (`DIARIO`, `SEMANAL`, `QUINCENAL`,
+       * `MENSUAL`). Filtra sobre el campo del propio préstamo, así que el
+       * listado, la paginación y el total salen del mismo criterio.
+       */
+      frecuencia?: string;
     },
     actor?: { id?: string; rol?: RolUsuario } | null,
   ) {
@@ -1789,6 +1800,7 @@ export class LoansService implements OnModuleInit {
         limit: limitRaw = 8,
         clienteId,
         desde,
+        frecuencia,
       } = filters;
       // Tope al tamaño de página: sin esto, ?limit=9999999 pedía millones de
       // filas (denegación de servicio y volcado masivo).
@@ -1867,6 +1879,26 @@ export class LoansService implements OnModuleInit {
         (where as Record<string, unknown>).rutaId = null;
       } else if (ruta !== 'todas' && ruta !== '') {
         (where as Record<string, unknown>).rutaId = ruta;
+      }
+
+      /*
+       * Filtro por frecuencia de pago.
+       *
+       * Es del propio crédito, no del cliente, así que cada tarjeta de la
+       * cartera cae en un solo grupo y no hay riesgo de repetir registros. El
+       * valor se valida contra el enum antes de entrar al `where`: un texto
+       * suelto haría lanzar a Prisma y devolvería un 500 en vez de una lista.
+       */
+      if (frecuencia && frecuencia !== 'todos' && frecuencia !== '') {
+        const frecuenciaValida = unoDeLosPermitidos(
+          frecuencia,
+          Object.values(FrecuenciaPago),
+        );
+        if (frecuenciaValida) {
+          where.frecuenciaPago = frecuenciaValida;
+        } else {
+          this.logger.warn(`Frecuencia de pago inválida recibida: ${frecuencia}`);
+        }
       }
 
       /*
@@ -2037,7 +2069,7 @@ export class LoansService implements OnModuleInit {
             ? [{ actualizadoEn: 'asc' }, { id: 'asc' }]
             : esIncremental
               ? { actualizadoEn: 'asc' }
-              : { creadoEn: 'desc' },
+              : [{ creadoEn: 'desc' }, { id: 'asc' }],
         }),
         this.prisma.prestamo.count({ where }),
       ]);
@@ -2641,14 +2673,13 @@ export class LoansService implements OnModuleInit {
       const saldoPendienteNum = Number(prestamo.saldoPendiente) || 0;
       const totalPagadoNum = Number(prestamo.totalPagado) || 0;
 
-      const hoy = getBogotaDayKey(new Date());
-      const cuotasVencidas = cuotasDelPrestamo.filter((c) =>
-        cuotaVencidaEn(c, hoy),
-      ).length;
+      const situacion = calcularSituacionFinanciera([prestamo]);
+      const cuotasVencidas = situacion.cuotasVencidasPendientes;
 
       return {
         ...prestamo,
         cuotasVencidas,
+        saldoVencido: situacion.saldoVencido,
         estadoEfectivo: estadoEfectivoCredito(prestamo.estado, cuotasVencidas),
         plazoInteresMeses:
           prestamo.tipoAmortizacion === TipoAmortizacion.INTERES_SIMPLE
@@ -3086,7 +3117,9 @@ export class LoansService implements OnModuleInit {
       typeof cambios.fechaInicio === 'string'
         ? this.parseBogotaDayKey(cambios.fechaInicio)
         : (cambios.fechaInicio ?? prestamo.fechaInicio),
-      prestamo.fechaPrimerCobro ?? undefined,
+      typeof cambios.fechaPrimerCobro === 'string'
+        ? this.parseBogotaDayKey(cambios.fechaPrimerCobro)
+        : (cambios.fechaPrimerCobro ?? prestamo.fechaPrimerCobro ?? undefined),
       false,
     );
     return {
@@ -3120,6 +3153,14 @@ export class LoansService implements OnModuleInit {
       plazoInteresMeses,
       cuotas,
     };
+  }
+
+  editarPlanAdministrativo(
+    id: string, cambios: EditarPlanAdministrativoDto, actor: UsuarioAutenticado,
+    confirmacion?: ConfirmarPlanAdministrativoDto,
+  ) {
+    return editarPlanAdministrativo(this.prisma, id, cambios, actor,
+      (prestamo, propuesta) => this.calcularPlanDeEdicion(prestamo, propuesta), confirmacion);
   }
 
   private validarVersionEdicion(
@@ -6051,12 +6092,16 @@ export class LoansService implements OnModuleInit {
    */
   async exportLoans(
     format: 'excel' | 'pdf',
-    filters: { estado?: string; ruta?: string; search?: string },
+    filters: { estado?: string; ruta?: string; search?: string; frecuencia?: string },
   ) {
     const fechaStr = getBogotaDayKey(new Date());
+    const frecuencia = filters.frecuencia && filters.frecuencia !== 'todos'
+      ? unoDeLosPermitidos(filters.frecuencia, Object.values(FrecuenciaPago))
+      : undefined;
 
     if (format === 'excel') {
       const and: Prisma.PrestamoWhereInput[] = [{ eliminadoEn: null }];
+      if (frecuencia) and.push({ frecuenciaPago: frecuencia });
 
       if (filters.estado && filters.estado !== 'todos') {
         and.push({ estado: filters.estado as EstadoPrestamo });
@@ -6064,7 +6109,7 @@ export class LoansService implements OnModuleInit {
 
       if (filters.ruta && filters.ruta !== 'todas') {
         and.push({
-          rutaId: filters.ruta,
+          rutaId: filters.ruta === 'sin-ruta' ? null : filters.ruta,
         });
       }
 
@@ -6184,14 +6229,19 @@ export class LoansService implements OnModuleInit {
       );
     }
 
-    const rawLoans = await this.getAllLoans({
+    const filtroPdf = {
       estado: filters.estado || 'todos',
       ruta: filters.ruta || 'todas',
       search: filters.search || '',
-      limit: 999999, // Traer todos para exportar
-    });
-
-    const prestamos = rawLoans.prestamos;
+      frecuencia,
+      limit: 200,
+    };
+    const primeraPagina = await this.getAllLoans({ ...filtroPdf, page: 1 });
+    const prestamos = primeraPagina.prestamos;
+    for (let page = 2; page <= primeraPagina.paginacion.totalPaginas; page++) {
+      const siguientePagina = await this.getAllLoans({ ...filtroPdf, page });
+      prestamos.push(...siguientePagina.prestamos);
+    }
 
     // Calcular totales para la plantilla basados exactamente en lo que se va a mostrar
     const totales: CarteraTotales = {

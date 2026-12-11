@@ -1,0 +1,51 @@
+import { estadoDePlanEditado, proyectarCuotasRestantes } from './edicion-plan-con-historial';
+
+const dia = (d: string) => new Date(d + 'T05:00:00.000Z');
+const cuota = (numeroCuota: number, fecha: string, cambios = {}) => ({
+  id: `cuota-${numeroCuota}`, numeroCuota, fechaVencimiento: dia(fecha),
+  fechaVencimientoProrroga: null, extensionId: null,
+  monto: 110, montoCapital: 100, montoInteres: 10, montoPagado: 0, montoInteresMora: 0,
+  estado: 'PENDIENTE' as const, fechaPago: null, detalles: 0, ...cambios,
+});
+
+it('no activa borradores ni aprueba una solicitud al editar sus cuotas', () => {
+  const vencida = cuota(1, '2026-11-21');
+  expect(estadoDePlanEditado('BORRADOR', [vencida], '2026-12-10')).toBe('BORRADOR');
+  expect(estadoDePlanEditado('PENDIENTE_APROBACION', [vencida], '2026-12-10')).toBe('PENDIENTE_APROBACION');
+  expect(estadoDePlanEditado('ACTIVO', [vencida], '2026-12-10')).toBe('EN_MORA');
+  expect(estadoDePlanEditado('EN_MORA', [{ ...vencida, montoPagado: vencida.monto }], '2026-12-10')).toBe('ACTIVO');
+});
+
+it('conserva cuotas pagadas, vencidas y prorrogadas; solo reparte la diferencia futura', () => {
+  const cuotas = [
+    cuota(1, '2026-10-21', { montoPagado: 110, estado: 'PAGADA', detalles: 1 }),
+    cuota(2, '2026-11-21', { montoPagado: 25, estado: 'PARCIAL', montoInteresMora: 5 }),
+    cuota(3, '2026-12-16', { extensionId: 'prorroga', fechaVencimientoProrroga: dia('2026-12-21') }),
+    cuota(4, '2027-01-21'),
+  ];
+  const base = { capital: 400, interes: 40, saldo: 305, condonado: 0 };
+  const propuesta = { capital: 400, interes: 25 + 10, cantidad: 5, frecuencia: 'QUINCENAL' as const,
+    cambiaFrecuencia: true, primeraFutura: dia('2027-01-04') };
+  const plan = proyectarCuotasRestantes(cuotas, base, propuesta, '2026-12-10');
+  expect(plan.conservadas).toEqual(cuotas.slice(0, 3));
+  expect(plan.futuras.map(c => [c.numeroCuota, c.montoCapital, c.montoInteres])).toEqual([[4, 50, 2], [5, 50, 3]]);
+  expect(plan.futuras.map(c => c.fechaVencimiento.toISOString().slice(0, 10))).toEqual(['2027-01-04', '2027-01-18']);
+  expect(plan.saldo).toBe(300);
+});
+
+it('no acepta un plan que borre una cuota con historial ni aumente deuda retroactiva', () => {
+  const cuotas = [cuota(1, '2026-11-21', { estado: 'VENCIDA' }), cuota(2, '2026-12-21')];
+  const base = { capital: 200, interes: 20, saldo: 220, condonado: 0 };
+  const propuesta = { capital: 200, interes: 20, cantidad: 1,
+    frecuencia: 'MENSUAL' as const, cambiaFrecuencia: false };
+  expect(() => proyectarCuotasRestantes(cuotas, base, propuesta, '2026-12-10')).toThrow(/cuotas protegidas/);
+  expect(() => proyectarCuotasRestantes(cuotas, base,
+    { ...propuesta, cantidad: 2, primeraFutura: dia('2026-12-08') }, '2026-12-10')).toThrow(/posterior/);
+});
+
+it('no presume que un plan descuadrado refleja las obligaciones existentes', () => {
+  expect(() => proyectarCuotasRestantes([cuota(1, '2026-12-21')],
+    { capital: 99, interes: 10, saldo: 110, condonado: 0 },
+    { capital: 100, interes: 10, cantidad: 1, frecuencia: 'MENSUAL', cambiaFrecuencia: false },
+    '2026-12-10')).toThrow(/no concilia/);
+});

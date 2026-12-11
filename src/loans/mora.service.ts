@@ -57,8 +57,13 @@ function emojiMora(etiqueta: string): string {
   }
 }
 
-/** Nivel de riesgo del schema Prisma (VERDE / AMARILLO / ROJO) según días en mora */
-function nivelRiesgoPorDias(dias: number): 'VERDE' | 'AMARILLO' | 'ROJO' {
+/**
+ * Nivel de riesgo del schema Prisma (VERDE / AMARILLO / ROJO) según días en mora.
+ *
+ * Exportada para que el cálculo DERIVADO del expediente del cliente use esta
+ * misma escala y no una copia que se desincronice.
+ */
+export function nivelRiesgoPorDias(dias: number): 'VERDE' | 'AMARILLO' | 'ROJO' {
   if (dias >= MORA_THRESHOLDS.CRITICO) return 'ROJO'; // 8+
   if (dias >= MORA_THRESHOLDS.PRECAUCION) return 'AMARILLO'; // 3-7
   return 'VERDE'; // 0-2 → Mínimo / Leve, siguen en verde
@@ -221,6 +226,18 @@ export class MoraService implements OnModuleInit {
     private readonly metricas: MetricasService,
   ) {}
 
+  private filtroCuotasVencidas(hoy: Date): Prisma.CuotaWhereInput {
+    const { startDate } = getBogotaStartEndOfDay(hoy);
+    return {
+      estado: { in: ['PENDIENTE', 'PARCIAL', 'VENCIDA', 'PRORROGADA'] },
+      monto: { gt: this.prisma.cuota?.fields?.montoPagado ?? 0 },
+      OR: [
+        { fechaVencimientoProrroga: { lt: startDate } },
+        { fechaVencimientoProrroga: null, fechaVencimiento: { lt: startDate } },
+      ],
+    };
+  }
+
   async recalcularNivelRiesgoCliente(
     clienteId: string,
     db: MoraDbClient = this.prisma,
@@ -247,10 +264,8 @@ export class MoraService implements OnModuleInit {
           select: {
             frecuenciaPago: true,
             cuotas: {
-              where: { estado: 'VENCIDA' },
-              orderBy: { fechaVencimiento: 'asc' },
-              take: 1,
-              select: { fechaVencimiento: true },
+              where: this.filtroCuotasVencidas(hoy),
+              select: { fechaVencimiento: true, fechaVencimientoProrroga: true },
             },
           },
         },
@@ -261,15 +276,12 @@ export class MoraService implements OnModuleInit {
 
     let diasMoraMax = 0;
     for (const prestamo of cliente.prestamos) {
-      const cuota = prestamo.cuotas[0];
-      if (!cuota) continue;
-
-      const dias = calcularDiasMoraOperativos(
-        new Date(cuota.fechaVencimiento),
-        hoy,
-        prestamo.frecuenciaPago,
-      );
-      if (dias > diasMoraMax) diasMoraMax = dias;
+      for (const cuota of prestamo.cuotas) {
+        const dias = calcularDiasMoraOperativos(
+          cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento, hoy, prestamo.frecuenciaPago,
+        );
+        if (dias > diasMoraMax) diasMoraMax = dias;
+      }
     }
 
     const nuevoNivel =
@@ -420,10 +432,8 @@ export class MoraService implements OnModuleInit {
   }
 
   private async _ejecutarProcesoDeMora(): Promise<ResultadoProcesarMora> {
-    const hoyKeyBogota = getBogotaDayKey(new Date());
-    const hoy = hoyKeyBogota
-      ? new Date(`${hoyKeyBogota}T00:00:00.000Z`)
-      : new Date();
+    const hoy = new Date();
+    const exigibles = this.filtroCuotasVencidas(hoy);
 
     const memInicio = process.memoryUsage();
     this.logger.log(
@@ -448,8 +458,8 @@ export class MoraService implements OnModuleInit {
     try {
       const cuotasUpdate = await this.prisma.cuota.updateMany({
         where: {
-          estado: { in: ['PENDIENTE', 'PARCIAL'] },
-          fechaVencimiento: { lt: hoy },
+          ...exigibles,
+          estado: { in: ['PENDIENTE', 'PARCIAL', 'PRORROGADA'] },
           prestamo: {
             estado: { in: ['ACTIVO', 'EN_MORA'] },
             eliminadoEn: null,
@@ -479,7 +489,7 @@ export class MoraService implements OnModuleInit {
           eliminadoEn: null,
           estadoAprobacion: 'APROBADO',
           soloPruebaHistorica: false,
-          cuotas: { some: { estado: 'VENCIDA' } },
+          cuotas: { some: exigibles },
         },
         data: { estado: 'EN_MORA' },
       });
@@ -500,7 +510,7 @@ export class MoraService implements OnModuleInit {
           eliminadoEn: null,
           estadoAprobacion: 'APROBADO',
           soloPruebaHistorica: false,
-          cuotas: { none: { estado: 'VENCIDA' } },
+          cuotas: { none: exigibles },
           saldoPendiente: { gt: 0 },
         },
         data: { estado: 'ACTIVO' },
@@ -573,10 +583,8 @@ export class MoraService implements OnModuleInit {
                 saldoPendiente: true,
                 frecuenciaPago: true,
                 cuotas: {
-                  where: { estado: 'VENCIDA' },
-                  orderBy: { fechaVencimiento: 'asc' },
-                  take: 1,
-                  select: { fechaVencimiento: true, monto: true },
+                  where: exigibles,
+                  select: { fechaVencimiento: true, fechaVencimientoProrroga: true, monto: true },
                 },
               },
             },
@@ -593,10 +601,9 @@ export class MoraService implements OnModuleInit {
           try {
             let diasMoraMax = 0;
             for (const prestamo of cliente.prestamos) {
-              if (prestamo.cuotas.length > 0) {
-                const cuota = prestamo.cuotas[0];
+              for (const cuota of prestamo.cuotas) {
                 const dias = calcularDiasMoraOperativos(
-                  new Date(cuota.fechaVencimiento),
+                  cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
                   hoy,
                   prestamo.frecuenciaPago,
                 );
@@ -989,10 +996,11 @@ export class MoraService implements OnModuleInit {
             saldoPendiente: true,
             frecuenciaPago: true,
             cuotas: {
-              where: { estado: 'VENCIDA' },
+              where: this.filtroCuotasVencidas(hoy),
               orderBy: { fechaVencimiento: 'asc' },
               select: {
                 fechaVencimiento: true,
+                fechaVencimientoProrroga: true,
                 monto: true,
                 montoPagado: true,
               },
@@ -1012,7 +1020,7 @@ export class MoraService implements OnModuleInit {
       cuotasVencidasTotal += p.cuotas.length;
       for (const c of p.cuotas) {
         const dias = calcularDiasMoraOperativos(
-          new Date(c.fechaVencimiento),
+          c.fechaVencimientoProrroga ?? c.fechaVencimiento,
           hoy,
           p.frecuenciaPago,
         );

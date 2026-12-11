@@ -397,8 +397,9 @@ export class RoutesController {
     @Body('clienteId', ParseUUIDPipe) clienteId: string,
     @Body('fromRutaId', ParseUUIDPipe) fromRutaId: string,
     @Body('toRutaId', ParseUUIDPipe) toRutaId: string,
+    @Request() req: RequestConUsuario,
   ) {
-    return this.routesService.moveClient(clienteId, fromRutaId, toRutaId);
+    return this.routesService.moveClient(clienteId, fromRutaId, toRutaId, req.user);
   }
 
   @Post('move-loan')
@@ -413,8 +414,9 @@ export class RoutesController {
   moveLoan(
     @Body('prestamoId', ParseUUIDPipe) prestamoId: string,
     @Body('toRutaId', ParseUUIDPipe) toRutaId: string,
+    @Request() req: RequestConUsuario,
   ) {
-    return this.routesService.moveLoan(prestamoId, toRutaId);
+    return this.routesService.moveLoan(prestamoId, toRutaId, req.user);
   }
 
   @Post('daily-visits/batch')

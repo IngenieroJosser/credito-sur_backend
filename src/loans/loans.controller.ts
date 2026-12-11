@@ -60,6 +60,7 @@ import { UpdateLoanDto } from './dto/update-loan.dto';
 import { SimularCreditoDto } from './dto/simular-credito.dto';
 import { ConfirmarCorreccionArticuloHistoricoDto, SimularCorreccionArticuloHistoricoDto } from './dto/corregir-articulo-historico.dto';
 import { corregirArticuloHistorico } from './correccion-articulo-historico';
+import { ConfirmarPlanAdministrativoDto, EditarPlanAdministrativoDto } from './dto/editar-plan-administrativo.dto';
 
 @ApiTags('loans')
 @ApiBearerAuth(SWAGGER_JWT_AUTH)
@@ -166,6 +167,11 @@ export class LoansController {
     @Query('ruta', new DefaultValuePipe('todas')) ruta: string,
     @Query('search', new DefaultValuePipe('')) search: string,
     @Query('tipo', new DefaultValuePipe('todos')) tipo: string,
+    /**
+     * Frecuencia de pago del crédito (`DIARIO`, `SEMANAL`, `QUINCENAL`,
+     * `MENSUAL`). `todos` no filtra.
+     */
+    @Query('frecuencia', new DefaultValuePipe('todos')) frecuencia: string,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
     @Query('limit', new DefaultValuePipe(8), ParseIntPipe) limit: number,
     @Request() req: RequestConUsuario,
@@ -191,6 +197,7 @@ export class LoansController {
         cursorId,
         hasta,
         ids,
+        frecuencia,
       },
       req.user,
     );
@@ -231,11 +238,13 @@ export class LoansController {
     @Query('estado') estado?: string,
     @Query('ruta') ruta?: string,
     @Query('search') search?: string,
+    @Query('frecuencia') frecuencia?: string,
   ) {
     const result = await this.loansService.exportLoans(format, {
       estado,
       ruta,
       search,
+      frecuencia,
     });
     res.setHeader('Content-Type', result.contentType);
     res.setHeader(
@@ -773,6 +782,21 @@ export class LoansController {
   confirmarCorreccionArticulo(@Param('id') id: string,
     @Body() datos: ConfirmarCorreccionArticuloHistoricoDto, @Request() req: RequestConUsuario) {
     return corregirArticuloHistorico(this.prisma, id, req.user, datos, datos);
+  }
+
+  @Post(':id/plan-administrativo/simular')
+  @Roles(RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR)
+  @HttpCode(HttpStatus.OK)
+  simularPlanAdministrativo(@Param('id') id: string, @Body() datos: EditarPlanAdministrativoDto,
+    @Request() req: RequestConUsuario) {
+    return this.loansService.editarPlanAdministrativo(id, datos, req.user);
+  }
+
+  @Patch(':id/plan-administrativo')
+  @Roles(RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR)
+  confirmarPlanAdministrativo(@Param('id') id: string, @Body() datos: ConfirmarPlanAdministrativoDto,
+    @Request() req: RequestConUsuario) {
+    return this.loansService.editarPlanAdministrativo(id, datos, req.user, datos);
   }
 
   @Patch(':id')

@@ -51,6 +51,8 @@ export const FRASES: Record<string, string> = {
   RESTAURAR_PRESTAMO: 'Restauró un crédito',
   ELIMINAR_PRESTAMO: 'Eliminó un crédito',
   ELIMINAR_DEFINITIVO_PRESTAMO: 'Eliminó definitivamente un crédito',
+  EDITAR_PLAN_ADMINISTRATIVO: 'Corrigió el plan de pago',
+  CORREGIR_ARTICULO_HISTORICO: 'Corrigió un crédito de artículo',
 
   // Dinero
   REGISTRAR_PAGO: 'Registró un pago',
@@ -71,6 +73,7 @@ export const FRASES: Record<string, string> = {
 
   // Rutas y jornada
   CREAR_RUTA: 'Creó una ruta',
+  TRASLADAR_CLIENTE: 'Trasladó un cliente de ruta',
   JORNADA_CERRADA_REGULARIZADA: 'Regularizó una jornada cerrada',
 
   // Usuarios y accesos

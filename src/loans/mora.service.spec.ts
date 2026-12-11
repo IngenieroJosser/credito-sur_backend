@@ -53,6 +53,7 @@ describe('MoraService', () => {
       prestamo: {
         findMany: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([]),
         update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       cliente: {
         findMany: jest.fn().mockResolvedValue([
@@ -72,7 +73,7 @@ describe('MoraService', () => {
                 frecuenciaPago: 'DIARIO',
                 cuotas: [
                   {
-                    fechaVencimiento: new Date('2026-06-05T00:00:00.000Z'),
+                    fechaVencimiento: new Date('2026-06-05T05:00:00.000Z'),
                     monto: 50000,
                   },
                 ],
@@ -85,7 +86,8 @@ describe('MoraService', () => {
       },
     };
 
-    await makeService(prisma).procesarMoraAutomatica();
+    const resultado = await makeService(prisma).procesarMoraAutomatica();
+    expect(resultado.errores).toEqual([]);
 
     // Leve (2 dias) no sube el riesgo: sigue en VERDE. Lo unico que se guarda
     // es el nivel de mora, para no volver a notificarlo tras un reinicio.
@@ -186,6 +188,7 @@ describe('MoraService', () => {
       prestamo: {
         findMany: jest.fn().mockResolvedValue([]),
         update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       cliente: {
         findMany: jest.fn().mockImplementation(async () => [cliente]),

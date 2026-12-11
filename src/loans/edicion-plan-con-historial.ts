@@ -1,0 +1,143 @@
+import { BadRequestException } from '@nestjs/common';
+import { EstadoCuota, EstadoPrestamo, FrecuenciaPago } from '@prisma/client';
+import { getBogotaDayKey } from '../utils/date-utils';
+import { calcularFechaVencimiento } from './utils/amortizacion.utils';
+import type { TransaccionPrisma } from '../prisma/prisma.service';
+
+interface CuotaRegistrada {
+  id: string;
+  numeroCuota: number;
+  fechaVencimiento: Date;
+  fechaVencimientoProrroga: Date | null;
+  extensionId: string | null;
+  monto: number;
+  montoCapital: number;
+  montoInteres: number;
+  montoPagado: number;
+  montoInteresMora: number;
+  estado: EstadoCuota;
+  fechaPago: Date | null;
+  detalles: number;
+}
+
+const efectivo = (c: CuotaRegistrada) => c.fechaVencimientoProrroga ?? c.fechaVencimiento;
+const centavos = (n: number) => Math.round(n * 100);
+
+export function estadoDePlanEditado(
+  estado: EstadoPrestamo,
+  conservadas: readonly CuotaRegistrada[],
+  hoy: string,
+): EstadoPrestamo {
+  if (estado !== EstadoPrestamo.ACTIVO && estado !== EstadoPrestamo.EN_MORA) return estado;
+  return conservadas.some(c => c.estado !== EstadoCuota.PAGADA &&
+    centavos(c.monto) > centavos(c.montoPagado) &&
+    getBogotaDayKey(efectivo(c)) < hoy)
+    ? EstadoPrestamo.EN_MORA
+    : EstadoPrestamo.ACTIVO;
+}
+
+export function leerFechaDeEdicion(dia?: string) {
+  if (dia === undefined) return undefined;
+  const fecha = new Date(dia + 'T00:00:00-05:00');
+  if (getBogotaDayKey(fecha) !== dia) throw new BadRequestException('La fecha indicada no es válida.');
+  return fecha;
+}
+
+export function proyectarCuotasRestantes(
+  cuotas: readonly CuotaRegistrada[],
+  base: { capital: number; interes: number; saldo: number; condonado: number },
+  propuesta: {
+    capital: number; interes: number; cantidad: number; frecuencia: FrecuenciaPago;
+    cambiaFrecuencia: boolean; primeraFutura?: Date;
+  },
+  hoy: string,
+) {
+  let ultimaProtegida = -1;
+  let capitalAnterior = 0;
+  let interesAnterior = 0;
+  cuotas.forEach((c, i) => {
+    if (c.numeroCuota !== i + 1 || centavos(c.monto) !== centavos(c.montoCapital) + centavos(c.montoInteres)) {
+      throw new BadRequestException('El valor de las cuotas no concilia con su capital e interés registrados.');
+    }
+    capitalAnterior += centavos(c.montoCapital);
+    interesAnterior += centavos(c.montoInteres);
+    if (c.detalles || c.fechaPago || c.montoPagado > 0 || c.montoInteresMora > 0 ||
+        c.extensionId || c.fechaVencimientoProrroga || c.estado !== EstadoCuota.PENDIENTE ||
+        getBogotaDayKey(efectivo(c)) <= hoy) ultimaProtegida = i;
+  });
+  const condonado = centavos(base.condonado);
+  if (capitalAnterior !== centavos(base.capital) || interesAnterior + condonado !== centavos(base.interes)) {
+    throw new BadRequestException('El plan no concilia con el capital o interés registrado. Revise los soportes antes de ajustar.');
+  }
+  const conservadas = cuotas.slice(0, ultimaProtegida + 1);
+  const cantidad = propuesta.cantidad - conservadas.length;
+  if (cantidad < 1) {
+    throw new BadRequestException('El nuevo plan debe conservar las cuotas protegidas y dejar al menos una cuota futura.');
+  }
+
+  const capital = centavos(propuesta.capital) - conservadas.reduce((s, c) => s + centavos(c.montoCapital), 0);
+  const interes = centavos(propuesta.interes) - condonado - conservadas.reduce((s, c) => s + centavos(c.montoInteres), 0);
+  const saldo = centavos(base.saldo) + centavos(propuesta.capital) - capitalAnterior +
+    centavos(propuesta.interes) - condonado - interesAnterior;
+  if (![capital, interes, saldo].every(Number.isSafeInteger) || capital < 0 || interes < 0 || saldo <= 0) {
+    throw new BadRequestException('La propuesta reduce el importe por debajo de lo protegido o requiere liquidar el crédito.');
+  }
+  // Las cuotas del sistema se cobran en pesos; el residuo exacto queda en la última.
+  const capitalBase = Math.floor(capital / cantidad / 100) * 100;
+  const interesBase = Math.floor(interes / cantidad / 100) * 100;
+  const ultima = conservadas.at(-1);
+  const anteriores = cuotas.slice(conservadas.length);
+  const fechaPiso = conservadas.reduce((piso, c) => {
+    const dia = getBogotaDayKey(efectivo(c));
+    return dia > piso ? dia : piso;
+  }, hoy);
+  const ultimaOriginal = anteriores.at(-1);
+  const ancla = propuesta.primeraFutura ?? (propuesta.cambiaFrecuencia && ultima
+    ? efectivo(ultima) : anteriores[0]?.fechaVencimiento ?? (ultima && efectivo(ultima)));
+  if (!ancla) throw new BadRequestException('Informe el vencimiento de la primera cuota futura.');
+  const futuras = Array.from({ length: cantidad }, (_, i) => {
+    const fechaVencimiento = propuesta.primeraFutura
+      ? (i === 0 ? propuesta.primeraFutura : calcularFechaVencimiento(ancla, i + 1, propuesta.frecuencia))
+      : propuesta.cambiaFrecuencia
+        ? calcularFechaVencimiento(ancla, i + (ultima ? 2 : 1), propuesta.frecuencia)
+        : anteriores[i]?.fechaVencimiento ??
+          calcularFechaVencimiento(ultimaOriginal?.fechaVencimiento ?? ancla,
+            i - anteriores.length + 2, propuesta.frecuencia);
+    const montoCapital = (i === cantidad - 1 ? capital - capitalBase * i : capitalBase) / 100;
+    const montoInteres = (i === cantidad - 1 ? interes - interesBase * i : interesBase) / 100;
+    const monto = montoCapital + montoInteres;
+    if (monto <= 0 || monto >= 100_000_000) {
+      throw new BadRequestException('Los importes no permiten repartir el saldo en esa cantidad de cuotas.');
+    }
+    return { numeroCuota: conservadas.length + i + 1, fechaVencimiento, monto,
+      montoCapital, montoInteres, montoPagado: 0, estado: EstadoCuota.PENDIENTE };
+  });
+  let diaAnterior = fechaPiso;
+  for (const cuota of futuras) {
+    const dia = getBogotaDayKey(cuota.fechaVencimiento);
+    if (!dia || dia <= diaAnterior) {
+      throw new BadRequestException('Cada vencimiento futuro debe ser posterior a hoy y a las cuotas protegidas o anteriores.');
+    }
+    diaAnterior = dia;
+  }
+  return { conservadas, futuras, saldo: saldo / 100 };
+}
+
+export async function guardarCuotasFuturas(
+  tx: TransaccionPrisma, prestamoId: string, actuales: readonly { id: string }[],
+  futuras: ReturnType<typeof proyectarCuotasRestantes>['futuras'],
+) {
+  for (const [i, futura] of futuras.entries()) {
+    const actual = actuales[i];
+    if (actual) {
+      const { monto, montoCapital, montoInteres, fechaVencimiento } = futura;
+      await tx.cuota.update({ where: { id: actual.id, prestamoId },
+        data: { monto, montoCapital, montoInteres, fechaVencimiento } });
+    }
+  }
+  if (actuales.length > futuras.length) {
+    await tx.cuota.deleteMany({ where: { prestamoId, id: { in: actuales.slice(futuras.length).map(c => c.id) } } });
+  } else if (futuras.length > actuales.length) {
+    await tx.cuota.createMany({ data: futuras.slice(actuales.length).map(c => ({ ...c, prestamoId })) });
+  }
+}

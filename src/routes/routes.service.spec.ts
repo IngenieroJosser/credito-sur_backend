@@ -2527,7 +2527,11 @@ describe('RoutesService role scoping', () => {
       prestamo: MetodosDeModelo;
       asignacionRuta: MetodosDeModelo;
       ruta: MetodosDeModelo;
+      cliente: MetodosDeModelo;
+      pago: MetodosDeModelo;
     } = {
+      cliente: { update: jest.fn().mockResolvedValue({}) },
+      pago: { updateMany: jest.fn() },
       prestamo: {
         findMany: jest.fn(async ({ where, distinct }: ArgsDePrismaEnMock) => {
           let filas = prestamos.filter((p) => cumple(p, where));
@@ -2877,6 +2881,7 @@ describe('RoutesService role scoping', () => {
               id: where?.id,
               nombre: `Ruta ${typeof where?.id === 'string' ? where.id : ''}`,
               cobradorId: where?.id === 'ruta-b' ? 'cobrador-b' : 'cobrador-a',
+              activa: true,
             }),
           ),
       },
@@ -2904,6 +2909,11 @@ describe('RoutesService role scoping', () => {
       'ruta-c',
     );
     expect(falsa.rutasActivasDe('cliente-1')).toEqual(['ruta-b', 'ruta-c']);
+    expect(falsa.tx.pago.updateMany).not.toHaveBeenCalled();
+    expect(falsa.tx.cliente.update).toHaveBeenCalledWith({
+      where: { id: 'cliente-1', eliminadoEn: null },
+      data: { version: { increment: 1 }, estadoSincronizacion: 'PENDIENTE' },
+    });
   });
 
   it('al cambiar el cobrador de una ruta sincroniza asignaciones activas y responsable de caja', async () => {

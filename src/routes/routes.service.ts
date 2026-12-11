@@ -2753,8 +2753,11 @@ export class RoutesService {
     }
   }
 
-  async moveClient(clientId: string, fromRutaId: string, toRutaId: string) {
+  async moveClient(clientId: string, fromRutaId: string, toRutaId: string, actor?: RouteActor) {
     try {
+      if (fromRutaId === toRutaId) throw new BadRequestException('Seleccione una ruta de destino distinta.');
+      await this.assertSupervisorOwnRoute(fromRutaId, actor);
+      await this.assertSupervisorOwnRoute(toRutaId, actor);
       // Verificar ambas rutas
 
       const [rutaOrigen, rutaDestino] = await Promise.all([
@@ -2778,6 +2781,7 @@ export class RoutesService {
       if (!rutaOrigen || !rutaDestino) {
         throw new NotFoundException('Una o ambas rutas no existen');
       }
+      if (!rutaDestino.activa) throw new BadRequestException('La ruta destino no está activa.');
 
       // Verificar la asignación actual
 
@@ -2803,10 +2807,11 @@ export class RoutesService {
       await this.prisma.$transaction(async (tx) => {
         // Mover el cliente = mover los creditos que tiene en la ruta origen.
         // Los que tenga en otras rutas no se tocan.
-        await tx.prestamo.updateMany({
-          where: { clienteId: clientId, rutaId: fromRutaId },
-          data: { rutaId: toRutaId },
+        const movidos = await tx.prestamo.updateMany({
+          where: { clienteId: clientId, rutaId: fromRutaId, eliminadoEn: null },
+          data: { rutaId: toRutaId, version: { increment: 1 }, estadoSincronizacion: 'PENDIENTE' },
         });
+        if (movidos.count === 0) throw new ConflictException('El cliente ya no tiene créditos en la ruta de origen.');
 
         await tx.asignacionRuta.updateMany({
           where: { clienteId: clientId, rutaId: toRutaId },
@@ -2814,15 +2819,30 @@ export class RoutesService {
         });
 
         await this.sincronizarAsignacionesCliente(tx, clientId);
+        await tx.cliente.update({
+          where: { id: clientId, eliminadoEn: null },
+          data: { version: { increment: 1 }, estadoSincronizacion: 'PENDIENTE' },
+        });
+        if (actor?.id) {
+          await tx.registroAuditoria.create({ data: {
+            usuarioId: actor.id, rolUsuario: actor.rol, accion: 'TRASLADAR_CLIENTE',
+            entidad: 'Cliente', entidadId: clientId, valoresAnteriores: { rutaOrigen: fromRutaId },
+            valoresNuevos: { rutaDestino: toRutaId, creditosTrasladados: movidos.count },
+          } });
+        }
       });
 
-      // Reordenar ambas rutas
-
-      await Promise.all([
+      // Un fallo al reordenar no debe presentar un traslado ya confirmado como fallido.
+      const orden = await Promise.allSettled([
         this.reorderAssignments(fromRutaId),
-
         this.reorderAssignments(toRutaId),
       ]);
+      if (orden.some(r => r.status === 'rejected')) {
+        this.logger.warn('Traslado confirmado. No se pudo actualizar el orden de visita de ambas rutas.');
+      }
+      this.notificacionesGateway.broadcastRutasActualizadas({ accion: 'ACTUALIZAR', rutaId: fromRutaId });
+      this.notificacionesGateway.broadcastRutasActualizadas({ accion: 'ACTUALIZAR', rutaId: toRutaId });
+      this.notificacionesGateway.broadcastDashboardsActualizados({});
 
       if (rutaDestino.cobradorId) {
         const cliente = await this.prisma.cliente.findUnique({
@@ -2839,11 +2859,12 @@ export class RoutesService {
           mensaje: `Se ha trasladado al cliente ${cliente?.nombres} ${cliente?.apellidos} a tu ruta ${rutaDestino.nombre}`,
 
           tipo: 'CLIENTE',
-        });
+        }).catch(() => this.logger.warn('Traslado confirmado sin notificación al cobrador destino.'));
       }
 
       return { message: 'Cliente movido correctamente' };
     } catch (error) {
+      if (error instanceof ForbiddenException || error instanceof BadRequestException || error instanceof ConflictException) throw error;
       this.fallaInesperada(
         `moveClient(clientId=${clientId}, ${fromRutaId} -> ${toRutaId})`,
         'Error al mover el cliente',
@@ -2860,7 +2881,7 @@ export class RoutesService {
 
    */
 
-  async moveLoan(prestamoId: string, toRutaId: string) {
+  async moveLoan(prestamoId: string, toRutaId: string, actor?: RouteActor) {
     try {
       const prestamo = await this.prisma.prestamo.findUnique({
         where: { id: prestamoId },
@@ -2870,10 +2891,21 @@ export class RoutesService {
           clienteId: true,
           frecuenciaPago: true,
           estado: true,
+          rutaId: true,
         },
       });
 
       if (!prestamo) throw new NotFoundException('Préstamo no encontrado');
+
+      /*
+       * Mismo permiso que `moveClient`: un supervisor solo mueve cartera de o
+       * hacia las rutas que supervisa. Sin esta guarda podía sacar un crédito
+       * de una ruta ajena, o metérselo, cambiando el id en la petición.
+       */
+      if (prestamo.rutaId) {
+        await this.assertSupervisorOwnRoute(prestamo.rutaId, actor);
+      }
+      await this.assertSupervisorOwnRoute(toRutaId, actor);
 
       const rutaDestino = await this.prisma.ruta.findFirst({
         where: { id: toRutaId, eliminadoEn: null },
@@ -2924,6 +2956,7 @@ export class RoutesService {
 
       return { message: 'Crédito asignado a la nueva ruta correctamente' };
     } catch (error) {
+      if (error instanceof ForbiddenException) throw error;
       this.fallaInesperada(
         `moveLoan(prestamoId=${prestamoId}, toRutaId=${toRutaId})`,
         'Error al mover el crédito',
