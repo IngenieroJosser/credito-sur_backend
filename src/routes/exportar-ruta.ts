@@ -1,6 +1,8 @@
 import { NotFoundException } from '@nestjs/common';
 import type { TransaccionPrisma } from '../prisma/prisma.service';
 import { getBogotaDayKey, getBogotaStartEndOfDay } from '../utils/date-utils';
+import { calcularDiasMoraOperativos } from '../loans/mora.service';
+import { UMBRALES_DE_MORA } from '../common/clasificacion-de-mora';
 import {
   generarExcelRutaCobrador,
   generarPDFRutaCobrador,
@@ -224,24 +226,35 @@ export async function construirExportacionDeRuta(
     for (const p of prestamosActivos) {
       const proxCuota = p.cuotas[0];
 
-      let diasMora = 0;
+      /*
+       * Los dias de mora salen de la MISMA funcion que usa el resto del
+       * sistema (`mora.service`), no de una resta de milisegundos propia.
+       * Para la frecuencia DIARIO esa funcion no cuenta los domingos, que no
+       * son dias de cobro; la resta local contaba dias corridos y daba una
+       * cifra distinta a la del listado y el expediente para el mismo credito.
+       */
+      const diasMora = proxCuota
+        ? calcularDiasMoraOperativos(
+            new Date(proxCuota.fechaVencimiento),
+            hoy,
+            p.frecuenciaPago,
+          )
+        : 0;
 
-      if (proxCuota) {
-        const { startDate: fechaVenc } = getBogotaStartEndOfDay(
-          new Date(proxCuota.fechaVencimiento),
-        );
-
-        if (fechaVenc < hoy) {
-          diasMora = Math.floor(
-            (hoy.getTime() - fechaVenc.getTime()) / 86400000,
-          );
-        }
-      }
-
+      /*
+       * El umbral de ROJO es el canonico (`UMBRALES_DE_MORA.critico`, 8 dias);
+       * antes estaba escrito a mano como `> 7`, que dice lo mismo hoy pero se
+       * separaria en cuanto la politica cambiara. Un credito que el cron ya
+       * marco `EN_MORA` sigue saliendo en rojo aunque su cuota en curso no
+       * aparezca vencida, para no aflojar lo que el sistema ya señalo.
+       */
       let semaforo: 'VERDE' | 'AMARILLO' | 'ROJO' = 'VERDE';
 
-      if (diasMora > 7 || p.estado === 'EN_MORA') semaforo = 'ROJO';
-      else if (diasMora > 0) semaforo = 'AMARILLO';
+      if (diasMora >= UMBRALES_DE_MORA.critico || p.estado === 'EN_MORA') {
+        semaforo = 'ROJO';
+      } else if (diasMora > 0) {
+        semaforo = 'AMARILLO';
+      }
 
       filas.push({
         nro: nro++,

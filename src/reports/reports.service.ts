@@ -42,6 +42,7 @@ import {
   getBogotaStartEndOfDay,
   getBogotaStartEndOfDayFromKey,
 } from '../utils/date-utils';
+import { calcularDiasMoraOperativos } from '../loans/mora.service';
 import { RoutesService } from '../routes/routes.service';
 import {
   generarExcelMora,
@@ -271,29 +272,6 @@ export class ReportsService {
     const { startDate: hoyInicioBogota } = getBogotaStartEndOfDay(new Date());
     const hoyKeyBogota = getBogotaDayKey(new Date());
 
-    const diasMoraDiarioExcluyendoDomingos = (
-      startKey: string,
-      endKey: string,
-    ): number => {
-      // Cuenta los días transcurridos DESPUÉS del vencimiento hasta hoy inclusive,
-      // excluyendo domingos (no se cobra).
-      //
-      // Importante: usamos llaves YYYY-MM-DD (UTC key para vencimientos + hoyKeyBogota)
-      // y construimos fechas en Bogotá al mediodía para evitar desfases por zona horaria.
-      if (!startKey || !endKey) return 0;
-      const cur = new Date(`${startKey}T12:00:00-05:00`);
-      const endD = new Date(`${endKey}T12:00:00-05:00`);
-      if (isNaN(cur.getTime()) || isNaN(endD.getTime())) return 0;
-
-      let count = 0;
-      cur.setDate(cur.getDate() + 1);
-      while (cur.getTime() <= endD.getTime()) {
-        if (cur.getDay() !== 0) count++;
-        cur.setDate(cur.getDate() + 1);
-      }
-      return count;
-    };
-
     const utcDateKey = (d: Date): string => {
       const y = d.getUTCFullYear();
       const m = String(d.getUTCMonth() + 1).padStart(2, '0');
@@ -513,34 +491,20 @@ export class ReportsService {
           null as null | { cuota: CuotaVencida; eff: Date },
         );
 
-        const cuotaMasAntiguaKey = cuotaMasAntigua?.eff
-          ? utcDateKey(cuotaMasAntigua.eff)
-          : '';
-
-        const diasMora = (() => {
-          if (!cuotaMasAntiguaKey) return 0;
-          const frecuencia = String(
-            prestamo?.frecuenciaPago || '',
-          ).toUpperCase();
-          if (frecuencia === 'DIARIO') {
-            return diasMoraDiarioExcluyendoDomingos(
-              cuotaMasAntiguaKey,
-              hoyKeyBogota || '',
-            );
-          }
-          // Para frecuencias NO diarias, usamos llaves YYYY-MM-DD y fechas a mediodía Bogotá
-          // para evitar desfases por hora/zona (UTC vs Bogotá) que pueden dar 0d aunque
-          // la cuota ya esté vencida por llave.
-          const parseKeyToBogotaMidday = (key: string) =>
-            new Date(`${key}T12:00:00-05:00`);
-          const start = parseKeyToBogotaMidday(cuotaMasAntiguaKey);
-          const end = parseKeyToBogotaMidday(hoyKeyBogota || '');
-          if (isNaN(start.getTime()) || isNaN(end.getTime())) return 0;
-          const diff = Math.floor(
-            (end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24),
-          );
-          return diff > 0 ? diff : 0;
-        })();
+        /*
+         * Los días de mora salen de `calcularDiasMoraOperativos`, la MISMA
+         * función que usa el proceso de mora, la situación financiera del
+         * cliente y el listado de clientes. Antes este reporte tenía aquí su
+         * propia cuenta —clave UTC del vencimiento y fechas a mediodía Bogotá—
+         * y podía dar un día más que el resto del sistema para la misma cuota.
+         */
+        const diasMora = cuotaMasAntigua
+          ? calcularDiasMoraOperativos(
+              cuotaMasAntigua.eff,
+              new Date(),
+              prestamo?.frecuenciaPago,
+            )
+          : 0;
 
         // Calcular monto de mora (suma de intereses de mora de cuotas vencidas)
         const montoMora = cuotasVencidas.reduce(
