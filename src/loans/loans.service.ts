@@ -3160,7 +3160,7 @@ export class LoansService implements OnModuleInit {
     confirmacion?: ConfirmarPlanAdministrativoDto,
   ) {
     return editarPlanAdministrativo(this.prisma, id, cambios, actor,
-      (prestamo, propuesta) => this.calcularPlanDeEdicion(prestamo, propuesta), confirmacion);
+      (prestamo, propuesta) => this.calcularPlanDeEdicion(prestamo, propuesta), confirmacion, this.ledgerService);
   }
 
   private validarVersionEdicion(

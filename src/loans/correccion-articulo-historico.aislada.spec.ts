@@ -4,6 +4,7 @@ import { RolUsuario } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { corregirArticuloHistorico } from './correccion-articulo-historico';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
+import { LedgerService } from '../accounting/ledger.service';
 
 const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
 
@@ -184,9 +185,36 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
       expect(await prisma.journalEntry.findUniqueOrThrow({ where: { id: asiento.id } })).toEqual(asiento);
       expect(await prisma.registroAuditoria.findFirstOrThrow({ where: { entidadId: credito.id } }))
         .toMatchObject({ accion: 'EDITAR_PLAN_ADMINISTRATIVO', cambios: { tipoCambio: 'ACUERDO', cuotasConservadas: 2 } });
+
+      await prisma.journalLine.createMany({ data: [
+        { journalEntryId: asiento.id, accountCode: '1.3.1', debitAmount: 400000 },
+        { journalEntryId: asiento.id, accountCode: '1.1.1', creditAmount: 400000 },
+      ] });
+      const ajuste = { monto: 420000, version: actualizado.version };
+      const calcularAjuste = () => ({ monto: 420000, interesTotal: 35000, cantidad: 5, plazoInteresMeses: null, cuotas: [] });
+      const ledger = new LedgerService(prisma);
+      const simulacion = await editarPlanAdministrativo(prisma, credito.id, ajuste, actor, calcularAjuste, undefined, ledger);
+      expect(simulacion.ajusteCartera).toEqual({ desembolsoId: asiento.id, diferenciaCapital: 20000 });
+      const confirmacion = { ...ajuste, motivo: 'Capital cotejado con el soporte original',
+        tipoCambio: 'CORRECCION' as const, huella: simulacion.huella };
+      await expect(editarPlanAdministrativo(prisma, credito.id, ajuste, actor, calcularAjuste, confirmacion, ledger))
+        .rejects.toThrow(/Autorice el ajuste/);
+      await editarPlanAdministrativo(prisma, credito.id, ajuste, actor, calcularAjuste,
+        { ...confirmacion, autorizaAjusteCartera: true }, ledger);
+      const asientoAjuste = await prisma.journalEntry.findFirstOrThrow({
+        where: { referenceId: credito.id, referenceType: 'AJUSTE' }, include: { lines: true },
+      });
+      expect(asientoAjuste.lines.map(l => [l.accountCode, Number(l.debitAmount), Number(l.creditAmount), l.cajaId]))
+        .toEqual(expect.arrayContaining([['1.3.1', 20000, 0, null], ['2.3', 0, 20000, null]]));
+      expect(await prisma.transaccion.count({ where: { referenciaId: credito.id } })).toBe(0);
+      expect(await prisma.pago.findUniqueOrThrow({ where: { id: primerPago.id },
+        include: { detalles: { orderBy: { cuotaId: 'asc' } } } })).toEqual(primerPago);
+      await expect(editarPlanAdministrativo(prisma, credito.id, ajuste, actor, calcularAjuste,
+        { ...confirmacion, autorizaAjusteCartera: true }, ledger)).rejects.toThrow(/El crédito cambió/);
     } finally {
       const prestamos = { creadoPorId: usuario.id };
       await prisma.$transaction([
+        prisma.journalLine.deleteMany({ where: { journalEntry: { createdBy: usuario.id } } }),
         prisma.journalEntry.deleteMany({ where: { createdBy: usuario.id } }),
         prisma.registroAuditoria.deleteMany({ where: { usuarioId: usuario.id } }),
         prisma.detallePago.deleteMany({ where: { pago: { prestamo: prestamos } } }),

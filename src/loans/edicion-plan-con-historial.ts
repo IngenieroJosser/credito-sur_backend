@@ -56,7 +56,8 @@ export function proyectarCuotasRestantes(
   let capitalAnterior = 0;
   let interesAnterior = 0;
   cuotas.forEach((c, i) => {
-    if (c.numeroCuota !== i + 1 || centavos(c.monto) !== centavos(c.montoCapital) + centavos(c.montoInteres)) {
+    const ordinario = centavos(c.montoCapital) + centavos(c.montoInteres);
+    if (c.numeroCuota !== i + 1 || ![ordinario, ordinario + centavos(c.montoInteresMora)].includes(centavos(c.monto))) {
       throw new BadRequestException('El valor de las cuotas no concilia con su capital e interés registrados.');
     }
     capitalAnterior += centavos(c.montoCapital);

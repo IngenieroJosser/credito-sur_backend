@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { EstadoPrestamo, Prisma, RolUsuario, type Prestamo } from '@prisma/client';
 import { codigoDeError } from '../common/error.util';
+import type { LedgerService } from '../accounting/ledger.service';
 import type { UpdateLoanData, UsuarioAutenticado } from '../common/types';
 import { huellaSnapshot } from '../importaciones/preparacion/calendario-historico';
 import type { PrismaService } from '../prisma/prisma.service';
@@ -16,6 +17,7 @@ type Calculadora = (prestamo: Prestamo, propuesta: UpdateLoanData) => {
 export async function editarPlanAdministrativo(
   prisma: PrismaService, id: string, cambios: EditarPlanAdministrativoDto, actor: UsuarioAutenticado,
   calcular: Calculadora, confirmar?: ConfirmarPlanAdministrativoDto,
+  ledger?: Pick<LedgerService, 'registrarAjusteCartera'>,
 ) {
   if (actor.rol !== RolUsuario.ADMIN && actor.rol !== RolUsuario.SUPER_ADMINISTRADOR) {
     throw new ForbiddenException('Esta edición del plan solo está disponible para la administración.');
@@ -67,13 +69,25 @@ export async function editarPlanAdministrativo(
       if (nuevaPrimera && getBogotaDayKey(nuevaPrimera) < getBogotaDayKey(inicio)) {
         throw new BadRequestException('El primer vencimiento no puede ser anterior al inicio del crédito.');
       }
+      let ajusteCartera: { desembolsoId: string; diferenciaCapital: number } | null = null;
       if (editaCapital || cambios.fechaInicio !== undefined) {
         const asiento = await tx.journalEntry.findFirst({ where: { referenceId: id }, select: { id: true } });
         const movimiento = await tx.transaccion.findFirst({ where: { referenciaId: id }, select: { id: true } });
         const desembolsado = !credito.cargaHistoricaEn &&
           (credito.estado === EstadoPrestamo.ACTIVO || credito.estado === EstadoPrestamo.EN_MORA);
         if (asiento || movimiento || desembolsado) {
-          throw new BadRequestException('El capital, la inicial o la fecha de origen de una operación contabilizada requieren un ajuste contable autorizado.');
+          const desembolso = ledger && desembolsado && credito.tipoPrestamo === 'EFECTIVO' &&
+            credito.estadoAprobacion === 'APROBADO' && editaCapital && cambios.fechaInicio === undefined
+            ? await tx.journalEntry.findFirst({
+                where: { referenceId: id, referenceType: 'DESEMBOLSO',
+                  lines: { some: { accountCode: '1.3.1', debitAmount: { gt: 0 } } } },
+                select: { id: true },
+              })
+            : null;
+          if (!desembolso) {
+            throw new BadRequestException('El capital, la inicial o la fecha de origen de una operación contabilizada requieren un ajuste contable autorizado.');
+          }
+          ajusteCartera = { desembolsoId: desembolso.id, diferenciaCapital: monto - Number(credito.monto) };
         }
       }
       const revisionPendiente = await tx.aprobacion.findFirst({
@@ -128,12 +142,13 @@ export async function editarPlanAdministrativo(
         tipo: cambios.tipoAmortizacion ?? credito.tipoAmortizacion,
         fechaInicio: inicio, fechaPrimerCobro, cuotas: tabla(nuevas),
       };
-      const huella = huellaSnapshot({ id, version: credito.version, antes, despues,
+      const huella = huellaSnapshot({ id, version: credito.version, antes, despues, ajusteCartera,
         totalesPagados: [credito.totalPagado, credito.capitalPagado, credito.interesPagado, credito.interesMoraPagado],
         cuotas: cuotas.map(c => [c.id, c.detalles, c.estado, c.fechaPago, c.extensionId, c.montoInteresMora]),
       });
       const resultado = {
         huella, interesTotal, totalFinal: monto + interesTotal - Number(credito.interesCondonado),
+        ajusteCartera,
         estadoPropuesto: estado,
         cuotaProyectada: futuras[0]?.monto ?? null, plazoInteresMeses: calculado.plazoInteresMeses,
         cuotas: despues.cuotas, cuotasConservadas: conservadas.length, saldoPendiente: saldo,
@@ -141,6 +156,9 @@ export async function editarPlanAdministrativo(
       if (!confirmar) return resultado;
       if (confirmar.huella !== huella) {
         throw new ConflictException('El crédito cambió después de la simulación. Revise el nuevo plan antes de guardar.');
+      }
+      if (ajusteCartera && (!confirmar.autorizaAjusteCartera || confirmar.tipoCambio !== 'CORRECCION')) {
+        throw new BadRequestException('Autorice el ajuste de cartera como corrección de datos antes de guardar.');
       }
       await guardarCuotasFuturas(tx, id, cuotas.slice(conservadas.length), futuras);
       await tx.prestamo.update({
@@ -156,10 +174,18 @@ export async function editarPlanAdministrativo(
         },
       });
       const json = (data: typeof antes | typeof despues) => JSON.parse(JSON.stringify(data)) as Prisma.InputJsonValue;
+      const asientoAjuste = ajusteCartera && ledger
+        ? await ledger.registrarAjusteCartera({
+            prestamoId: id,
+            montoDiferencia: ajusteCartera.diferenciaCapital,
+            createdBy: actor.id,
+          }, tx)
+        : null;
       await tx.registroAuditoria.create({ data: {
         usuarioId: actor.id, rolUsuario: actor.rol, accion: 'EDITAR_PLAN_ADMINISTRATIVO',
         entidad: 'Prestamo', entidadId: id, valoresAnteriores: json(antes), valoresNuevos: json(despues),
-        cambios: { motivo: confirmar.motivo, tipoCambio: confirmar.tipoCambio, cuotasConservadas: conservadas.length },
+        cambios: { motivo: confirmar.motivo, tipoCambio: confirmar.tipoCambio, cuotasConservadas: conservadas.length,
+          ajusteCartera, asientoAjusteId: asientoAjuste?.id ?? null },
       } });
       return resultado;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });

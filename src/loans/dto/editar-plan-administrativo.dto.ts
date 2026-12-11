@@ -1,6 +1,6 @@
 import { PickType } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { IsIn, IsOptional, IsString, Length, Matches } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString, Length, Matches } from 'class-validator';
 import { UpdateLoanDto } from './update-loan.dto';
 
 export class EditarPlanAdministrativoDto extends PickType(UpdateLoanDto, [
@@ -26,6 +26,10 @@ export class EditarPlanAdministrativoDto extends PickType(UpdateLoanDto, [
 }
 
 export class ConfirmarPlanAdministrativoDto extends EditarPlanAdministrativoDto {
+  @IsOptional()
+  @IsBoolean()
+  autorizaAjusteCartera?: boolean;
+
   @Matches(/^[a-f0-9]{64}$/)
   huella!: string;
 
