@@ -2,7 +2,6 @@ import { FrecuenciaPago } from '@prisma/client';
 import {
   calcularAmortizacionFrancesa,
   calcularFechaVencimiento,
-  saltarDomingo,
 } from './amortizacion.utils';
 
 describe('calcularAmortizacionFrancesa', () => {
@@ -70,11 +69,14 @@ describe('calcularFechaVencimiento', () => {
     );
   });
 
-  it('SEMANAL que cae en domingo se mueve al sabado anterior', () => {
+  it('SEMANAL que cae en domingo conserva la fecha contractual', () => {
+    // El domingo no hay jornada, asi que esa cuota entra en la proxima jornada
+    // operativa por si sola. Antes se adelantaba al sabado y el cronograma
+    // pactado dejaba de coincidir con el contrato.
     const domingo = new Date('2026-01-04T12:00:00-05:00');
     expect(
       dia(calcularFechaVencimiento(domingo, 1, FrecuenciaPago.SEMANAL)),
-    ).toBe('2026-01-03');
+    ).toBe('2026-01-04');
   });
 
   it('MENSUAL recorta el dia al ultimo del mes', () => {
@@ -95,40 +97,24 @@ describe('calcularFechaVencimiento', () => {
       dia(calcularFechaVencimiento(lunes, 3, FrecuenciaPago.QUINCENAL)),
     ).toBe('2026-02-02');
   });
-});
-
-describe('saltarDomingo', () => {
-  const dia = (d: Date) =>
-    new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/Bogota',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(d);
-  const domingo = new Date('2026-01-04T12:00:00-05:00');
-
-  it('DIARIO y MENSUAL pasan al lunes', () => {
-    expect(dia(saltarDomingo(domingo, FrecuenciaPago.DIARIO))).toBe(
-      '2026-01-05',
-    );
-    expect(dia(saltarDomingo(domingo, FrecuenciaPago.MENSUAL))).toBe(
-      '2026-01-05',
-    );
-  });
-
-  it('SEMANAL y QUINCENAL retroceden al sabado', () => {
-    expect(dia(saltarDomingo(domingo, FrecuenciaPago.SEMANAL))).toBe(
-      '2026-01-03',
-    );
-    expect(dia(saltarDomingo(domingo, FrecuenciaPago.QUINCENAL))).toBe(
-      '2026-01-03',
-    );
-  });
-
-  it('un dia que no es domingo no se mueve', () => {
-    const martes = new Date('2026-01-06T12:00:00-05:00');
-    expect(dia(saltarDomingo(martes, FrecuenciaPago.DIARIO))).toBe(
-      '2026-01-06',
-    );
+  /*
+   * La fecha de vencimiento es contractual: si el plazo la deja en domingo, se
+   * conserva. Antes el sistema la desplazaba (al sabado para semanal/quincenal,
+   * al lunes para diario/mensual) y el credito dejaba de coincidir con el
+   * cronograma pactado. El domingo no hay jornada, asi que esa cuota entra en la
+   * proxima jornada operativa por si sola.
+   */
+  it('un vencimiento pactado en domingo no se desplaza', () => {
+    const domingo = new Date('2026-01-04T12:00:00-05:00');
+    for (const frecuencia of [
+      FrecuenciaPago.DIARIO,
+      FrecuenciaPago.SEMANAL,
+      FrecuenciaPago.QUINCENAL,
+      FrecuenciaPago.MENSUAL,
+    ]) {
+      expect(dia(calcularFechaVencimiento(domingo, 1, frecuencia))).toBe(
+        '2026-01-04',
+      );
+    }
   });
 });
