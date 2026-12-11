@@ -1,4 +1,5 @@
 import { formatCurrency } from '../utils/date-utils';
+import { aplicarCobro, calcularAplicacionAbono, desgloseDelPago, validarPagoOrdinario } from './aplicacion-de-cobro';
 import {
   Injectable,
   NotFoundException,
@@ -110,10 +111,11 @@ const prestamoParaCobrar = Prisma.validator<Prisma.PrestamoDefaultArgs>()({
     cuotas: {
       where: {
         estado: {
-          in: [EstadoCuota.PENDIENTE, EstadoCuota.PARCIAL, EstadoCuota.VENCIDA],
+          in: [EstadoCuota.PENDIENTE, EstadoCuota.PARCIAL, EstadoCuota.VENCIDA, EstadoCuota.PRORROGADA],
         },
       },
       orderBy: { numeroCuota: 'asc' },
+      include: { detallesPago: { select: desgloseDelPago } },
     },
     cliente: {
       select: { id: true, dni: true, nombres: true, apellidos: true },
@@ -122,22 +124,6 @@ const prestamoParaCobrar = Prisma.validator<Prisma.PrestamoDefaultArgs>()({
 });
 
 type PrestamoParaCobrar = Prisma.PrestamoGetPayload<typeof prestamoParaCobrar>;
-
-/**
- * Lo que hay que escribir en una cuota tras aplicar dinero.
- *
- * `monto` y `montoInteres` son opcionales y solo los trae el abono
- * extraordinario, que al prepagar capital condona el interes no corrido de esa
- * cuota y por tanto CAMBIA su nominal. Un pago normal nunca los manda: el
- * nominal de la cuota es intocable.
- */
-type CuotaActualizar = {
-  id: string;
-  montoPagado: number;
-  estado: EstadoCuota;
-  monto?: number;
-  montoInteres?: number;
-};
 
 @Injectable()
 export class PaymentsService {
@@ -629,297 +615,12 @@ export class PaymentsService {
    * No escribe nada: devuelve el plan (`detallesPago`, `cuotasActualizar`) para
    * que quien llama lo aplique dentro de su propia transaccion.
    */
-  private calcularAplicacionPago(
-    prestamo: PrestamoParaCobrar,
-    montoTotal: number,
-    cuotaIdObjetivo?: string,
-    aplicarDesdeCuotaObjetivo = false,
-  ) {
-    const cuotasBase = prestamo.cuotas || [];
-    const cuotasAplicables = (() => {
-      if (!cuotaIdObjetivo) return cuotasBase;
-
-      if (!aplicarDesdeCuotaObjetivo) {
-        return cuotasBase.filter((cuota) => cuota.id === cuotaIdObjetivo);
-      }
-
-      const cuotaIndex = cuotasBase.findIndex(
-        (cuota) => cuota.id === cuotaIdObjetivo,
-      );
-
-      return cuotaIndex >= 0 ? cuotasBase.slice(cuotaIndex) : [];
-    })();
-
-    if (cuotaIdObjetivo && cuotasAplicables.length === 0) {
-      throw new BadRequestException(
-        'La cuota objetivo no está pendiente o no corresponde al préstamo indicado',
-      );
-    }
-
-    const plan = this.aplicarCascadaEnCuotas(cuotasAplicables, montoTotal);
-
-    if (
-      cuotaIdObjetivo &&
-      !aplicarDesdeCuotaObjetivo &&
-      truncCop(plan.montoRestante) > 0
-    ) {
-      throw new BadRequestException(
-        'El monto del pago excede el saldo pendiente de la cuota objetivo',
-      );
-    }
-
-    return {
-      detallesPago: plan.detallesPago,
-      cuotasActualizar: plan.cuotasActualizar,
-      capitalTotal: plan.capitalTotal,
-      interesTotal: plan.interesTotal,
-      moraTotal: plan.moraTotal,
-      interesCondonado: 0,
-    };
-  }
-
-  /**
-   * La cascada propiamente dicha: recorre las cuotas en el orden recibido y va
-   * aplicando mora -> interes -> capital hasta que se acaba el dinero.
-   *
-   * Estaba escrita dentro de `calcularAplicacionPago`. Se saco aqui porque el
-   * abono extraordinario necesita exactamente esta misma cascada, pero solo
-   * sobre las cuotas EXIGIBLES, y duplicarla habria dejado dos repartos de
-   * dinero que divergen (ya paso con la matematica del credito, que tenia cinco
-   * copias). El comportamiento del pago normal no cambia: recibe la misma lista
-   * que antes.
-   */
-  private aplicarCascadaEnCuotas(
-    cuotas: PrestamoParaCobrar['cuotas'],
-    montoDisponible: number,
-  ) {
-    const detallesPago: {
-      cuotaId: string;
-      monto: number;
-      montoCapital: number;
-      montoInteres: number;
-      montoInteresMora: number;
-    }[] = [];
-
-    const cuotasActualizar: CuotaActualizar[] = [];
-
-    let montoRestante = montoDisponible;
-    let capitalTotal = 0;
-    let interesTotal = 0;
-    let moraTotal = 0;
-
-    for (const cuota of cuotas) {
-      if (montoRestante <= 0) break;
-
-      const montoCuota = Number(cuota.monto);
-      const yaPagado = Number(cuota.montoPagado);
-      const pendienteCuota = montoCuota - yaPagado;
-
-      if (pendienteCuota <= 0) continue;
-
-      const cCapital = Number(cuota.montoCapital);
-      const cInteres = Number(cuota.montoInteres);
-      const cMora = Number(cuota.montoInteresMora);
-
-      let tempYaPagado = yaPagado;
-
-      const yaPagadoMora = Math.min(tempYaPagado, cMora);
-      tempYaPagado -= yaPagadoMora;
-
-      const yaPagadoInteres = Math.min(tempYaPagado, cInteres);
-      tempYaPagado -= yaPagadoInteres;
-
-      const yaPagadoCapital = Math.min(tempYaPagado, cCapital);
-
-      const faltaMora = cMora - yaPagadoMora;
-      const faltaInteres = cInteres - yaPagadoInteres;
-      const faltaCapital = cCapital - yaPagadoCapital;
-
-      const pagoAplicadoMora = Math.min(montoRestante, faltaMora);
-      montoRestante -= pagoAplicadoMora;
-      moraTotal += pagoAplicadoMora;
-
-      const pagoAplicadoInteres = Math.min(montoRestante, faltaInteres);
-      montoRestante -= pagoAplicadoInteres;
-      interesTotal += pagoAplicadoInteres;
-
-      const pagoAplicadoCapital = Math.min(montoRestante, faltaCapital);
-      montoRestante -= pagoAplicadoCapital;
-      capitalTotal += pagoAplicadoCapital;
-
-      const totalAplicadoCuota =
-        pagoAplicadoMora + pagoAplicadoInteres + pagoAplicadoCapital;
-
-      if (totalAplicadoCuota > 0) {
-        detallesPago.push({
-          cuotaId: cuota.id,
-          monto: totalAplicadoCuota,
-          montoCapital: pagoAplicadoCapital,
-          montoInteres: pagoAplicadoInteres,
-          montoInteresMora: pagoAplicadoMora,
-        });
-
-        const nuevoMontoPagado = yaPagado + totalAplicadoCuota;
-
-        const cuotaCompleta =
-          truncCop(nuevoMontoPagado) >= truncCop(montoCuota);
-        const montoPagadoFinal = cuotaCompleta ? montoCuota : nuevoMontoPagado;
-
-        const nuevoEstadoCuota = cuotaCompleta
-          ? EstadoCuota.PAGADA
-          : cuota.estado === EstadoCuota.PENDIENTE
-            ? EstadoCuota.PARCIAL
-            : cuota.estado;
-
-        cuotasActualizar.push({
-          id: cuota.id,
-          montoPagado: montoPagadoFinal,
-          estado: nuevoEstadoCuota,
-        });
-      }
-    }
-
-    return {
-      detallesPago,
-      cuotasActualizar,
-      capitalTotal,
-      interesTotal,
-      moraTotal,
-      montoRestante,
-    };
-  }
-
-  /**
-   * Un abono extraordinario NO adelanta las proximas cuotas.
-   *
-   * ── El defecto que esto corrige ─────────────────────────────────────────────
-   *
-   * Un abono de $300.000 sobre un credito de cuotas de $40.000 se repartia por
-   * la cascada normal y dejaba SIETE cuotas futuras en PAGADA, la octava en
-   * PARCIAL y al cliente «al dia» hasta febrero del año siguiente: el cobrador
-   * dejaba de visitarlo y la jornada daba por cumplidas obligaciones que todavia
-   * no habian nacido. Reproducido contra la API del entorno aislado antes de
-   * tocar nada.
-   *
-   * ── Lo que hace ahora ───────────────────────────────────────────────────────
-   *
-   * Dos fases, y la frontera es la FECHA EFECTIVA del abono:
-   *
-   *  1. Las cuotas EXIGIBLES -las que vencen ese dia o antes- se cubren con la
-   *     cascada normal (mora -> interes -> capital). Es dinero que ya se debia.
-   *
-   *  2. Lo que sobre es un PREPAGO DE CAPITAL y se aplica desde el FINAL del
-   *     cronograma hacia atras. Las proximas cuotas quedan intactas, con su
-   *     fecha y su valor, asi que el cliente se sigue visitando y el credito
-   *     termina antes. Decision del negocio, aprobada explicitamente.
-   *
-   * ── El interes no corrido se condona ────────────────────────────────────────
-   *
-   * El interes de Credisur es plano: se calcula una vez al abrir el credito y se
-   * reparte entre las cuotas. Quien paga por adelantado no debe el interes de
-   * las semanas que ya no va a deber, asi que al cancelar una cuota del final se
-   * le quita su parte de interes y el abono solo tiene que cubrir su CAPITAL.
-   * Tambien aprobada explicitamente.
-   *
-   * No hay asiento contable por esa condonacion: la cartera contable (1.3.1) se
-   * carga con el CAPITAL -`montoFinanciado` es `prestamo.monto`-, y el interes
-   * se reconoce como ingreso (3.1) a medida que se cobra. Condonar interes que
-   * nunca se reconocio no mueve ninguna cuenta.
-   *
-   * Invariantes que se conservan, y por que importan:
-   *  - la suma de los `detalles` del pago es exactamente el dinero recibido;
-   *  - la suma de `montoPagado` de las cuotas es exactamente ese mismo dinero
-   *    (el interes condonado se descuenta del `monto` de la cuota, no se suma
-   *    como si alguien lo hubiera pagado);
-   *  - el saldo pendiente sigue siendo la suma de lo que falta por cobrar, por
-   *    lo que hay que restarle el abono MAS el interes condonado.
-   */
   protected calcularAplicacionAbono(
     prestamo: PrestamoParaCobrar,
     montoTotal: number,
     fechaEfectiva: Date,
   ) {
-    const cuotasBase = prestamo.cuotas || [];
-    const { endDate: finDelDia } = getBogotaStartEndOfDayFromKey(
-      getBogotaDayKey(fechaEfectiva),
-    );
-
-    const esExigible = (cuota: PrestamoParaCobrar['cuotas'][number]) =>
-      new Date(cuota.fechaVencimiento).getTime() <= finDelDia.getTime();
-
-    const exigibles = cuotasBase.filter(esExigible);
-    const plan = this.aplicarCascadaEnCuotas(exigibles, montoTotal);
-
-    const detallesPago = plan.detallesPago;
-    const cuotasActualizar = plan.cuotasActualizar;
-    let capitalTotal = plan.capitalTotal;
-    let excedente = plan.montoRestante;
-    let interesCondonado = 0;
-
-    // Fase 2: prepago de capital desde el final del cronograma.
-    const futuras = cuotasBase
-      .filter((cuota) => !esExigible(cuota))
-      .slice()
-      .sort((a, b) => Number(b.numeroCuota) - Number(a.numeroCuota));
-
-    for (const cuota of futuras) {
-      if (truncCop(excedente) <= 0) break;
-
-      const cCapital = Number(cuota.montoCapital);
-      const cInteres = Number(cuota.montoInteres);
-      const yaPagado = Number(cuota.montoPagado);
-      const capitalPendiente = cCapital - Math.min(yaPagado, cCapital);
-
-      if (capitalPendiente <= 0) continue;
-
-      const aplicar = Math.min(excedente, capitalPendiente);
-      excedente -= aplicar;
-      capitalTotal += aplicar;
-
-      // El interes se condona en la misma proporcion en que se prepaga el
-      // capital de la cuota. Se trunca a pesos: el peso colombiano no tiene
-      // centavos y condonar de mas seria regalar dinero.
-      const condonadoCuota =
-        cCapital > 0 ? truncCop((cInteres * aplicar) / cCapital) : 0;
-      interesCondonado += condonadoCuota;
-
-      const nuevoInteres = cInteres - condonadoCuota;
-      const nuevoMonto = cCapital + nuevoInteres;
-      const nuevoMontoPagado = yaPagado + aplicar;
-      const quedaPagada = truncCop(nuevoMontoPagado) >= truncCop(nuevoMonto);
-
-      detallesPago.push({
-        cuotaId: cuota.id,
-        monto: aplicar,
-        montoCapital: aplicar,
-        montoInteres: 0,
-        montoInteresMora: 0,
-      });
-
-      cuotasActualizar.push({
-        id: cuota.id,
-        montoPagado: quedaPagada ? nuevoMonto : nuevoMontoPagado,
-        estado: quedaPagada ? EstadoCuota.PAGADA : EstadoCuota.PARCIAL,
-        monto: nuevoMonto,
-        montoInteres: nuevoInteres,
-      });
-    }
-
-    if (truncCop(excedente) > 0) {
-      throw new BadRequestException(
-        `El abono de ${formatCurrency(montoTotal)} supera lo que falta por cobrar de este crédito. ` +
-          `Sobran ${formatCurrency(truncCop(excedente))} sin aplicar.`,
-      );
-    }
-
-    return {
-      detallesPago,
-      cuotasActualizar,
-      capitalTotal,
-      interesTotal: plan.interesTotal,
-      moraTotal: plan.moraTotal,
-      interesCondonado: truncCop(interesCondonado),
-    };
+    return calcularAplicacionAbono(prestamo, montoTotal, fechaEfectiva);
   }
 
   /**
@@ -1044,35 +745,6 @@ export class PaymentsService {
     }
   }
 
-  private validatePagoIntentAgainstCurrentCuota(
-    paymentDto: CreatePaymentDto,
-    prestamoActual: PrestamoParaCobrar,
-  ) {
-    if (paymentDto.tipoRegistro !== 'PAGO') return;
-    if (paymentDto.cuotaId) return;
-
-    const cuotaActual = (prestamoActual?.cuotas || [])[0];
-    if (!cuotaActual) {
-      throw new ConflictException(
-        'La cuota ya no está pendiente. Actualiza la ruta antes de registrar el pago.',
-      );
-    }
-
-    const cuotaNumeroEsperada = Number(paymentDto.cuotaNumeroEsperada || 0);
-    if (
-      cuotaNumeroEsperada > 0 &&
-      Number(cuotaActual.numeroCuota || 0) !== cuotaNumeroEsperada
-    ) {
-      throw new ConflictException(
-        `La cuota #${cuotaNumeroEsperada} ya fue modificada o pagada. Actualiza la ruta antes de registrar otro pago.`,
-      );
-    }
-
-    // Si sigue siendo la misma cuota, permitimos registrar el valor recibido aunque
-    // esa cuota tenga un abono parcial: el excedente se aplica a las siguientes cuotas.
-    // El bloqueo crítico es cuando la cuota esperada ya avanzó/cambió, porque ahí sí
-    // se trata de una vista vieja o de un doble clic contra una cuota ya cerrada.
-  }
 
   async create(
     dto: CreatePaymentDto,
@@ -1081,6 +753,7 @@ export class PaymentsService {
   ) {
     const paymentDto = {
       ...dto,
+      tipoRegistro: dto.tipoRegistro ?? 'PAGO',
       cobradorId:
         this.isCollector(actor) && actor?.id ? actor.id : dto.cobradorId,
     };
@@ -1252,7 +925,7 @@ export class PaymentsService {
 
     const montoTotal = Number(paymentDto.montoTotal);
 
-    if (!Number.isFinite(montoTotal) || montoTotal <= 0) {
+    if (!Number.isSafeInteger(montoTotal) || montoTotal <= 0) {
       throw new BadRequestException(
         'El monto del pago debe ser un número mayor a cero',
       );
@@ -1420,6 +1093,12 @@ export class PaymentsService {
         );
       }
 
+      if (paymentDto.tipoRegistro === 'PAGO') {
+        validarPagoOrdinario(prestamo, montoTotal, paymentDto.cuotaId, paymentDto.cuotaNumeroEsperada);
+      } else {
+        calcularAplicacionAbono(prestamo, montoTotal, fechaPagoBogota);
+      }
+
       const approval = await this.prisma.aprobacion.create({
         data: {
           tipoAprobacion: 'PAGO_TRANSFERENCIA',
@@ -1439,6 +1118,8 @@ export class PaymentsService {
             numeroReferencia: paymentDto.numeroReferencia || null,
             notas: paymentDto.notas || null,
             metodoPago: 'TRANSFERENCIA',
+            tipoRegistro: paymentDto.tipoRegistro,
+            cuotaNumeroEsperada: paymentDto.cuotaNumeroEsperada ?? null,
             cuotaId: paymentDto.cuotaId || null,
             fechaOperativaRuta: paymentDto.fechaOperativaRuta || null,
             origenGestion: resolverOrigenDeGestion(
@@ -1572,8 +1253,10 @@ export class PaymentsService {
           );
         }
 
-        this.validatePagoIntentAgainstCurrentCuota(paymentDto, prestamoActual);
-
+        // CIERRE_PENDIENTE es una regularización: puede cubrir varias cuotas
+        // desde la objetivo hacia adelante, así que no se valida como pago
+        // ordinario de una sola cuota. El resto usa la regla del tipo enviado.
+        const esCierrePendiente = paymentDto.origenGestion === 'CIERRE_PENDIENTE';
         const {
           detallesPago: detallesPagoActuales,
           cuotasActualizar: cuotasActualizarActuales,
@@ -1581,22 +1264,12 @@ export class PaymentsService {
           interesTotal: interesTotalActual,
           moraTotal: moraTotalActual,
           interesCondonado: interesCondonadoActual,
-          // Un abono extraordinario no se reparte como un pago de ruta: cubre
-          // lo exigible y lo que sobra prepaga capital desde el final del
-          // cronograma. Si el abono apunta a una cuota concreta (`cuotaId`) se
-          // respeta esa intencion y se trata como pago de esa cuota.
-        } = paymentDto.tipoRegistro === 'ABONO' && !paymentDto.cuotaId
-          ? this.calcularAplicacionAbono(
-              prestamoActual,
-              montoTotal,
-              fechaPagoBogota,
-            )
-          : this.calcularAplicacionPago(
-              prestamoActual,
-              montoTotal,
-              paymentDto.cuotaId,
-              paymentDto.origenGestion === 'CIERRE_PENDIENTE',
-            );
+        } = aplicarCobro(prestamoActual, montoTotal, fechaPagoBogota, {
+          tipo: esCierrePendiente ? undefined : paymentDto.tipoRegistro,
+          cuotaId: paymentDto.cuotaId,
+          numeroEsperado: paymentDto.cuotaNumeroEsperada,
+          cierrePendiente: esCierrePendiente,
+        });
 
         const interesTotalFinalActual = truncCop(interesTotalActual);
         const moraTotalFinalActual = truncCop(moraTotalActual);
@@ -1667,11 +1340,6 @@ export class PaymentsService {
             fechaPago: fechaPagoBogota,
             montoTotal,
             metodoPago: paymentDto.metodoPago || MetodoPago.EFECTIVO,
-            // Se guarda: hasta ahora `tipoRegistro` solo decidia comportamiento (el
-            // minimo del abono, el estado de la visita, la nota de gestion) y se perdia.
-            // Por eso el export de pagos tenia una columna `esAbono` que salia siempre en
-            // false. Va sin valor por omision: si el cliente no lo manda, queda null
-            // ("no se sabe") en vez de fingir que fue un pago.
             tipoRegistro: paymentDto.tipoRegistro,
             numeroReferencia: paymentDto.numeroReferencia,
             notas: paymentDto.notas,
@@ -1807,6 +1475,7 @@ export class PaymentsService {
             totalPagado: nuevoTotalPagado,
             capitalPagado: nuevoCapitalPagado,
             interesPagado: nuevoInteresPagado,
+            interesMoraPagado: { increment: moraTotalFinalActual },
             saldoPendiente: saldoPendienteFinal,
             // Acumula lo condonado sin tocar `interesTotal`, que son las
             // condiciones originales del contrato. El total efectivo es

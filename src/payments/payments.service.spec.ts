@@ -861,9 +861,7 @@ describe('PaymentsService', () => {
         prestamoId: 'prestamo-1',
         cobradorId: 'cobrador-1',
         montoTotal: 63333,
-        tipoRegistro: 'PAGO',
-        cuotaNumeroEsperada: 10,
-        montoCuotaEsperado: 63333,
+        tipoRegistro: 'ABONO',
       });
 
       expect(pagoRegistrado(resultado).descomposicion.prestamoQuedaPagado).toBe(
@@ -1411,16 +1409,26 @@ describe('PaymentsService', () => {
       );
     });
 
-    it('si no lo mandan queda sin valor, no como PAGO', async () => {
-      // Poner PAGO por omision etiquetaria como pago lo que en realidad no se sabe.
+    it('cuando no se envía tipoRegistro se asume PAGO ordinario', async () => {
+      // PAGO es la modalidad por defecto: el pago ordinario debe corresponder
+      // exactamente al importe exigible. Para otros importes hay que enviar
+      // tipoRegistro: 'ABONO' (regla de la sección 5 del pliego).
       await service.create({
         prestamoId: 'prestamo-1',
         cobradorId: 'cobrador-1',
-        montoTotal: 10_000,
+        montoTotal: 110000,
       });
 
       const [argumento] = prisma._txMock.pago.create.mock.calls.at(-1);
-      expect(argumento.data.tipoRegistro).toBeUndefined();
+      expect(argumento.data.tipoRegistro).toBe('PAGO');
+    });
+
+    it('rechaza un PAGO directo aunque se omita el tipo o se envíe el monto esperado alterado', async () => {
+      await expect(service.create({
+        prestamoId: 'prestamo-1', cobradorId: 'cobrador-1', cuotaId: 'cuota-1',
+        montoTotal: 30_000, montoCuotaEsperado: 30_000,
+      })).rejects.toThrow(/exactamente/);
+      expect(prisma._txMock.pago.create).not.toHaveBeenCalled();
     });
 
     it('rechaza abonos menores a 1000 pesos', async () => {
@@ -1544,9 +1552,8 @@ describe('PaymentsService', () => {
           prestamoId: 'prestamo-1',
           cobradorId: 'cobrador-1',
           montoTotal: 92000,
-          tipoRegistro: 'PAGO',
+          tipoRegistro: 'ABONO',
           cuotaNumeroEsperada: 1,
-          montoCuotaEsperado: 92000,
         }),
       ).resolves.toBeDefined();
 
@@ -1641,9 +1648,13 @@ describe('PaymentsService', () => {
 
       jest.clearAllMocks();
       prisma.pago.findFirst.mockResolvedValue(null);
+      prisma.prestamo.findFirst.mockResolvedValue(PRESTAMO_ACTIVO);
+      prisma._txMock.prestamo.findFirst.mockResolvedValue(PRESTAMO_ACTIVO);
       prisma._txMock.pago.create.mockResolvedValue(PAGO_CREADO);
 
-      await service.create({ ...DTO, montoTotal: 120000 });
+      // 120.000 no coincide con el exigible (110.000): es un abono, no un
+      // pago ordinario. La llave sigue derivando del contenido.
+      await service.create({ ...DTO, montoTotal: 120000, tipoRegistro: 'ABONO' });
       const otraLlave = prisma._txMock.pago.create.mock.calls[0][0].data
         .idempotencyKey as string;
 

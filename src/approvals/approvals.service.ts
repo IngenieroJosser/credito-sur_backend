@@ -21,7 +21,6 @@ import {
   EstadoAprobacion,
   EstadoPrestamo,
   EstadoCuota,
-  type Cuota,
   TipoAprobacion,
   TipoTransaccion,
   MetodoPago,
@@ -39,6 +38,7 @@ import {
   getBogotaStartEndOfDay,
 } from '../utils/date-utils';
 import { LedgerService } from '../accounting/ledger.service';
+import { aplicarCobro, desgloseDelPago } from '../payments/aplicacion-de-cobro';
 import { randomUUID } from 'crypto';
 import {
   calcularAmortizacionFrancesa,
@@ -1533,127 +1533,6 @@ export class ApprovalsService {
     };
   }
 
-  private calcularAplicacionPago(
-    // De todo el prestamo solo se leen las cuotas: lo dijo una sonda `never`. Y la cuota
-    // es la de Prisma tal cual, con sus montos `Decimal`, porque asi llega del caller.
-    prestamo: { cuotas: Cuota[] },
-    montoTotal: number,
-    cuotaIdObjetivo?: string,
-    aplicarDesdeCuotaObjetivo = false,
-  ) {
-    const detallesPago: {
-      cuotaId: string;
-      monto: number;
-      montoCapital: number;
-      montoInteres: number;
-      montoInteresMora: number;
-    }[] = [];
-    let restante = montoTotal;
-    let capitalTotal = 0;
-    let interesTotal = 0;
-    let moraTotal = 0;
-    const cuotasActualizar: {
-      id: string;
-      montoPagado: number;
-      estado: EstadoCuota;
-    }[] = [];
-
-    const cuotasBase = prestamo.cuotas || [];
-    const cuotasAplicables = (() => {
-      if (!cuotaIdObjetivo) return cuotasBase;
-
-      if (!aplicarDesdeCuotaObjetivo) {
-        return cuotasBase.filter(
-          (cuota: { id: string }) => cuota.id === cuotaIdObjetivo,
-        );
-      }
-
-      const cuotaIndex = cuotasBase.findIndex(
-        (cuota) => cuota.id === cuotaIdObjetivo,
-      );
-
-      return cuotaIndex >= 0 ? cuotasBase.slice(cuotaIndex) : [];
-    })();
-
-    if (cuotaIdObjetivo && cuotasAplicables.length === 0) {
-      throw new BadRequestException(
-        'La cuota objetivo no está pendiente o no corresponde al préstamo indicado',
-      );
-    }
-
-    for (const cuota of cuotasAplicables) {
-      if (restante <= 0) break;
-
-      const montoCuota = Number(cuota.monto);
-      const yaPagado = Number(cuota.montoPagado);
-      const pendiente = montoCuota - yaPagado;
-      if (pendiente <= 0) continue;
-
-      const cCapital = Number(cuota.montoCapital);
-      const cInteres = Number(cuota.montoInteres);
-      const cMora = Number(cuota.montoInteresMora);
-
-      let tempYaPagado = yaPagado;
-      const yaPagadoMora = Math.min(tempYaPagado, cMora);
-      tempYaPagado -= yaPagadoMora;
-      const yaPagadoInteres = Math.min(tempYaPagado, cInteres);
-      tempYaPagado -= yaPagadoInteres;
-      const yaPagadoCapital = Math.min(tempYaPagado, cCapital);
-
-      const faltaMora = cMora - yaPagadoMora;
-      const faltaInteres = cInteres - yaPagadoInteres;
-      const faltaCapital = cCapital - yaPagadoCapital;
-
-      const pagoAplicadoMora = Math.min(restante, faltaMora);
-      restante -= pagoAplicadoMora;
-      moraTotal += pagoAplicadoMora;
-
-      const pagoAplicadoInteres = Math.min(restante, faltaInteres);
-      restante -= pagoAplicadoInteres;
-      interesTotal += pagoAplicadoInteres;
-
-      const pagoAplicadoCapital = Math.min(restante, faltaCapital);
-      restante -= pagoAplicadoCapital;
-      capitalTotal += pagoAplicadoCapital;
-
-      const totalAplicadoCuota =
-        pagoAplicadoMora + pagoAplicadoInteres + pagoAplicadoCapital;
-
-      if (totalAplicadoCuota > 0) {
-        detallesPago.push({
-          cuotaId: cuota.id,
-          monto: totalAplicadoCuota,
-          montoCapital: pagoAplicadoCapital,
-          montoInteres: pagoAplicadoInteres,
-          montoInteresMora: pagoAplicadoMora,
-        });
-
-        const nuevoMontoPagado = yaPagado + totalAplicadoCuota;
-        const COP_TOLERANCE = 1;
-        const completa = nuevoMontoPagado >= montoCuota - COP_TOLERANCE;
-        const montoPagadoFinal = completa ? montoCuota : nuevoMontoPagado;
-        const nuevoEstado = completa
-          ? EstadoCuota.PAGADA
-          : cuota.estado === EstadoCuota.PENDIENTE
-            ? EstadoCuota.PARCIAL
-            : cuota.estado;
-
-        cuotasActualizar.push({
-          id: cuota.id,
-          montoPagado: montoPagadoFinal,
-          estado: nuevoEstado,
-        });
-      }
-    }
-
-    return {
-      detallesPago,
-      cuotasActualizar,
-      capitalTotal,
-      interesTotal,
-      moraTotal,
-    };
-  }
 
   async approveItem(
     id: string,
@@ -1903,6 +1782,8 @@ export class ApprovalsService {
     const origenGestion = String(data?.origenGestion || '').trim();
     const fechaOperativaRuta = String(data?.fechaOperativaRuta || '').trim();
     const cuotaId = String(data?.cuotaId || '').trim();
+    const tipoRegistro = data?.tipoRegistro === 'ABONO' ? 'ABONO'
+      : data?.tipoRegistro === 'PAGO' ? 'PAGO' : undefined;
     const rutaId = String(data?.rutaId || '').trim();
     const esCierrePendiente = origenGestion === 'CIERRE_PENDIENTE';
     const idempotencyKey =
@@ -1939,10 +1820,12 @@ export class ApprovalsService {
                 EstadoCuota.PENDIENTE,
                 EstadoCuota.PARCIAL,
                 EstadoCuota.VENCIDA,
+                EstadoCuota.PRORROGADA,
               ],
             },
           },
           orderBy: { numeroCuota: 'asc' },
+          include: { detallesPago: { select: desgloseDelPago } },
         },
         cliente: { select: { id: true } },
       },
@@ -1970,10 +1853,12 @@ export class ApprovalsService {
                   EstadoCuota.PENDIENTE,
                   EstadoCuota.PARCIAL,
                   EstadoCuota.VENCIDA,
+                  EstadoCuota.PRORROGADA,
                 ],
               },
             },
             orderBy: { numeroCuota: 'asc' },
+            include: { detallesPago: { select: desgloseDelPago } },
           },
           cliente: { select: { id: true } },
         },
@@ -2011,12 +1896,13 @@ export class ApprovalsService {
         capitalTotal,
         interesTotal,
         moraTotal,
-      } = this.calcularAplicacionPago(
-        prestamoActual,
-        montoTotal,
-        cuotaId || undefined,
-        esCierrePendiente,
-      );
+        interesCondonado,
+      } = aplicarCobro(prestamoActual, montoTotal, fechaPagoBogota, {
+        tipo: tipoRegistro,
+        cuotaId: cuotaId || undefined,
+        numeroEsperado: Number(data?.cuotaNumeroEsperada || 0),
+        cierrePendiente: esCierrePendiente,
+      });
 
       // Pesos enteros: el peso colombiano no tiene centavos y guardar
       // fracciones aquí las arrastraba a la descomposición del pago.
@@ -2036,6 +1922,7 @@ export class ApprovalsService {
           fechaPago: fechaPagoBogota,
           montoTotal,
           metodoPago: MetodoPago.TRANSFERENCIA,
+          tipoRegistro,
           numeroReferencia: data?.numeroReferencia || null,
           notas: data?.notas || null,
           rutaId: rutaId || undefined,
@@ -2066,6 +1953,8 @@ export class ApprovalsService {
           where: { id: upd.id },
           data: {
             montoPagado: upd.montoPagado,
+            monto: upd.monto,
+            montoInteres: upd.montoInteres,
             estado: upd.estado,
             fechaPago:
               upd.estado === EstadoCuota.PAGADA ? fechaPagoBogota : undefined,
@@ -2076,7 +1965,7 @@ export class ApprovalsService {
       // Actualizar préstamo
       const nuevoSaldo = Math.max(
         0,
-        Number(prestamoActual.saldoPendiente || 0) - montoTotal,
+        Number(prestamoActual.saldoPendiente || 0) - montoTotal - interesCondonado,
       );
       const prestamoQuedaPagado = nuevoSaldo <= 0;
       let nuevoEstadoPrestamo: EstadoPrestamo = prestamoActual.estado;
@@ -2097,6 +1986,8 @@ export class ApprovalsService {
             Number(prestamoActual.capitalPagado || 0) + capitalTotal,
           interesPagado:
             Number(prestamoActual.interesPagado || 0) + interesTotal,
+          interesMoraPagado: { increment: moraTotal },
+          interesCondonado: interesCondonado > 0 ? { increment: interesCondonado } : undefined,
           saldoPendiente: nuevoSaldo,
           estado: nuevoEstadoPrestamo,
           estadoSincronizacion: 'PENDIENTE',
@@ -2117,6 +2008,7 @@ export class ApprovalsService {
           aprobadoPorId: aprobadoPorId || null,
           tipoReferencia: 'PAGO',
           referenciaId: numeroPago,
+          fechaTransaccion: fechaPagoBogota,
         },
       });
 
@@ -4013,63 +3905,80 @@ export class ApprovalsService {
         ? JSON.parse(approval.datosSolicitud)
         : approval.datosSolicitud;
 
-    // Calcular nueva fecha: si viene explicita la usamos, sino calculamos con diasGracia
-    const fechaOriginal = data.fechaVencimientoOriginal
-      ? new Date(data.fechaVencimientoOriginal)
-      : new Date();
-
-    let nuevaFecha: Date;
-    if (data.nuevaFechaVencimiento) {
-      nuevaFecha = new Date(data.nuevaFechaVencimiento);
-    } else if (data.diasGracia) {
-      nuevaFecha = new Date(
-        Date.now() + Number(data.diasGracia) * 24 * 60 * 60 * 1000,
-      );
-    } else {
-      // Por defecto 30 dias de gracia
-      nuevaFecha = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    if (data.decision === 'DEJAR_QUIETO') return;
+    const prestamoId = String(data.prestamoId || approval.referenciaId || '');
+    const responsable = aprobadoPorId || approval.solicitadoPorId;
+    const montoInteres = Number(data.montoInteres ?? 0);
+    const dias = Number(data.diasGracia ?? 30);
+    const hoy = getBogotaDayKey();
+    const fechaExplicita = data.nuevaFechaVencimiento || data.fechaLimite;
+    const nuevaFecha = fechaExplicita
+      ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(fechaExplicita)
+        ? fechaExplicita + 'T12:00:00-05:00' : fechaExplicita)
+      : new Date(Date.now() + dias * 86_400_000);
+    const nuevaClave = getBogotaDayKey(nuevaFecha);
+    if (prestamoId !== approval.referenciaId || !prestamoId ||
+        !Number.isSafeInteger(montoInteres) || montoInteres < 0 ||
+        !nuevaClave || nuevaClave < hoy) {
+      throw new BadRequestException('Revise el crédito, la fecha y el cargo autorizado.');
     }
 
     await this.prisma.$transaction(async (tx) => {
-      // 1. Crear el registro de extension de pago
+      await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${prestamoId} FOR UPDATE`;
+      const credito = await tx.prestamo.findFirst({
+        where: { id: prestamoId, eliminadoEn: null,
+          estado: { in: [...ESTADOS_COBRABLES] } },
+        include: { cuotas: { orderBy: { numeroCuota: 'asc' } } },
+      });
+      if (!credito) throw new BadRequestException('El crédito ya no está abierto para prorrogar.');
+      const vencidas = credito.cuotas.filter(c => c.estado !== EstadoCuota.PAGADA &&
+        Number(c.monto) > Number(c.montoPagado) &&
+        getBogotaDayKey(c.fechaVencimientoProrroga ?? c.fechaVencimiento) < hoy);
+      const cuota = data.cuotaId ? vencidas.find(c => c.id === data.cuotaId) : vencidas[0];
+      if (!cuota) throw new BadRequestException('La cuota seleccionada ya no tiene saldo vencido en este crédito.');
+
       const extension = await tx.extensionPago.create({
         data: {
-          prestamoId: data.prestamoId,
-          fechaVencimientoOriginal: fechaOriginal,
+          prestamoId,
+          fechaVencimientoOriginal: cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
           nuevaFechaVencimiento: nuevaFecha,
-          razon: data.comentarios || data.razon || 'Prorroga aprobada',
-          aprobadoPorId: aprobadoPorId || approval.solicitadoPorId,
+          razon: data.comentarios || data.razon || 'Prórroga aprobada',
+          aprobadoPorId: responsable,
         },
       });
-
-      // 2. Marcar TODAS las cuotas vencidas como PRORROGADA y actualizar su fecha
       await tx.cuota.updateMany({
-        where: {
-          prestamoId: data.prestamoId,
-          estado: 'VENCIDA',
-        },
+        where: { prestamoId, id: { in: vencidas.map(c => c.id) } },
+        data: { estado: EstadoCuota.PRORROGADA, fechaVencimientoProrroga: nuevaFecha },
+      });
+      await tx.cuota.update({
+        where: { id: cuota.id, prestamoId },
         data: {
-          estado: 'PRORROGADA',
-          fechaVencimientoProrroga: nuevaFecha,
+          extensionId: extension.id,
+          ...(montoInteres > 0 && {
+            monto: { increment: montoInteres },
+            montoInteresMora: { increment: montoInteres },
+          }),
         },
       });
-
-      // 3. Si hay una cuota específica, vincularla
-      if (data.cuotaId) {
-        await tx.cuota.update({
-          where: { id: data.cuotaId },
-          data: { extensionId: extension.id },
-        });
-      }
-
-      // 4. Cambiar estado del préstamo a ACTIVO y actualizar fecha fin
       await tx.prestamo.update({
-        where: { id: data.prestamoId },
+        where: { id: prestamoId },
         data: {
-          fechaFin: nuevaFecha,
+          fechaFin: credito.fechaFin < nuevaFecha ? nuevaFecha : credito.fechaFin,
           estado: EstadoPrestamo.ACTIVO,
+          estadoSincronizacion: 'PENDIENTE',
+          version: { increment: 1 },
+          ...(montoInteres > 0 && { saldoPendiente: { increment: montoInteres } }),
         },
       });
+      await tx.registroAuditoria.create({ data: {
+        usuarioId: responsable, entidad: 'Prestamo', entidadId: prestamoId,
+        accion: 'APROBAR_PRORROGA',
+        cambios: { aprobacionId: approval.id, extensionId: extension.id,
+          cuotaDelCargoId: cuota.id, montoInteres,
+          fechaAnterior: getBogotaDayKey(cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento),
+          nuevaFecha: nuevaClave, cuotasProrrogadas: vencidas.map(c => c.id),
+          concepto: data.tipo === 'ASIGNAR_MORA' ? 'MORA_MANUAL' : 'COSTO_PRORROGA' },
+      } });
     });
 
     try {

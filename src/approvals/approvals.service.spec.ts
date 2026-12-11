@@ -62,12 +62,14 @@ type TxDePruebas = {
   caja: MetodosDeModelo;
   cuota: MetodosDeModelo;
   efectoProvisional: MetodosDeModelo;
+  extensionPago: MetodosDeModelo;
   gasto: MetodosDeModelo;
   journalEntry: MetodosDeModelo;
   multimedia: MetodosDeModelo;
   pago: MetodosDeModelo;
   prestamo: MetodosDeModelo;
   producto: MetodosDeModelo;
+  registroAuditoria: MetodosDeModelo;
   registroVisita: MetodosDeModelo;
   ruta: MetodosDeModelo;
   transaccion: MetodosDeModelo;
@@ -100,6 +102,13 @@ function buildPrismaMock(): PrismaDeAprobaciones {
       update: jest.fn().mockResolvedValue({}),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       count: jest.fn().mockResolvedValue(0),
+      findFirst: jest.fn().mockResolvedValue({ id: 'cuota-1' }),
+    },
+    extensionPago: {
+      create: jest.fn().mockResolvedValue({ id: 'extension-1' }),
+    },
+    registroAuditoria: {
+      create: jest.fn().mockResolvedValue({}),
     },
     prestamo: {
       // La reversión valida contra el préstamo antes de deshacer nada, y de
@@ -115,15 +124,18 @@ function buildPrismaMock(): PrismaDeAprobaciones {
         totalPagado: 0,
         capitalPagado: 0,
         interesPagado: 0,
+        fechaFin: new Date('2026-12-01T12:00:00-05:00'),
         cuotas: [
           {
             id: 'cuota-1',
+            numeroCuota: 1,
             monto: 100000,
             montoPagado: 0,
             montoCapital: 80000,
             montoInteres: 15000,
             montoInteresMora: 5000,
             estado: EstadoCuota.VENCIDA,
+            fechaVencimiento: new Date('2026-12-01T12:00:00-05:00'),
           },
         ],
         cliente: { id: 'cliente-1' },
@@ -226,15 +238,18 @@ function buildPrismaMock(): PrismaDeAprobaciones {
         totalPagado: 0,
         capitalPagado: 0,
         interesPagado: 0,
+        fechaFin: new Date('2026-12-01T12:00:00-05:00'),
         cuotas: [
           {
             id: 'cuota-1',
+            numeroCuota: 1,
             monto: 100000,
             montoPagado: 0,
             montoCapital: 80000,
             montoInteres: 15000,
             montoInteresMora: 5000,
             estado: EstadoCuota.VENCIDA,
+            fechaVencimiento: new Date('2026-12-01T12:00:00-05:00'),
           },
         ],
         cliente: { id: 'cliente-1' },
@@ -2054,5 +2069,87 @@ describe('Aprobar un credito con cambios', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+/**
+ * Prórroga de pago: el interés autorizado tiene que llegar a la obligación.
+ *
+ * La solicitud guardaba `montoInteres` en `datosSolicitud`, pero la aprobación
+ * solo prorrogaba las cuotas y nunca aplicaba el cargo: el cliente quedaba
+ * prorrogado y el dinero autorizado desaparecía sin cobrarse ni figurar en el
+ * saldo. Estas pruebas fijan ese contrato.
+ */
+describe('prórroga de pago: el interés autorizado llega a la obligación', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const aprobacionDeProrroga = (datos: Record<string, unknown>) =>
+    aprobacion({
+      id: 'aprobacion-prorroga',
+      tipoAprobacion: TipoAprobacion.PRORROGA_PAGO,
+      referenciaId: 'prestamo-1',
+      solicitadoPorId: 'cobrador-1',
+      estado: EstadoAprobacion.PENDIENTE,
+      datosSolicitud: datos as Prisma.JsonObject,
+    });
+
+  const buscarDato = (
+    llamadas: unknown[][],
+    campo: string,
+  ): Record<string, unknown> | undefined =>
+    llamadas
+      .map((c) => (c[0] as { data?: Record<string, unknown> })?.data)
+      .find((data) => data && campo in data);
+
+  it('suma el interés a la cuota prorrogada y al saldo pendiente', async () => {
+    const prisma = buildPrismaMock();
+    prisma.aprobacion.findUnique.mockResolvedValue(
+      aprobacionDeProrroga({
+        prestamoId: 'prestamo-1',
+        cuotaId: 'cuota-1',
+        montoInteres: 15000,
+        diasGracia: 15,
+      }),
+    );
+
+    await makeService(prisma).approveItem(
+      'aprobacion-prorroga',
+      TipoAprobacion.PRORROGA_PAGO,
+      'admin-1',
+    );
+
+    const cargo = buscarDato(prisma._tx.cuota.update.mock.calls, 'montoInteresMora');
+    expect(cargo?.montoInteresMora).toEqual({ increment: 15000 });
+    expect(cargo?.monto).toEqual({ increment: 15000 });
+    expect(prisma._tx.registroAuditoria.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ accion: 'APROBAR_PRORROGA', usuarioId: 'admin-1' }),
+    }));
+    expect(prisma._tx.transaccion.create).not.toHaveBeenCalled();
+
+    const saldo = buscarDato(prisma._tx.prestamo.update.mock.calls, 'saldoPendiente');
+    expect(saldo?.saldoPendiente).toEqual({ increment: 15000 });
+  });
+
+  it('con costo cero no genera ningún cargo', async () => {
+    const prisma = buildPrismaMock();
+    prisma.aprobacion.findUnique.mockResolvedValue(
+      aprobacionDeProrroga({
+        prestamoId: 'prestamo-1',
+        cuotaId: 'cuota-1',
+        montoInteres: 0,
+        diasGracia: 15,
+      }),
+    );
+
+    await makeService(prisma).approveItem(
+      'aprobacion-prorroga',
+      TipoAprobacion.PRORROGA_PAGO,
+      'admin-1',
+    );
+
+    expect(buscarDato(prisma._tx.cuota.update.mock.calls, 'montoInteresMora')).toBeUndefined();
+    expect(buscarDato(prisma._tx.prestamo.update.mock.calls, 'saldoPendiente')).toBeUndefined();
   });
 });
