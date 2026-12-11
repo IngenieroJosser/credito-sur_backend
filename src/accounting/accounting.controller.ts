@@ -258,6 +258,7 @@ export class AccountingController {
     @Query('accountPrefix') accountPrefix?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @Query('vistaEgreso') vistaEgreso?: string,
   ) {
     return this.accountingService.getMovimientosLedger({
       fechaInicio,
@@ -266,6 +267,7 @@ export class AccountingController {
       cajaId,
       accountCode,
       accountPrefix,
+      vistaEgreso,
       page: page ? parseInt(page) : 1,
       limit: limit ? parseInt(limit) : 50,
     });

@@ -203,6 +203,24 @@ function makeService(prisma: DobleDePrisma) {
 }
 
 describe('AccountingService financial ledger controls', () => {
+  it('filters costs by account nature independently of the cash line', async () => {
+    const prisma = buildPrismaMock();
+    await makeService(prisma).getMovimientosLedger({ vistaEgreso: 'COSTOS', cajaId: 'oficina' });
+    expect(prisma.journalEntry.count).toHaveBeenCalledWith({
+      where: {
+        AND: [{ lines: { some: { account: { type: 'COSTOS' } } } }],
+        lines: { some: { cajaId: 'oficina' } },
+      },
+    });
+  });
+
+  it('only selects outgoing cash lines for the cash history', async () => {
+    const prisma = buildPrismaMock();
+    await makeService(prisma).getMovimientosLedger({ vistaEgreso: 'SALIDAS_CAJA' });
+    expect(prisma.journalEntry.count).toHaveBeenCalledWith({
+      where: { lines: { some: { cajaId: { not: null }, creditAmount: { gt: 0 } } } },
+    });
+  });
   beforeEach(() => {
     jest.clearAllMocks();
   });

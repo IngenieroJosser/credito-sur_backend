@@ -1540,6 +1540,7 @@ export class AccountingService {
     cajaId?: string;
     accountCode?: string;
     accountPrefix?: string;
+    vistaEgreso?: string;
     page?: number;
     limit?: number;
   }) {
@@ -1550,6 +1551,7 @@ export class AccountingService {
       cajaId,
       accountCode,
       accountPrefix,
+      vistaEgreso,
       page = 1,
       limit = 50,
     } = filtros;
@@ -1588,6 +1590,15 @@ export class AccountingService {
     }
     if (cajaId) {
       lineFilters.push({ cajaId });
+    }
+    if (vistaEgreso === 'SALIDAS_CAJA') {
+      lineFilters.push({ cajaId: { not: null }, creditAmount: { gt: 0 } });
+    } else if (vistaEgreso === 'GASTOS' || vistaEgreso === 'COSTOS') {
+      // En resultados la cuenta de gasto o costo es normalmente la contrapartida de la caja.
+      // No se exige que ambas pertenezcan a la misma línea.
+      where.AND = [{ lines: { some: { account: { type: vistaEgreso } } } }];
+    } else if (vistaEgreso) {
+      throw new BadRequestException('La vista de egresos debe ser gastos, costos o salidas de caja.');
     }
     if (accountCode) {
       lineFilters.push({ accountCode });
@@ -1766,6 +1777,7 @@ export class AccountingService {
           id: line.id,
           accountCode: line.accountCode,
           accountName: line.account?.name || line.accountCode,
+          accountType: line.account?.type,
           debitAmount: Number(line.debitAmount || 0),
           creditAmount: Number(line.creditAmount || 0),
           cajaId: line.cajaId,
