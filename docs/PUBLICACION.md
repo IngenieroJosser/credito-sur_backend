@@ -68,7 +68,7 @@ Verificado contra el Excel exacto (`fe4f46a2…`) y el endpoint real:
    fecha, guardado fuera del repo.
 1. **Restauración aislada** del respaldo nuevo en Postgres local,
    verificación de `_prisma_migrations` y conteos base.
-2. **`prisma migrate deploy`** — aplica las 10 migraciones pendientes:
+2. **`prisma migrate deploy`** — aplica las 11 migraciones pendientes:
    - 9 ya verificadas sobre la copia del 11-dic (catálogo contable,
      alineación de esquema, interés condonado, reversión no destructiva,
      trazabilidad interés condonado, orden de aplicación, registradoPor
@@ -410,7 +410,7 @@ limpios. No se hizo reformateación masiva, según lo acordado.
 1. Respaldo actualizado de producción.
 2. Restauración y comprobación aislada.
 3. Publicación coordinada de backend y frontend.
-4. Aplicación de las diez migraciones pendientes (`migrate deploy`).
+4. Aplicación de las once migraciones pendientes (`migrate deploy`).
 5. Saneamiento de fechas de pago artificiales (~1.527 filas esperadas).
 6. Corrección de los calendarios quincenales elegibles (~61).
 7. Verificación financiera y operativa posterior.
