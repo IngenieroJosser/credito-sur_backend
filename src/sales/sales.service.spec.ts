@@ -327,6 +327,7 @@ describe('SalesService venta contado', () => {
       creadoPorId: 'vendedor-1',
       metodoPago: 'TRANSFERENCIA',
       notas: 'Transferencia Bancolombia',
+      fechaEfectiva: '2025-09-04',
     });
 
     expect(tx.caja.findFirst).toHaveBeenCalledWith(
@@ -343,6 +344,7 @@ describe('SalesService venta contado', () => {
         data: expect.objectContaining({
           clienteId: 'cliente-1',
           cajaId: 'caja-banco-1',
+          fechaTransaccion: new Date('2025-09-04T05:00:00Z'),
           tipo: TipoTransaccion.INGRESO,
           monto: 1_000_000,
           tipoReferencia: 'VENTA_CONTADO',
@@ -360,6 +362,7 @@ describe('SalesService venta contado', () => {
         cuotaInicial: 1_000_000,
         cajaId: 'caja-banco-1',
         accountCodeCaja: '1.1.2',
+        fechaEfectiva: new Date('2025-09-04T05:00:00Z'),
         createdBy: 'vendedor-1',
       }),
       tx,

@@ -232,6 +232,7 @@ export class SalesService {
         const journalEntry = await this.ledgerService.registrarVentaArticulo(
           {
             prestamoId: referenciaId,
+            fechaEfectiva,
             precioVenta,
             costoArticulo: Number(producto.costo || 0),
             montoFinanciado: 0,

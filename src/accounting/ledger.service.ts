@@ -41,6 +41,7 @@ export interface JournalLineDto {
 }
 
 export interface RegistrarAsientoDto {
+  fechaEfectiva?: Date;
   referenceType: ReferenceTypeContable;
   referenceId: string;
   description?: string;
@@ -114,6 +115,7 @@ export interface RegistrarAjusteCarteraParams {
 }
 
 export interface RegistrarVentaArticuloParams {
+  fechaEfectiva?: Date;
   prestamoId: string;
   precioVenta: number;
   costoArticulo: number;
@@ -385,7 +387,7 @@ export class LedgerService {
       // entidad de origen se toma su fecha efectiva; el resto queda NULL y
       // los lectores caen a `createdAt`, que se conserva como fecha de
       // registro.
-      const fechaContable = await this.resolverFechaContableEfectiva(
+      const fechaContable = dto.fechaEfectiva ?? await this.resolverFechaContableEfectiva(
         tx,
         referenceType,
         referenceId,
@@ -647,6 +649,7 @@ export class LedgerService {
       {
         referenceType: 'VENTA_ARTICULO',
         referenceId: params.prestamoId,
+        fechaEfectiva: params.fechaEfectiva,
         description: `Venta de artículo — precio: ${formatCurrency(precioVenta)} | costo: ${formatCurrency(costoArticulo)}`,
         createdBy: params.createdBy,
         lines,
