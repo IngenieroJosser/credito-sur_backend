@@ -417,3 +417,85 @@ limpios. No se hizo reformateación masiva, según lo acordado.
 
 Sin migraciones nuevas: el esquema actual ya cubre todas las
 correcciones. Sin push, merge, despliegue ni Neon hasta autorización.
+
+---
+
+# Cierre de calidad SonarQube y manejo de errores (12-dic-2026, segunda ronda)
+
+## Commits y push (autorizados, sin merge)
+
+Backend (`refactor/estructura-2026-12`, PR #334) — HEAD `bd54122`:
+- `3e7c5eb` refactor(sonar): resolver complejidad cognitiva y duplicacion en codigo nuevo
+- `73e6dbc` fix(errors): distinguir errores de dominio de excepciones tecnicas
+- `5a17ace` chore(saneamiento): runner SQL transaccional y script de reversion
+- `bd54122` ci: pruebas, cobertura LCOV y analisis SonarQube Cloud
+
+Frontend (`refactor/estructura-2026-12`, PR #321) — HEAD `861fc66e`:
+- `cbdaebab` fix(errors): endurecer mensajes de error visibles para el usuario
+- `d2c36fb8` refactor(sonar): resolver complejidad cognitiva, ternarios y esperas en e2e
+- `861fc66e` ci: pruebas, cobertura LCOV y analisis SonarQube Cloud
+
+Ambas ramas pusheadas a origin; los PR siguen abiertos, sin merge.
+
+## Manejo de errores (estado final)
+
+- Backend: `ErroresClarosFilter` global intacto. Los errores deliberados
+  de validación de la importación histórica usan
+  `ErrorDeValidacionHistorica` (400 con mensaje de negocio); cualquier
+  otro fallo técnico llega al filtro y sale como mensaje seguro +
+  referencia ERR-xxx. `error.message` ya no se relanza a ciegas en
+  `expediente-historico.service.ts`.
+- Frontend: `mensajeDeError` clasifica por estructura (transporte,
+  HTTP, runtime JS, negocio) — no por idioma. `export-service`
+  traduce timeouts/red de axios y solo acepta `message` del JSON de
+  error del backend; nunca cuerpos arbitrarios ni HTML de proxies.
+  Operaciones que mueven dinero aceptan `operacionFinanciera` para no
+  invitar a reintentar a ciegas tras un timeout.
+- `app/error.tsx` y `app/global-error.tsx` añadidos (recuperación con
+  "Reintentar" / "Volver al inicio", en español, sin stack traces).
+- Pruebas nuevas: `__tests__/lib/manejo-errores-endurecido.test.ts`
+  (28 casos: transporte, timeouts, axios, HTML, JSON de error,
+  descargas, runtime JS, códigos de referencia, operación financiera
+  incierta).
+
+## Verificación de esta ronda
+
+- `tsc --noEmit`: limpio en ambos repos. `nest build` y `next build`
+  (117 rutas): OK.
+- Frontend: 9.235/9.235 pruebas. Backend: 1.589 aprobadas + 2 skipped;
+  `expediente-historico.aislada.spec.ts` pasa contra el Postgres
+  aislado `fase3_pruebas` (el fallo previo fue ambiental: la suite
+  necesita la instancia en :55484).
+- SonarQube: pendiente el nuevo análisis sobre los HEAD pusheados.
+  La duplicación, Reliability y Quality Gate solo se confirman con el
+  re-escaneo; el dump previo (`bb949b1`) ya no representa el árbol.
+
+## CI mínima (GitHub Actions)
+
+`.github/workflows/calidad-sonar.yml` + `sonar-project.properties` en
+ambos repos: pnpm/npm con lockfile, typecheck, Jest con cobertura lcov,
+PostgreSQL 16 temporal en el backend para las suites `*.aislada`
+(base `fase3_pruebas`, nunca Neon) y `sonar-scanner`. El workflow ya se
+disparó con el push (checks `pruebas-cobertura-sonar` en curso).
+
+**Bloqueo para el usuario**: crear el secret `SONAR_TOKEN` en cada
+repositorio de GitHub y cambiar el análisis del proyecto en SonarCloud
+de automático a CI (para que reciba el lcov). Sin eso el paso de
+Sonar fallará; las pruebas y la cobertura sí corren.
+
+## SQL en producción (mecanismo propuesto)
+
+`scripts/saneamiento/ejecutar-sql.js`: ejecuta un `.sql` completo (con
+su propio BEGIN/COMMIT) contra `DATABASE_URL` usando `pg` (ya es
+dependencia del backend), pensado para **Render Shell** sobre el
+servicio de producción durante la ventana de mantenimiento:
+
+```
+node scripts/saneamiento/ejecutar-sql.js scripts/saneamiento/saneamiento-fechas-ficticias.sql
+```
+
+Requiere que el plan de Render permita Shell (está en planes Standard
+hacia arriba; en Hobby no). Si no hay Shell: la alternativa de menor
+intervención es que el propietario de Neon ejecute el mismo archivo
+con `psql` — el script es autocontenido y transaccional. No se crearon
+endpoints ni se tocó el arranque de la app.
