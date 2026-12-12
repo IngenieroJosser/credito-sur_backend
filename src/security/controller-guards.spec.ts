@@ -79,7 +79,7 @@ describe('controller authentication guards', () => {
 
   it('y no deja cobrar a quien no cobra', () => {
     // El contador lleva costos y reportes; el punto de venta, ventas. Ninguno
-    // de los dos sale a cobrar (`credisur.md`).
+    // de los dos sale a cobrar (`AGENTS.md` raíz).
     const roles = (Reflect.getMetadata(
       CLAVE_ROLES,
       PaymentsController.prototype.create,

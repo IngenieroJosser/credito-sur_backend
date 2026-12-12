@@ -49,20 +49,25 @@ export const FRASES: Record<string, string> = {
   RECHAZAR_PRESTAMO: 'Rechazó un crédito',
   ARCHIVAR_PRESTAMO: 'Archivó un crédito',
   RESTAURAR_PRESTAMO: 'Restauró un crédito',
+  REABRIR_CREDITO_CERRADO: 'Reabrió un crédito cerrado',
   ELIMINAR_PRESTAMO: 'Eliminó un crédito',
   ELIMINAR_DEFINITIVO_PRESTAMO: 'Eliminó definitivamente un crédito',
   EDITAR_PLAN_ADMINISTRATIVO: 'Corrigió el plan de pago',
   CORREGIR_ARTICULO_HISTORICO: 'Corrigió un crédito de artículo',
+  CORREGIR_CALENDARIO_HISTORICO: 'Corrigió el calendario de un crédito histórico',
 
   // Dinero
   REGISTRAR_PAGO: 'Registró un pago',
   PAGO: 'Registró un pago',
   REVERSAR_PAGO: 'Reversó un pago',
+  CORREGIR_FECHA_PAGO: 'Corrigió la fecha de un pago',
+  CORREGIR_FECHA_CUOTA: 'Corrigió la fecha de una cuota',
   ASIGNAR_MORA: 'Asignó mora',
   MORA_PROCESADA: 'Procesó la mora del día',
 
   // Clientes
   CREAR_CLIENTE: 'Creó un cliente',
+  ACTUALIZAR_CLIENTE: 'Modificó un cliente',
   RECHAZAR_CLIENTE: 'Rechazó un cliente',
   ARCHIVAR_CLIENTE: 'Archivó un cliente',
   RESTAURAR_CLIENTE: 'Restauró un cliente',
@@ -74,7 +79,11 @@ export const FRASES: Record<string, string> = {
   // Rutas y jornada
   CREAR_RUTA: 'Creó una ruta',
   TRASLADAR_CLIENTE: 'Trasladó un cliente de ruta',
+  ASIGNAR_CLIENTE_RUTA: 'Asignó un cliente a una ruta',
+  REMOVER_CLIENTE_RUTA: 'Quitó un cliente de una ruta',
+  TRASLADAR_PRESTAMO: 'Trasladó un crédito de ruta',
   JORNADA_CERRADA_REGULARIZADA: 'Regularizó una jornada cerrada',
+  ANULAR_AUSENCIA: 'Anuló una ausencia de visita',
 
   // Usuarios y accesos
   CREAR_USUARIO: 'Creó un usuario',
@@ -83,11 +92,13 @@ export const FRASES: Record<string, string> = {
   RESTAURAR_USUARIO: 'Restauró un usuario',
   OCULTAR_USUARIO_ARCHIVADO: 'Ocultó un usuario archivado',
   RESETEAR_CONTRASENA: 'Restableció una contraseña',
+  CAMBIAR_CONTRASENA: 'Cambió la contraseña de un usuario',
   PERMISOS_ACTUALIZADOS: 'Cambió permisos',
   TOGGLE_ESTADO: 'Activó o desactivó un usuario',
 
   // Prórrogas y reprogramaciones
   APROBAR_PRORROGA: 'Aprobó una prórroga',
+  REVERSAR_CARGO_PRORROGA: 'Reversó un cargo de prórroga',
   REVERTIR_PRORROGA: 'Revirtió una prórroga',
   REPROGRAMACION_SOLICITADA: 'Solicitó reprogramar una cuota',
   REPROGRAMACION_APROBADA: 'Aprobó una reprogramación',
@@ -96,6 +107,80 @@ export const FRASES: Record<string, string> = {
   // Inventario
   INVENTARIO_ACTUALIZADO: 'Actualizó el inventario',
   ELIMINAR_DEFINITIVO_PRODUCTO: 'Eliminó definitivamente un producto',
+  PRODUCTO_CREADO: 'Creó un artículo',
+  PRODUCTO_ACTUALIZADO: 'Actualizó un artículo',
+  PRODUCTO_ELIMINADO: 'Eliminó un artículo',
+  PRODUCTO_RESTAURADO: 'Restauró un artículo',
+  PRODUCTO_OCULTADO: 'Ocultó un artículo archivado',
+
+  // Ventas y caja
+  VENTA_CONTADO_REGISTRADA: 'Registró una venta de contado',
+  CAJA_CREADA: 'Creó una caja',
+  CAJA_ACTUALIZADA: 'Actualizó una caja',
+  CAJA_ELIMINADA: 'Eliminó una caja',
+  CAJA_RESPONSABLE_CAMBIADO: 'Cambió el responsable de una caja',
+  MOVIMIENTO_REGISTRADO: 'Registró un movimiento de caja',
+  RECOLECCION_REGISTRADA: 'Registró una recolección',
+  ARQUEO_REGISTRADO: 'Registró un arqueo',
+  SOLICITUD_BASE_REGISTRADA: 'Registró una solicitud de base',
+  GASTO_SOLICITADO: 'Solicitó un gasto',
+  GASTO_REGISTRADO: 'Registró un gasto',
+  ABONO_DEUDA_REGISTRADO: 'Registró un abono a deuda de cobrador',
+
+  // Aprobaciones
+  SOLICITUD_APROBACION_CREADA: 'Registró una solicitud de aprobación',
+  APROBACION_APROBADA: 'Aprobó una solicitud',
+  APROBACION_RECHAZADA: 'Rechazó una solicitud',
+  APROBACION_CONFIRMADA: 'Confirmó una eliminación aprobada',
+  APROBACION_REVERTIDA: 'Revirtió una eliminación aprobada',
+
+  // Seguridad y sesión
+  LOGIN: 'Inició sesión',
+  LOGIN_FALLIDO: 'Falló al iniciar sesión',
+  LOGIN_USUARIO_INACTIVO: 'Intentó entrar con un usuario inactivo',
+  LOGOUT: 'Cerró sesión',
+  CONTRASENA_RESTABLECIDA: 'Restableció una contraseña',
+  RECUPERACION_SOLICITADA: 'Solicitó recuperar la contraseña',
+  RECUPERACION_CODIGO_FALLIDO: 'Falló al verificar el código de recuperación',
+  CONFIG_ACTUALIZADA: 'Actualizó la configuración',
+
+  // Clientes: lista negra y alertas
+  AGREGAR_LISTA_NEGRA: 'Agregó un cliente a la lista negra',
+  QUITAR_LISTA_NEGRA: 'Quitó un cliente de la lista negra',
+  ALERTA_CLIENTE_CREADA: 'Creó una alerta de cliente',
+  ALERTA_CLIENTE_RESUELTA: 'Resolvió una alerta de cliente',
+
+  // Jornadas y sincronización
+  JORNADA_ACTIVADA: 'Activó una jornada',
+  JORNADA_CERRADA: 'Cerró una jornada',
+  SYNC_CONFLICT_REPORTADO: 'Reportó un conflicto de sincronización',
+  SYNC_CONFLICT_RESUELTO: 'Resolvió un conflicto de sincronización',
+  SYNC_CONFLICT_DESCARTADO: 'Descartó un conflicto de sincronización',
+  SYNC_CONFLICT_ELIMINADO: 'Eliminó un conflicto de sincronización',
+
+  // Mora
+  NIVEL_RIESGO_ACTUALIZADO: 'Actualizó el nivel de riesgo de un cliente',
+
+  // Importaciones
+  IMPORTACION_INVENTARIO_CONFIRMADA: 'Confirmó una importación de inventario',
+  IMPORTACION_CLIENTES_CREDITOS_CONFIRMADA:
+    'Confirmó una importación de clientes y créditos',
+  IMPORTACION_REVERTIDA: 'Revirtió una importación',
+  IMPORTACION_RECHAZADA: 'Rechazó una importación por errores de validación',
+
+  // Contabilidad: procesos y correcciones
+  APERTURA_CONTABLE_EJECUTADA: 'Ejecutó la apertura contable',
+  MIGRACION_LEDGER_APLICADA: 'Aplicó la migración del libro contable',
+  REGULARIZACION_CENTAVOS_APLICADA:
+    'Regularizó los centavos del libro contable',
+  REPARACION_CAJA_OFICINA_APLICADA:
+    'Reparó el saldo de la caja de oficina',
+  REPARACION_SALDOS_CAJA_APLICADA: 'Reparó los saldos de las cajas',
+  REGULARIZACION_INVENTARIO_APLICADA:
+    'Regularizó el inventario contable',
+
+  // Documentos
+  ARCHIVO_CARGADO: 'Cargó un archivo',
 
   // Genéricas (el módulo que las escribe ya dice la entidad)
   CREAR: 'Creó un registro',
