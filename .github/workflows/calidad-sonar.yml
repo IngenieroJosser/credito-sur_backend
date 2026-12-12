@@ -1,0 +1,74 @@
+name: Calidad y SonarQube
+
+on:
+  push:
+    branches: [main, 'refactor/**']
+  pull_request:
+
+jobs:
+  pruebas-cobertura-sonar:
+    runs-on: ubuntu-latest
+
+    services:
+      # Instancia PostgreSQL temporal y aislada para las suites *.aislada.
+      # Se publica en el puerto 55484 porque las pruebas validan ese puerto;
+      # la base es fase3_pruebas, nunca producción ni Neon.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: fase3_pruebas
+        ports:
+          - 55484:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d fase3_pruebas"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:55484/fase3_pruebas?schema=public
+      CREDISUR_IMPORTACION_TEST_URL: postgresql://postgres:postgres@127.0.0.1:55484/fase3_pruebas
+      CREDISUR_HABILITAR_CARGA_HISTORICA_PRUEBA: '1'
+      # Valores de prueba: no son secretos reales, solo habilitan el arranque
+      # de validaciones de entorno dentro de Jest.
+      JWT_SECRET: ci-solo-pruebas-no-es-secreto
+      JWT_REFRESH_SECRET: ci-solo-pruebas-no-es-secreto
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Instalar dependencias
+        run: pnpm install --frozen-lockfile
+
+      - name: Generar cliente Prisma
+        run: node scripts/ensure-prisma-client.js
+
+      - name: Aplicar migraciones versionadas a la base de pruebas
+        run: npx prisma migrate deploy
+
+      - name: TypeScript
+        run: npx tsc --noEmit -p tsconfig.json
+
+      - name: Pruebas con cobertura LCOV
+        # --runInBand: las suites aisladas comparten fase3_pruebas y en
+        # paralelo producen timeouts ambientales.
+        run: npx jest --coverage --coverageReporters=lcovonly --runInBand
+
+      - name: Análisis SonarQube Cloud
+        uses: SonarSource/sonarqube-scan-action@v6
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
