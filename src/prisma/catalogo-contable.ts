@@ -185,7 +185,8 @@ export const CUENTAS_CONTABLES: readonly CuentaDelCatalogo[] = [
     name: 'Ajustes Pendientes',
     type: 'PASIVO',
     nature: 'ACREEDORA',
-    description: 'Sobrantes de arqueo por identificar',
+    description:
+      'Sobrantes de arqueo por identificar y saldos a favor de clientes',
   },
   // 3. INGRESOS
   {
