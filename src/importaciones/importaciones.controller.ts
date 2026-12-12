@@ -37,6 +37,7 @@ import { SWAGGER_JWT_AUTH } from '../auth/constants/swagger-auth.constants';
 
 import { RequestConUsuario } from '../common/types';
 import { prepararHistoricos } from './preparacion/preparar-historicos';
+import { ErrorDeValidacionHistorica } from './preparacion/error-validacion-historica';
 import { generarConsolidadoHistorico } from './preparacion/consolidado-historico';
 import { ExpedienteHistoricoService } from './preparacion/expediente-historico.service';
 import {
@@ -291,11 +292,12 @@ export class ImportacionesController {
         modo === 'revisar' ? undefined : decisiones,
       );
     } catch (error) {
-      throw new BadRequestException(
-        error instanceof Error
-          ? error.message
-          : 'No se pudo preparar la cartera.',
-      );
+      // Solo los errores de dominio (archivo/decisiones inválidos) se
+      // muestran tal cual; un fallo técnico sigue hasta el filtro global.
+      if (error instanceof ErrorDeValidacionHistorica) {
+        throw new BadRequestException(error.message);
+      }
+      throw error;
     }
     if (integral && !preparacion.modoIntegral) {
       throw new BadRequestException(

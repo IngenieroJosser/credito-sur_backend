@@ -26,6 +26,7 @@ import {
   type DecisionesHistoricas,
 } from './decisiones-historicas';
 import { huellaDecisiones, VERSION_PREPARACION } from './version-preparacion';
+import { ErrorDeValidacionHistorica } from './error-validacion-historica';
 import {
   leerFuentes,
   type FilaOrigen,
@@ -77,6 +78,11 @@ function problema(
   fila.excepciones.push({ campo, motivo, sugerencia });
 }
 
+function verificacionDe(evidencia: string | undefined, aplicar: boolean) {
+  if (evidencia && aplicar) return 'APROBADO';
+  return aplicar ? 'SIN_VERIFICAR' : 'PROPUESTO';
+}
+
 function registrar(
   fila: FilaPreparada,
   campo: string,
@@ -93,12 +99,7 @@ function registrar(
     propuesta: valor,
     definitivo: evidencia && aplicar ? valor : null,
     procedencia,
-    verificacion:
-      evidencia && aplicar
-        ? 'APROBADO'
-        : aplicar
-          ? 'SIN_VERIFICAR'
-          : 'PROPUESTO',
+    verificacion: verificacionDe(evidencia, aplicar),
     metodo,
     evidencia,
   });
@@ -153,6 +154,14 @@ function desplazamiento(
   return d.toISOString().slice(0, 10);
 }
 
+function normalizarCampo(campo: string, raw: Valor | undefined): string | null {
+  const texto = leerTexto(raw);
+  if (campo === 'documento') return documento(raw) || null;
+  if (campo === 'telefono') return limpiarTelefono(texto);
+  if (campo === 'nombres' || campo === 'apellidos') return limpiarNombre(texto);
+  return campo.startsWith('codigo') ? texto.toUpperCase() : texto;
+}
+
 function copiarCamposNormalizados(fila: FilaPreparada) {
   const clavesTexto = [
     'documento',
@@ -166,17 +175,7 @@ function copiarCamposNormalizados(fila: FilaPreparada) {
   for (const campo of clavesTexto) {
     const raw = fila.campos[campo];
     if (raw == null || leerTexto(raw) === '') continue;
-    const texto = leerTexto(raw);
-    const normalizado =
-      campo === 'documento'
-        ? documento(raw)
-        : campo === 'telefono'
-          ? limpiarTelefono(texto)
-          : campo === 'nombres' || campo === 'apellidos'
-            ? limpiarNombre(texto)
-            : campo.startsWith('codigo')
-              ? texto.toUpperCase()
-              : texto;
+    const normalizado = normalizarCampo(campo, raw);
     if (normalizado !== raw)
       registrar(
         fila,
@@ -192,6 +191,188 @@ type BuscarDecision = (
   fila: FilaPreparada,
   campo: CampoDecision,
 ) => DecisionFila | undefined;
+
+function validarClienteBase(c: FilaPreparada) {
+  if (!leerTexto(c.valores.nombres))
+    problema(c, 'nombres', 'No se conoce el nombre.');
+  const doc = documento(c.valores.documento);
+  if (!doc || esMarcadorDeCedula(doc) || esReferenciaHistoricaCliente(doc)) {
+    registrar(
+      c,
+      'identidad_tecnica',
+      c.referencia,
+      'GENERADO',
+      'Referencia estable de archivo y fila; no es cédula',
+    );
+  } else if (!/^\d{6,10}$/.test(doc)) {
+    problema(c, 'documento', 'El documento no tiene un formato reconocido.');
+  }
+  for (const campo of [
+    'documento',
+    'apellidos',
+    'telefono',
+    'direccion',
+    'ruta',
+  ]) {
+    if (!leerTexto(c.valores[campo]))
+      registrar(c, campo, null, 'DESCONOCIDO', 'Sin dato en la fuente');
+  }
+}
+
+function aplicarConsolidaciones(
+  clientes: FilaPreparada[],
+  porReferencia: Map<string, FilaPreparada>,
+  consolidados: Map<string, string>,
+  decision: BuscarDecision,
+) {
+  for (const c of clientes) {
+    const d = decision(c, 'consolidar_cliente');
+    if (!d) continue;
+    const destino = porReferencia.get(String(d.valor));
+    if (!destino || destino === c || decision(destino, 'consolidar_cliente')) {
+      throw new ErrorDeValidacionHistorica(
+        'Una consolidación apunta a sí misma, a otra consolidación o a una referencia inexistente.',
+      );
+    }
+    consolidados.set(c.referencia, destino.referencia);
+    c.vinculadaA = destino.referencia;
+    registrar(
+      c,
+      'cliente_ref',
+      destino.referencia,
+      'DEDUCIDO',
+      'Consolidación aprobada',
+      d.evidencia,
+    );
+  }
+}
+
+function complementarRegistrosConsolidados(
+  c: FilaPreparada,
+  origenes: FilaPreparada[],
+) {
+  for (const campo of [
+    'nombres',
+    'apellidos',
+    'telefono',
+    'direccion',
+    'ruta',
+    'correo',
+  ]) {
+    const opciones = [
+      ...new Set(
+        origenes
+          .map((fila) => leerTexto(fila.valores[campo]))
+          .filter(Boolean),
+      ),
+    ];
+    const actual = leerTexto(c.valores[campo]);
+    if (opciones.length === 1 && !actual) {
+      const filaOrigen = origenes.find(
+        (fila) => leerTexto(fila.valores[campo]) === opciones[0],
+      );
+      registrar(
+        c,
+        campo,
+        opciones[0],
+        'DEDUCIDO',
+        'Complemento de registro consolidado: ' + filaOrigen?.referencia,
+      );
+    } else if (opciones.some((opcion) => opcion !== actual)) {
+      problema(
+        c,
+        campo,
+        'Los registros consolidados difieren. Se mantiene el valor original del registro principal.',
+      );
+    }
+  }
+}
+
+function evaluarDocumentoRepetido(
+  c: FilaPreparada,
+  grupos: Map<string, FilaPreparada[]>,
+  doc: string,
+  decision: BuscarDecision,
+) {
+  const misma = (grupos.get(doc) ?? []).filter((fila) => !fila.vinculadaA);
+  const distintos =
+    misma.length > 1 &&
+    esMarcadorDeCedula(doc) &&
+    misma.every(
+      (fila) => decision(fila, 'identidad_distinta')?.valor === true,
+    );
+  if (misma.length <= 1) return;
+  if (distintos) {
+    registrar(
+      c,
+      'identidad_distinta',
+      true,
+      'DEDUCIDO',
+      'Referencias provisionales de personas distintas',
+      decision(c, 'identidad_distinta')?.evidencia,
+    );
+    return;
+  }
+  const conflictos = [
+    'nombres',
+    'apellidos',
+    'telefono',
+    'direccion',
+  ].filter(
+    (campo) =>
+      new Set(
+        misma
+          .map((fila) => leerTextoNormalizado(fila.valores[campo]))
+          .filter(Boolean),
+      ).size > 1,
+  );
+  problema(
+    c,
+    'documento',
+    conflictos.length
+      ? 'Identificación repetida con conflicto en ' + conflictos.join(', ')
+      : 'Identificación repetida; candidatos a consolidación.',
+    misma.map((fila) => fila.referencia).join(', '),
+  );
+}
+
+function evaluarHomonimos(
+  c: FilaPreparada,
+  nombres: Map<string, FilaPreparada[]>,
+  doc: string,
+  tieneReferenciaUnica: (fila: FilaPreparada) => boolean,
+) {
+  const clave = claveNombre(
+    leerTexto(c.valores.nombres),
+    leerTexto(c.valores.apellidos),
+  );
+  const posibles = (nombres.get(clave) ?? []).filter(
+    (otra) =>
+      otra !== c &&
+      !otra.vinculadaA &&
+      documento(otra.valores.documento) !== doc,
+  );
+  if (!posibles.length) return;
+  const referencias = posibles.map((otra) => otra.referencia).join(', ');
+  if (tieneReferenciaUnica(c) && posibles.every(tieneReferenciaUnica)) {
+    registrar(
+      c,
+      'identidad_homonima',
+      referencias,
+      'DEDUCIDO',
+      'Mismo nombre; se conservan las referencias explícitas y distintas.',
+      undefined,
+      false,
+    );
+  } else {
+    problema(
+      c,
+      'identidad',
+      'Mismo nombre normalizado sin referencias únicas suficientes.',
+      referencias,
+    );
+  }
+}
 
 function resolverClientes(clientes: FilaPreparada[], decision: BuscarDecision) {
   const porReferencia = new Map(clientes.map((c) => [c.referencia, c]));
@@ -212,162 +393,17 @@ function resolverClientes(clientes: FilaPreparada[], decision: BuscarDecision) {
     );
   };
 
-  for (const c of clientes) {
-    if (!leerTexto(c.valores.nombres))
-      problema(c, 'nombres', 'No se conoce el nombre.');
-    const doc = documento(c.valores.documento);
-    if (!doc || esMarcadorDeCedula(doc) || esReferenciaHistoricaCliente(doc)) {
-      registrar(
-        c,
-        'identidad_tecnica',
-        c.referencia,
-        'GENERADO',
-        'Referencia estable de archivo y fila; no es cédula',
-      );
-    } else if (!/^\d{6,10}$/.test(doc)) {
-      problema(c, 'documento', 'El documento no tiene un formato reconocido.');
-    }
-    for (const campo of [
-      'documento',
-      'apellidos',
-      'telefono',
-      'direccion',
-      'ruta',
-    ]) {
-      if (!leerTexto(c.valores[campo]))
-        registrar(c, campo, null, 'DESCONOCIDO', 'Sin dato en la fuente');
-    }
-
-    const d = decision(c, 'consolidar_cliente');
-    if (!d) continue;
-    const destino = porReferencia.get(String(d.valor));
-    if (!destino || destino === c || decision(destino, 'consolidar_cliente')) {
-      throw new Error(
-        'Una consolidación apunta a sí misma, a otra consolidación o a una referencia inexistente.',
-      );
-    }
-    consolidados.set(c.referencia, destino.referencia);
-    c.vinculadaA = destino.referencia;
-    registrar(
-      c,
-      'cliente_ref',
-      destino.referencia,
-      'DEDUCIDO',
-      'Consolidación aprobada',
-      d.evidencia,
-    );
-  }
+  for (const c of clientes) validarClienteBase(c);
+  aplicarConsolidaciones(clientes, porReferencia, consolidados, decision);
 
   const origenesPorDestino = agrupar(clientes, (c) => c.vinculadaA ?? '');
   for (const c of clientes) {
     if (c.vinculadaA) continue;
     const origenes = origenesPorDestino.get(c.referencia) ?? [];
-    for (const campo of [
-      'nombres',
-      'apellidos',
-      'telefono',
-      'direccion',
-      'ruta',
-      'correo',
-    ]) {
-      const opciones = [
-        ...new Set(
-          origenes
-            .map((fila) => leerTexto(fila.valores[campo]))
-            .filter(Boolean),
-        ),
-      ];
-      const actual = leerTexto(c.valores[campo]);
-      if (opciones.length === 1 && !actual) {
-        const filaOrigen = origenes.find(
-          (fila) => leerTexto(fila.valores[campo]) === opciones[0],
-        );
-        registrar(
-          c,
-          campo,
-          opciones[0],
-          'DEDUCIDO',
-          'Complemento de registro consolidado: ' + filaOrigen?.referencia,
-        );
-      } else if (opciones.some((opcion) => opcion !== actual)) {
-        problema(
-          c,
-          campo,
-          'Los registros consolidados difieren. Se mantiene el valor original del registro principal.',
-        );
-      }
-    }
+    if (origenes.length) complementarRegistrosConsolidados(c, origenes);
     const doc = documento(c.valores.documento);
-    const misma = (grupos.get(doc) ?? []).filter((fila) => !fila.vinculadaA);
-    const distintos =
-      misma.length > 1 &&
-      esMarcadorDeCedula(doc) &&
-      misma.every(
-        (fila) => decision(fila, 'identidad_distinta')?.valor === true,
-      );
-    if (misma.length > 1 && !distintos) {
-      const conflictos = [
-        'nombres',
-        'apellidos',
-        'telefono',
-        'direccion',
-      ].filter(
-        (campo) =>
-          new Set(
-            misma
-              .map((fila) => leerTextoNormalizado(fila.valores[campo]))
-              .filter(Boolean),
-          ).size > 1,
-      );
-      problema(
-        c,
-        'documento',
-        conflictos.length
-          ? 'Identificación repetida con conflicto en ' + conflictos.join(', ')
-          : 'Identificación repetida; candidatos a consolidación.',
-        misma.map((fila) => fila.referencia).join(', '),
-      );
-    } else if (distintos) {
-      registrar(
-        c,
-        'identidad_distinta',
-        true,
-        'DEDUCIDO',
-        'Referencias provisionales de personas distintas',
-        decision(c, 'identidad_distinta')?.evidencia,
-      );
-    }
-    const clave = claveNombre(
-      leerTexto(c.valores.nombres),
-      leerTexto(c.valores.apellidos),
-    );
-    const posibles = (nombres.get(clave) ?? []).filter(
-      (otra) =>
-        otra !== c &&
-        !otra.vinculadaA &&
-        documento(otra.valores.documento) !== doc,
-    );
-    if (posibles.length) {
-      const referencias = posibles.map((otra) => otra.referencia).join(', ');
-      if (tieneReferenciaUnica(c) && posibles.every(tieneReferenciaUnica)) {
-        registrar(
-          c,
-          'identidad_homonima',
-          referencias,
-          'DEDUCIDO',
-          'Mismo nombre; se conservan las referencias explícitas y distintas.',
-          undefined,
-          false,
-        );
-      } else {
-        problema(
-          c,
-          'identidad',
-          'Mismo nombre normalizado sin referencias únicas suficientes.',
-          referencias,
-        );
-      }
-    }
+    evaluarDocumentoRepetido(c, grupos, doc, decision);
+    evaluarHomonimos(c, nombres, doc, tieneReferenciaUnica);
   }
 
   function relacionar(fila: FilaPreparada) {
@@ -377,14 +413,12 @@ function resolverClientes(clientes: FilaPreparada[], decision: BuscarDecision) {
       (c) => consolidados.get(c.referencia) ?? c.referencia,
     );
     const candidatas = [...new Set(referencias)];
-    const ref = d
-      ? String(d.valor)
-      : candidatas.length === 1
-        ? candidatas[0]
-        : null;
+    let ref: string | null = null;
+    if (d) ref = String(d.valor);
+    else if (candidatas.length === 1) ref = candidatas[0];
     const c = ref ? porReferencia.get(ref) : undefined;
     if (d && (!c || c.vinculadaA))
-      throw new Error(
+      throw new ErrorDeValidacionHistorica(
         'Una relación de cliente aprobada no apunta a una fila principal.',
       );
     if (!c) {
@@ -507,7 +541,7 @@ function resolverArticulos(
     if (d) {
       const a = porReferencia.get(String(d.valor));
       if (!a)
-        throw new Error('Una decisión de artículo no corresponde a la fuente.');
+        throw new ErrorDeValidacionHistorica('Una decisión de artículo no corresponde a la fuente.');
       registrar(
         fila,
         'articulo_ref',
@@ -569,30 +603,34 @@ function resolverArticulos(
   };
 }
 
-function revisarFechas(fila: FilaPreparada) {
-  for (const campo of [
-    'fecha_credito',
-    'primer_cobro',
-    'ultimo_pago',
-    'saldo_corte',
-  ]) {
-    const raw = fila.valores[campo];
-    const iso = fecha(raw);
-    if (raw != null && leerTexto(raw) !== '' && !iso)
-      problema(fila, campo, 'Fecha inválida: consulte la fuente.');
-    else if (iso && iso !== raw)
-      registrar(
-        fila,
-        campo,
-        iso,
-        'NORMALIZADO',
-        'Fecha en formato año-mes-día',
-      );
-  }
-  const credito = fecha(fila.valores.fecha_credito);
-  const primer = fecha(fila.valores.primer_cobro);
-  const ultimo = fecha(fila.valores.ultimo_pago);
-  const corte = fecha(fila.valores.saldo_corte);
+const CAMPOS_FECHA = [
+  'fecha_credito',
+  'primer_cobro',
+  'ultimo_pago',
+  'saldo_corte',
+] as const;
+
+function normalizarFechaCampo(fila: FilaPreparada, campo: string) {
+  const raw = fila.valores[campo];
+  const iso = fecha(raw);
+  if (raw != null && leerTexto(raw) !== '' && !iso)
+    problema(fila, campo, 'Fecha inválida: consulte la fuente.');
+  else if (iso && iso !== raw)
+    registrar(
+      fila,
+      campo,
+      iso,
+      'NORMALIZADO',
+      'Fecha en formato año-mes-día',
+    );
+}
+
+function validarFechaCorte(
+  fila: FilaPreparada,
+  credito: string | null,
+  ultimo: string | null,
+  corte: string | null,
+) {
   if (corte && ((credito && corte < credito) || (ultimo && corte < ultimo))) {
     problema(
       fila,
@@ -600,7 +638,14 @@ function revisarFechas(fila: FilaPreparada) {
       'La fecha de corte es anterior al crédito o al último pago informado.',
     );
   }
-  const frecuencia = leerTextoNormalizado(fila.valores.frecuencia);
+}
+
+function evaluarOrdenFechas(
+  fila: FilaPreparada,
+  credito: string | null,
+  primer: string | null,
+  ultimo: string | null,
+) {
   const desorden = Boolean(credito && primer && primer < credito);
   if (desorden)
     problema(
@@ -610,57 +655,106 @@ function revisarFechas(fila: FilaPreparada) {
     );
   if (credito && ultimo && ultimo < credito)
     problema(fila, 'ultimo_pago', 'El último pago antecede al crédito.');
-  if (!credito || desorden) {
-    const candidato = primer && desplazamiento(primer, frecuencia, -1);
-    if (candidato)
-      registrar(
-        fila,
-        'fecha_credito',
-        candidato,
-        'ESTIMADO',
-        'Si el primer vencimiento ocurrió un período después del crédito',
-        undefined,
-        false,
-      );
-    if (!credito)
-      problema(fila, 'fecha_credito', 'No se conoce la fecha del crédito.');
-  }
-  if (!primer || desorden) {
-    const candidato = credito && desplazamiento(credito, frecuencia, 1);
-    if (candidato)
-      registrar(
-        fila,
-        'primer_cobro',
-        candidato,
-        'ESTIMADO',
-        'Si se pactó el primer cobro un período después de otorgar el crédito',
-        undefined,
-        false,
-      );
-    if (!primer)
-      problema(
-        fila,
-        'primer_cobro',
-        'No se conoce el primer cobro. La estimación no habilita cobranza.',
-      );
-  }
+  return desorden;
 }
 
-function conciliar(
+function estimarFechaCredito(
   fila: FilaPreparada,
-  decisiones: DecisionesHistoricas,
-  decision: BuscarDecision,
+  credito: string | null,
+  primer: string | null,
+  frecuencia: string,
+  desorden: boolean,
 ) {
-  const art = fila.tipo === 'CREDITO_ARTICULO';
-  const precio = importe(fila.valores.precio_pactado);
-  let monto = importe(fila.valores.monto);
-  let financiado = importe(fila.valores.financiado);
-  let inicial = importe(fila.valores.inicial);
-  let abonado = importe(fila.valores.abonado);
-  const informado = importe(fila.valores.saldo_informado);
-  const frecuencia = leerTextoNormalizado(fila.valores.frecuencia);
-  let cuotas = importe(fila.valores.cuotas);
+  if (credito && !desorden) return;
+  const candidato = primer && desplazamiento(primer, frecuencia, -1);
+  if (candidato)
+    registrar(
+      fila,
+      'fecha_credito',
+      candidato,
+      'ESTIMADO',
+      'Si el primer vencimiento ocurrió un período después del crédito',
+      undefined,
+      false,
+    );
+  if (!credito)
+    problema(fila, 'fecha_credito', 'No se conoce la fecha del crédito.');
+}
 
+function estimarPrimerCobro(
+  fila: FilaPreparada,
+  credito: string | null,
+  primer: string | null,
+  frecuencia: string,
+  desorden: boolean,
+) {
+  if (primer && !desorden) return;
+  const candidato = credito && desplazamiento(credito, frecuencia, 1);
+  if (candidato)
+    registrar(
+      fila,
+      'primer_cobro',
+      candidato,
+      'ESTIMADO',
+      'Si se pactó el primer cobro un período después de otorgar el crédito',
+      undefined,
+      false,
+    );
+  if (!primer)
+    problema(
+      fila,
+      'primer_cobro',
+      'No se conoce el primer cobro. La estimación no habilita cobranza.',
+    );
+}
+
+function revisarFechas(fila: FilaPreparada) {
+  for (const campo of CAMPOS_FECHA) normalizarFechaCampo(fila, campo);
+  const credito = fecha(fila.valores.fecha_credito);
+  const primer = fecha(fila.valores.primer_cobro);
+  const ultimo = fecha(fila.valores.ultimo_pago);
+  const corte = fecha(fila.valores.saldo_corte);
+  validarFechaCorte(fila, credito, ultimo, corte);
+  const frecuencia = leerTextoNormalizado(fila.valores.frecuencia);
+  const desorden = evaluarOrdenFechas(fila, credito, primer, ultimo);
+  estimarFechaCredito(fila, credito, primer, frecuencia, desorden);
+  estimarPrimerCobro(fila, credito, primer, frecuencia, desorden);
+}
+
+/** Valores de trabajo de la conciliación de una fila (mutables por fase). */
+interface EstadoConciliacion {
+  art: boolean;
+  monto: number | null;
+  financiado: number | null;
+  inicial: number | null;
+  abonado: number | null;
+  precio: number | null;
+  informado: number | null;
+  frecuencia: string;
+  cuotas: number | null;
+  total: number | null;
+  saldo: number | null;
+}
+
+type Decision = ReturnType<BuscarDecision>;
+
+function leerBaseConciliacion(fila: FilaPreparada): EstadoConciliacion {
+  return {
+    art: fila.tipo === 'CREDITO_ARTICULO',
+    monto: importe(fila.valores.monto),
+    financiado: importe(fila.valores.financiado),
+    inicial: importe(fila.valores.inicial),
+    abonado: importe(fila.valores.abonado),
+    precio: importe(fila.valores.precio_pactado),
+    informado: importe(fila.valores.saldo_informado),
+    frecuencia: leerTextoNormalizado(fila.valores.frecuencia),
+    cuotas: importe(fila.valores.cuotas),
+    total: null,
+    saldo: null,
+  };
+}
+
+function validarBaseConciliacion(fila: FilaPreparada, e: EstadoConciliacion) {
   if (leerTextoNormalizado(fila.valores.carga) !== 'HISTORICA') {
     problema(
       fila,
@@ -668,206 +762,244 @@ function conciliar(
       'La fila no está identificada como carga histórica.',
     );
   }
-  if (!['DIARIO', 'SEMANAL', 'QUINCENAL', 'MENSUAL'].includes(frecuencia)) {
+  if (!['DIARIO', 'SEMANAL', 'QUINCENAL', 'MENSUAL'].includes(e.frecuencia)) {
     problema(fila, 'frecuencia', 'No se conoce una frecuencia de pago válida.');
   }
-  if (art) {
-    // Un encabezado antiguo no certifica que la inicial ya se descontó.
-    // Se conserva el dato de origen y una aprobación por fila sí lo puede fijar.
-    if (precio === null && inicial !== null && inicial > 0 &&
-        financiado !== null && !decision(fila, 'financiado')) {
-      monto ??= financiado;
-      financiado = null;
-    }
-    const plazo = leerNumero(fila.valores.plazo);
-    if (plazo === null || !Number.isFinite(plazo) || plazo <= 0)
-      problema(fila, 'plazo', 'No se conoce el plazo pactado.');
-    if (!cuotas && plazo !== null && Number.isFinite(plazo) && plazo > 0) {
-      const derivadas = derivarCantidadCuotas(plazo, frecuencia);
-      const frecuenciaReconocida = FRECUENCIAS_HISTORICAS.find(
-        (f) => f === frecuencia,
-      );
-      const reglaCuotas =
-        (frecuenciaReconocida &&
-          decisiones.reglas.cuotasPorFrecuenciaIndividual?.[
-            frecuenciaReconocida
-          ]) ??
-        decisiones.reglas.cuotasPorFrecuencia;
-      fila.valores.cuotas_sugeridas = derivadas > 0 ? derivadas : null;
-      if (
-        derivadas > 0 &&
-        reglaCuotas &&
-        !rechazada(fila, decisiones, 'cuotas')
-      ) {
-        cuotas = derivadas;
-        registrar(
-          fila,
-          'cuotas',
-          derivadas,
-          'DEDUCIDO',
-          'Equivalencia de plazo y frecuencia aprobada para el lote',
-          reglaCuotas.evidencia,
-        );
-      } else {
-        if (derivadas > 0)
-          registrar(
-            fila,
-            'cuotas',
-            derivadas,
-            'ESTIMADO',
-            'Equivalencia de plazo y frecuencia del sistema, por confirmar',
-            undefined,
-            false,
-          );
-        problema(
-          fila,
-          'cuotas',
-          'Verifique que la cantidad estimada corresponda al contrato histórico.',
-        );
-      }
-    }
-    const regla =
-      decision(fila, 'interpretacion_monto') ??
-      (rechazada(fila, decisiones, 'interpretacion_monto')
-        ? undefined
-        : decisiones.reglas.montoArticulo);
-    if (monto !== null) {
-      fila.valores.escenario_monto_financiado = monto;
-      fila.valores.escenario_monto_precio =
-        inicial !== null && monto > inicial ? monto - inicial : null;
-    }
-    if (
-      financiado === null &&
-      precio !== null &&
-      inicial !== null &&
-      precio > inicial
-    ) {
-      financiado = precio - inicial;
-      registrar(
-        fila,
-        'financiado',
-        financiado,
-        'DEDUCIDO',
-        'Precio total pactado menos inicial',
-      );
-    } else if (financiado === null && monto !== null && inicial === 0) {
-      financiado = monto;
-      registrar(
-        fila,
-        'financiado',
-        financiado,
-        'DEDUCIDO',
-        'Con inicial confirmada en cero, precio y financiado coinciden',
-      );
-    } else if (
-      financiado === null &&
-      monto !== null &&
-      regla &&
-      (regla.valor === 'FINANCIADO' || inicial !== null)
-    ) {
-      financiado =
-        regla.valor === 'FINANCIADO' ? monto : monto - (inicial ?? 0);
-      registrar(
-        fila,
-        'financiado',
-        financiado,
-        'DEDUCIDO',
-        'Interpretación aprobada de Monto: ' + regla.valor,
-        regla.evidencia,
-      );
-    }
-    if (
-      inicial === null &&
-      precio !== null &&
-      financiado !== null &&
-      precio >= financiado
-    ) {
-      inicial = precio - financiado;
-      registrar(
-        fila,
-        'inicial',
-        inicial,
-        'DEDUCIDO',
-        'Precio pactado menos total financiado',
-      );
-    }
-    if (
-      precio !== null &&
-      inicial !== null &&
-      financiado !== null &&
-      precio !== inicial + financiado
-    ) {
-      problema(
-        fila,
-        'financiado',
-        'El precio pactado no concilia con inicial más financiado.',
-      );
-    }
-    if (inicial === null) {
-      registrar(
-        fila,
-        'inicial',
-        null,
-        'DESCONOCIDO',
-        'Sin precio y financiado independientes',
-      );
-      problema(
-        fila,
-        'inicial',
-        'No se puede reconstruir la inicial con los datos conocidos.',
-      );
-    }
-    if (financiado === null || financiado <= 0)
-      problema(
-        fila,
-        'financiado',
-        'No se conoce el monto financiado. Compare ambos escenarios si la plantilla solo trae Monto.',
-      );
-  }
+}
 
-  const principal = art ? financiado : monto;
-  let total: number | null = null;
-  if (art && principal !== null && principal > 0) total = principal;
-  if (!art) {
-    const metodo = mapTipoAmortizacionExcel(fila.valores.interes);
-    const tasa = leerNumero(fila.valores.tasa);
-    const plazo = cuotas ? derivarPlazoMeses(cuotas, frecuencia) : 0;
-    if (
-      principal &&
-      tasa !== null &&
-      Number.isFinite(tasa) &&
-      tasa >= 0 &&
-      metodo &&
-      plazo > 0
-    ) {
-      total = principal + calcularInteresTotal(metodo, principal, tasa, plazo);
-    } else {
-      problema(
-        fila,
-        'obligacion',
-        'Capital, tasa, método o cuotas insuficientes para calcular la obligación.',
-      );
-    }
-  }
-
+function deducirCuotasDesdePlazo(
+  fila: FilaPreparada,
+  e: EstadoConciliacion,
+  decisiones: DecisionesHistoricas,
+) {
+  const plazo = leerNumero(fila.valores.plazo);
+  if (plazo === null || !Number.isFinite(plazo) || plazo <= 0)
+    problema(fila, 'plazo', 'No se conoce el plazo pactado.');
+  if (e.cuotas || plazo === null || !Number.isFinite(plazo) || plazo <= 0) return;
+  const derivadas = derivarCantidadCuotas(plazo, e.frecuencia);
+  const frecuenciaReconocida = FRECUENCIAS_HISTORICAS.find(
+    (f) => f === e.frecuencia,
+  );
+  const reglaCuotas =
+    (frecuenciaReconocida &&
+      decisiones.reglas.cuotasPorFrecuenciaIndividual?.[
+        frecuenciaReconocida
+      ]) ??
+    decisiones.reglas.cuotasPorFrecuencia;
+  fila.valores.cuotas_sugeridas = derivadas > 0 ? derivadas : null;
   if (
-    abonado === null &&
-    total !== null &&
-    informado !== null &&
-    informado <= total
+    derivadas > 0 &&
+    reglaCuotas &&
+    !rechazada(fila, decisiones, 'cuotas')
+  ) {
+    e.cuotas = derivadas;
+    registrar(
+      fila,
+      'cuotas',
+      derivadas,
+      'DEDUCIDO',
+      'Equivalencia de plazo y frecuencia aprobada para el lote',
+      reglaCuotas.evidencia,
+    );
+  } else {
+    if (derivadas > 0)
+      registrar(
+        fila,
+        'cuotas',
+        derivadas,
+        'ESTIMADO',
+        'Equivalencia de plazo y frecuencia del sistema, por confirmar',
+        undefined,
+        false,
+      );
+    problema(
+      fila,
+      'cuotas',
+      'Verifique que la cantidad estimada corresponda al contrato histórico.',
+    );
+  }
+}
+
+function deducirFinanciadoArticulo(
+  fila: FilaPreparada,
+  e: EstadoConciliacion,
+  decisiones: DecisionesHistoricas,
+  decision: BuscarDecision,
+) {
+  const regla =
+    decision(fila, 'interpretacion_monto') ??
+    (rechazada(fila, decisiones, 'interpretacion_monto')
+      ? undefined
+      : decisiones.reglas.montoArticulo);
+  if (e.monto !== null) {
+    fila.valores.escenario_monto_financiado = e.monto;
+    fila.valores.escenario_monto_precio =
+      e.inicial !== null && e.monto > e.inicial ? e.monto - e.inicial : null;
+  }
+  if (
+    e.financiado === null &&
+    e.precio !== null &&
+    e.inicial !== null &&
+    e.precio > e.inicial
+  ) {
+    e.financiado = e.precio - e.inicial;
+    registrar(
+      fila,
+      'financiado',
+      e.financiado,
+      'DEDUCIDO',
+      'Precio total pactado menos inicial',
+    );
+  } else if (e.financiado === null && e.monto !== null && e.inicial === 0) {
+    e.financiado = e.monto;
+    registrar(
+      fila,
+      'financiado',
+      e.financiado,
+      'DEDUCIDO',
+      'Con inicial confirmada en cero, precio y financiado coinciden',
+    );
+  } else if (
+    e.financiado === null &&
+    e.monto !== null &&
+    regla &&
+    (regla.valor === 'FINANCIADO' || e.inicial !== null)
+  ) {
+    e.financiado =
+      regla.valor === 'FINANCIADO' ? e.monto : e.monto - (e.inicial ?? 0);
+    registrar(
+      fila,
+      'financiado',
+      e.financiado,
+      'DEDUCIDO',
+      'Interpretación aprobada de Monto: ' + regla.valor,
+      regla.evidencia,
+    );
+  }
+}
+
+function deducirInicialArticulo(
+  fila: FilaPreparada,
+  e: EstadoConciliacion,
+) {
+  if (
+    e.inicial === null &&
+    e.precio !== null &&
+    e.financiado !== null &&
+    e.precio >= e.financiado
+  ) {
+    e.inicial = e.precio - e.financiado;
+    registrar(
+      fila,
+      'inicial',
+      e.inicial,
+      'DEDUCIDO',
+      'Precio pactado menos total financiado',
+    );
+  }
+  if (
+    e.precio !== null &&
+    e.inicial !== null &&
+    e.financiado !== null &&
+    e.precio !== e.inicial + e.financiado
+  ) {
+    problema(
+      fila,
+      'financiado',
+      'El precio pactado no concilia con inicial más financiado.',
+    );
+  }
+  if (e.inicial === null) {
+    registrar(
+      fila,
+      'inicial',
+      null,
+      'DESCONOCIDO',
+      'Sin precio y financiado independientes',
+    );
+    problema(
+      fila,
+      'inicial',
+      'No se puede reconstruir la inicial con los datos conocidos.',
+    );
+  }
+  if (e.financiado === null || e.financiado <= 0)
+    problema(
+      fila,
+      'financiado',
+      'No se conoce el monto financiado. Compare ambos escenarios si la plantilla solo trae Monto.',
+    );
+}
+
+function conciliarCamposArticulo(
+  fila: FilaPreparada,
+  e: EstadoConciliacion,
+  decisiones: DecisionesHistoricas,
+  decision: BuscarDecision,
+) {
+  // Un encabezado antiguo no certifica que la inicial ya se descontó.
+  // Se conserva el dato de origen y una aprobación por fila sí lo puede fijar.
+  if (e.precio === null && e.inicial !== null && e.inicial > 0 &&
+      e.financiado !== null && !decision(fila, 'financiado')) {
+    e.monto ??= e.financiado;
+    e.financiado = null;
+  }
+  deducirCuotasDesdePlazo(fila, e, decisiones);
+  deducirFinanciadoArticulo(fila, e, decisiones, decision);
+  deducirInicialArticulo(fila, e);
+}
+
+function calcularTotalObligacion(fila: FilaPreparada, e: EstadoConciliacion) {
+  const principal = e.art ? e.financiado : e.monto;
+  if (e.art && principal !== null && principal > 0) {
+    e.total = principal;
+    return;
+  }
+  if (e.art) return;
+  const metodo = mapTipoAmortizacionExcel(fila.valores.interes);
+  const tasa = leerNumero(fila.valores.tasa);
+  const plazo = e.cuotas ? derivarPlazoMeses(e.cuotas, e.frecuencia) : 0;
+  if (
+    principal &&
+    tasa !== null &&
+    Number.isFinite(tasa) &&
+    tasa >= 0 &&
+    metodo &&
+    plazo > 0
+  ) {
+    e.total = principal + calcularInteresTotal(metodo, principal, tasa, plazo);
+  } else {
+    problema(
+      fila,
+      'obligacion',
+      'Capital, tasa, método o cuotas insuficientes para calcular la obligación.',
+    );
+  }
+}
+
+function deducirAbonadoConocido(
+  fila: FilaPreparada,
+  e: EstadoConciliacion,
+  decision: BuscarDecision,
+) {
+  if (
+    e.abonado === null &&
+    e.total !== null &&
+    e.informado !== null &&
+    e.informado <= e.total
   ) {
     const d = decision(fila, 'sin_ajustes');
     const corte = fecha(fila.valores.saldo_corte);
     if (
       d &&
       corte &&
-      !fila.excepciones.some((e) => e.campo === 'saldo_corte')
+      !fila.excepciones.some((x) => x.campo === 'saldo_corte')
     ) {
-      abonado = total - informado;
+      e.abonado = e.total - e.informado;
       registrar(
         fila,
         'abonado',
-        abonado,
+        e.abonado,
         'DEDUCIDO',
         'Obligación menos saldo al corte ' + corte + ', sin ajustes',
         d.evidencia,
@@ -876,7 +1008,7 @@ function conciliar(
       registrar(
         fila,
         'abonado',
-        total - informado,
+        e.total - e.informado,
         'ESTIMADO',
         'Solo si el saldo coincide en fecha de corte y no hubo ajustes',
         undefined,
@@ -884,7 +1016,7 @@ function conciliar(
       );
     }
   }
-  if (abonado === null) {
+  if (e.abonado === null) {
     registrar(
       fila,
       'abonado',
@@ -898,47 +1030,64 @@ function conciliar(
       'El avance de cobro es desconocido; no se reemplaza por cero.',
     );
   }
-  if (total !== null) fila.valores.total_calculado = total;
-  fila.valores.cuotas_aplicadas = cuotas;
-  if (art && cuotas && total !== null)
-    fila.valores.valor_cuota_calculado = Math.floor(total / cuotas);
-  if (art) {
+}
+
+function volcarEscenario(
+  fila: FilaPreparada,
+  e: EstadoConciliacion,
+  escenario: 'precio' | 'financiado',
+  esPrecio: boolean,
+) {
+  const contractual = importe(fila.valores['escenario_monto_' + escenario]);
+  const categoria = 'escenario_' + escenario + '_';
+  if (contractual === null) return;
+  let precioPactado: Valor = null;
+  if (esPrecio) precioPactado = e.monto;
+  else if (e.inicial !== null) precioPactado = contractual + e.inicial;
+  fila.valores[categoria + 'precio_pactado'] = precioPactado;
+  fila.valores[categoria + 'total_contractual'] = contractual;
+  fila.valores[categoria + 'valor_cuota'] = e.cuotas
+    ? Math.floor(contractual / e.cuotas)
+    : null;
+  fila.valores[categoria + 'saldo_pendiente'] =
+    e.abonado === null ? null : contractual - e.abonado;
+  fila.valores[categoria + 'saldo_si_abono_incluye_inicial'] =
+    e.abonado === null || e.inicial === null || e.abonado < e.inicial
+      ? null
+      : contractual - (e.abonado - e.inicial);
+}
+
+function volcarValoresDerivados(fila: FilaPreparada, e: EstadoConciliacion) {
+  if (e.total !== null) fila.valores.total_calculado = e.total;
+  fila.valores.cuotas_aplicadas = e.cuotas;
+  if (e.art && e.cuotas && e.total !== null)
+    fila.valores.valor_cuota_calculado = Math.floor(e.total / e.cuotas);
+  if (e.art) {
     for (const [escenario, esPrecio] of [
       ['precio', true],
       ['financiado', false],
     ] as const) {
-      const contractual = importe(fila.valores['escenario_monto_' + escenario]);
-      const categoria = 'escenario_' + escenario + '_';
-      if (contractual === null) continue;
-      fila.valores[categoria + 'precio_pactado'] = esPrecio
-        ? monto
-        : inicial === null
-          ? null
-          : contractual + inicial;
-      fila.valores[categoria + 'total_contractual'] = contractual;
-      fila.valores[categoria + 'valor_cuota'] = cuotas
-        ? Math.floor(contractual / cuotas)
-        : null;
-      fila.valores[categoria + 'saldo_pendiente'] =
-        abonado === null ? null : contractual - abonado;
-      fila.valores[categoria + 'saldo_si_abono_incluye_inicial'] =
-        abonado === null || inicial === null || abonado < inicial
-          ? null
-          : contractual - (abonado - inicial);
+      volcarEscenario(fila, e, escenario, esPrecio);
     }
   }
-  const saldo = total !== null && abonado !== null ? total - abonado : null;
-  if (saldo !== null) {
-    fila.valores.saldo_calculado = saldo;
-    if (saldo < 0)
+}
+
+function evaluarSaldoYConsistencia(
+  fila: FilaPreparada,
+  e: EstadoConciliacion,
+) {
+  e.saldo = e.total !== null && e.abonado !== null ? e.total - e.abonado : null;
+  if (e.saldo !== null) {
+    fila.valores.saldo_calculado = e.saldo;
+    if (e.saldo < 0)
       problema(
         fila,
         'conciliacion',
         'El abono supera la obligación calculada; se conserva lo informado.',
       );
-    if (informado !== null) {
-      fila.valores.diferencia = saldo - informado;
-      if (saldo !== informado)
+    if (e.informado !== null) {
+      fila.valores.diferencia = e.saldo - e.informado;
+      if (e.saldo !== e.informado)
         problema(
           fila,
           'conciliacion',
@@ -947,13 +1096,100 @@ function conciliar(
     }
   }
   const consistente =
-    saldo !== null && saldo >= 0 && (informado === null || saldo === informado);
-  fila.valores.consistencia_matematica =
-    saldo === null
-      ? 'NO_CALCULABLE'
-      : consistente
-        ? 'CONSISTENTE'
-        : 'DIFERENCIA';
+    e.saldo !== null && e.saldo >= 0 && (e.informado === null || e.saldo === e.informado);
+  let consistencia = 'DIFERENCIA';
+  if (e.saldo === null) consistencia = 'NO_CALCULABLE';
+  else if (consistente) consistencia = 'CONSISTENTE';
+  fila.valores.consistencia_matematica = consistencia;
+  return consistente;
+}
+
+function evaluarSaldoExcelNegativo(
+  fila: FilaPreparada,
+  condiciones: Decision,
+  autorizacion: Decision,
+  revisionIdentificada: boolean,
+  consistente: boolean,
+  saldo: number | null,
+) {
+  const saldoExcel = leerNumero(fila.campos.saldo_excel);
+  if (saldoExcel === null || saldoExcel >= 0) return;
+  if (
+    condiciones &&
+    autorizacion &&
+    revisionIdentificada &&
+    consistente &&
+    autorizacion.valor === saldo
+  ) {
+    registrar(
+      fila,
+      'saldo_excel',
+      saldoExcel,
+      'ORIGINAL',
+      'Diferencia de origen revisada sin alterar la evidencia',
+      condiciones.evidencia,
+      false,
+    );
+  } else {
+    problema(
+      fila,
+      'conciliacion',
+      'El cálculo guardado en el Excel de origen es negativo.',
+    );
+  }
+}
+
+function evaluarAutorizacionSaldo(
+  fila: FilaPreparada,
+  e: EstadoConciliacion,
+  condiciones: Decision,
+  autorizacion: Decision,
+  revisionIdentificada: boolean,
+  consistente: boolean,
+) {
+  if (!autorizacion) return;
+  const corte = fecha(fila.valores.saldo_corte);
+  const metodo = autorizacion.metodoVerificacion;
+  if (
+    !consistente ||
+    !condiciones ||
+    !revisionIdentificada ||
+    !corte ||
+    autorizacion.valor !== e.saldo ||
+    !metodo ||
+    (metodo === 'SALDO_CARTERA' && e.informado === null) ||
+    fila.excepciones.length > 0
+  ) {
+    problema(
+      fila,
+      'autorizar_saldo',
+      'Para autorizar se necesitan condiciones verificadas, fecha de corte, saldo coincidente y ninguna excepción pendiente.',
+    );
+  } else {
+    registrar(
+      fila,
+      'saldo_autorizado',
+      autorizacion.valor,
+      'DEDUCIDO',
+      metodo + ' al corte ' + corte,
+      autorizacion.evidencia,
+    );
+    fila.valores.conciliacion = metodo;
+  }
+}
+
+function conciliar(
+  fila: FilaPreparada,
+  decisiones: DecisionesHistoricas,
+  decision: BuscarDecision,
+) {
+  const e = leerBaseConciliacion(fila);
+  validarBaseConciliacion(fila, e);
+  if (e.art) conciliarCamposArticulo(fila, e, decisiones, decision);
+  calcularTotalObligacion(fila, e);
+  deducirAbonadoConocido(fila, e, decision);
+  volcarValoresDerivados(fila, e);
+  const consistente = evaluarSaldoYConsistencia(fila, e);
   const condiciones = decision(fila, 'verificar_condiciones');
   const autorizacion = decision(fila, 'autorizar_saldo');
   const revisionIdentificada = Boolean(
@@ -962,62 +1198,12 @@ function conciliar(
   fila.valores.condiciones_historicas =
     condiciones && revisionIdentificada ? 'VERIFICADAS' : 'SIN_VERIFICAR';
   fila.valores.conciliacion = 'NO_AUTORIZADA';
-  const saldoExcel = leerNumero(fila.campos.saldo_excel);
-  if (saldoExcel !== null && saldoExcel < 0) {
-    if (
-      condiciones &&
-      autorizacion &&
-      revisionIdentificada &&
-      consistente &&
-      autorizacion.valor === saldo
-    ) {
-      registrar(
-        fila,
-        'saldo_excel',
-        saldoExcel,
-        'ORIGINAL',
-        'Diferencia de origen revisada sin alterar la evidencia',
-        condiciones.evidencia,
-        false,
-      );
-    } else {
-      problema(
-        fila,
-        'conciliacion',
-        'El cálculo guardado en el Excel de origen es negativo.',
-      );
-    }
-  }
-  if (autorizacion) {
-    const corte = fecha(fila.valores.saldo_corte);
-    const metodo = autorizacion.metodoVerificacion;
-    if (
-      !consistente ||
-      !condiciones ||
-      !revisionIdentificada ||
-      !corte ||
-      autorizacion.valor !== saldo ||
-      !metodo ||
-      (metodo === 'SALDO_CARTERA' && informado === null) ||
-      fila.excepciones.length > 0
-    ) {
-      problema(
-        fila,
-        'autorizar_saldo',
-        'Para autorizar se necesitan condiciones verificadas, fecha de corte, saldo coincidente y ninguna excepción pendiente.',
-      );
-    } else {
-      registrar(
-        fila,
-        'saldo_autorizado',
-        autorizacion.valor,
-        'DEDUCIDO',
-        metodo + ' al corte ' + corte,
-        autorizacion.evidencia,
-      );
-      fila.valores.conciliacion = metodo;
-    }
-  }
+  evaluarSaldoExcelNegativo(
+    fila, condiciones, autorizacion, revisionIdentificada, consistente, e.saldo,
+  );
+  evaluarAutorizacionSaldo(
+    fila, e, condiciones, autorizacion, revisionIdentificada, consistente,
+  );
 }
 
 function rechazada(
@@ -1045,6 +1231,106 @@ export async function prepararHistoricos(
   );
 }
 
+const CAMPOS_DECISION_REFERENCIA = [
+  'consolidar_cliente',
+  'identidad_distinta',
+  'cliente_ref',
+  'articulo_ref',
+  'interpretacion_monto',
+];
+
+function aplicarDecisionesAprobadas(
+  decisionesFilas: DecisionFila[],
+  porReferencia: Map<string, FilaPreparada>,
+) {
+  for (const d of decisionesFilas) {
+    const fila = porReferencia.get(d.referencia);
+    if (!fila)
+      throw new ErrorDeValidacionHistorica(
+        'Hay una decisión con una referencia de origen inexistente.',
+      );
+    const esCliente = ['consolidar_cliente', 'identidad_distinta'].includes(
+      d.campo,
+    );
+    const esArticulo = [
+      'articulo_ref',
+      'interpretacion_monto',
+      'precio_pactado',
+      'financiado',
+      'inicial',
+    ].includes(d.campo);
+    if (
+      (esCliente && fila.tipo !== 'CLIENTE') ||
+      (esArticulo && fila.tipo !== 'CREDITO_ARTICULO') ||
+      (!esCliente &&
+        !esArticulo &&
+        !['DINERO', 'CREDITO_ARTICULO'].includes(fila.tipo))
+    ) {
+      throw new ErrorDeValidacionHistorica('Una decisión no corresponde al tipo de fila.');
+    }
+    if (!CAMPOS_DECISION_REFERENCIA.includes(d.campo)) {
+      registrar(
+        fila,
+        d.campo,
+        d.valor,
+        'ORIGINAL',
+        'Dato aportado con evidencia',
+        d.evidencia,
+      );
+    }
+  }
+}
+
+function aplicarRechazos(
+  rechazos: { referencia: string; campo: string; evidencia: string }[],
+  porReferencia: Map<string, FilaPreparada>,
+) {
+  for (const rechazo of rechazos) {
+    const fila = porReferencia.get(rechazo.referencia);
+    if (!fila)
+      throw new ErrorDeValidacionHistorica('Hay un rechazo con una referencia inexistente.');
+    problema(
+      fila,
+      rechazo.campo,
+      'Propuesta rechazada; no se aplica sin otra evidencia.',
+    );
+  }
+}
+
+function prepararFilaCredito(
+  fila: FilaPreparada,
+  relacionarCliente: (fila: FilaPreparada) => void,
+  relacionarArticulo: (fila: FilaPreparada) => void,
+  decisiones: DecisionesHistoricas,
+  decision: BuscarDecision,
+) {
+  if (fila.tipo !== 'DINERO' && fila.tipo !== 'CREDITO_ARTICULO') return;
+  relacionarCliente(fila);
+  if (fila.tipo === 'CREDITO_ARTICULO') relacionarArticulo(fila);
+  const corteLote = decisiones.reglas.fechaCorteCartera;
+  if (
+    corteLote &&
+    !leerTexto(fila.valores.saldo_corte) &&
+    !rechazada(fila, decisiones, 'saldo_corte')
+  ) {
+    registrar(
+      fila,
+      'saldo_corte',
+      corteLote.valor,
+      'ORIGINAL',
+      'Fecha de corte común del expediente',
+      corteLote.evidencia,
+    );
+  }
+  revisarFechas(fila);
+  conciliar(fila, decisiones, decision);
+}
+
+function estadoFinalFila(fila: FilaPreparada): Estado {
+  if (fila.vinculadaA) return 'CONSOLIDADO';
+  return fila.excepciones.length > 0 ? 'REVISAR' : 'PARA_VALIDAR';
+}
+
 export function prepararFilasHistoricas(
   origen: Awaited<ReturnType<typeof leerFuentes>>,
   aprobaciones?: unknown,
@@ -1067,62 +1353,8 @@ export function prepararFilasHistoricas(
   const decision: BuscarDecision = (fila, campo) =>
     porDecision.get(fila.referencia + '/' + campo);
   for (const fila of filas) copiarCamposNormalizados(fila);
-
-  for (const d of decisiones.filas) {
-    const fila = porReferencia.get(d.referencia);
-    if (!fila)
-      throw new Error(
-        'Hay una decisión con una referencia de origen inexistente.',
-      );
-    const esCliente = ['consolidar_cliente', 'identidad_distinta'].includes(
-      d.campo,
-    );
-    const esArticulo = [
-      'articulo_ref',
-      'interpretacion_monto',
-      'precio_pactado',
-      'financiado',
-      'inicial',
-    ].includes(d.campo);
-    if (
-      (esCliente && fila.tipo !== 'CLIENTE') ||
-      (esArticulo && fila.tipo !== 'CREDITO_ARTICULO') ||
-      (!esCliente &&
-        !esArticulo &&
-        !['DINERO', 'CREDITO_ARTICULO'].includes(fila.tipo))
-    ) {
-      throw new Error('Una decisión no corresponde al tipo de fila.');
-    }
-    if (
-      ![
-        'consolidar_cliente',
-        'identidad_distinta',
-        'cliente_ref',
-        'articulo_ref',
-        'interpretacion_monto',
-      ].includes(d.campo)
-    ) {
-      registrar(
-        fila,
-        d.campo,
-        d.valor,
-        'ORIGINAL',
-        'Dato aportado con evidencia',
-        d.evidencia,
-      );
-    }
-  }
-
-  for (const rechazo of decisiones.rechazos ?? []) {
-    const fila = porReferencia.get(rechazo.referencia);
-    if (!fila)
-      throw new Error('Hay un rechazo con una referencia inexistente.');
-    problema(
-      fila,
-      rechazo.campo,
-      'Propuesta rechazada; no se aplica sin otra evidencia.',
-    );
-  }
+  aplicarDecisionesAprobadas(decisiones.filas, porReferencia);
+  aplicarRechazos(decisiones.rechazos ?? [], porReferencia);
 
   const relacionarCliente = resolverClientes(
     filas.filter((f) => f.tipo === 'CLIENTE'),
@@ -1134,32 +1366,14 @@ export function prepararFilasHistoricas(
     decision,
   );
   for (const fila of filas) {
-    if (fila.tipo === 'DINERO' || fila.tipo === 'CREDITO_ARTICULO') {
-      relacionarCliente(fila);
-      if (fila.tipo === 'CREDITO_ARTICULO') relacionarArticulo(fila);
-      const corteLote = decisiones.reglas.fechaCorteCartera;
-      if (
-        corteLote &&
-        !leerTexto(fila.valores.saldo_corte) &&
-        !rechazada(fila, decisiones, 'saldo_corte')
-      ) {
-        registrar(
-          fila,
-          'saldo_corte',
-          corteLote.valor,
-          'ORIGINAL',
-          'Fecha de corte común del expediente',
-          corteLote.evidencia,
-        );
-      }
-      revisarFechas(fila);
-      conciliar(fila, decisiones, decision);
-    }
-    fila.estado = fila.vinculadaA
-      ? 'CONSOLIDADO'
-      : fila.excepciones.length > 0
-        ? 'REVISAR'
-        : 'PARA_VALIDAR';
+    prepararFilaCredito(
+      fila,
+      relacionarCliente,
+      relacionarArticulo,
+      decisiones,
+      decision,
+    );
+    fila.estado = estadoFinalFila(fila);
   }
 
   return {
