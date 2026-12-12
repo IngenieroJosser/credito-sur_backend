@@ -1,47 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RolUsuario } from '@prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
+import { describeConBaseAislada } from '../common/testing/base-aislada';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
 import type {
   ConfirmarPlanAdministrativoDto,
   EditarPlanAdministrativoDto,
 } from './dto/editar-plan-administrativo.dto';
 
-const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
+const porIndice = <T,>(i: number, ...valores: T[]): T =>
+  valores[Math.min(i, valores.length - 1)];
 
-(urlPruebas ? describe : describe.skip)(
+describeConBaseAislada(
   'Corrección de calendario histórico con PostgreSQL aislado',
-  () => {
-    let prisma: PrismaService;
-    const anterior = process.env.DATABASE_URL;
+  'calendario',
+  (prisma) => {
     const calcular = () => {
       throw new Error('El modo soloCalendario no debe calcular planes.');
     };
-
-    beforeAll(async () => {
-      const url = new URL(urlPruebas!);
-      if (
-        url.protocol !== 'postgresql:' ||
-        url.hostname !== '127.0.0.1' ||
-        !url.port ||
-        url.port === '5432' ||
-        url.pathname !== '/fase3_pruebas'
-      ) {
-        throw new Error(
-          'La prueba de calendario requiere la base aislada fase3_pruebas.',
-        );
-      }
-      process.env.DATABASE_URL = url.href;
-      prisma = new PrismaService(new EventEmitter2());
-      await prisma.$connect();
-    });
-
-    afterAll(async () => {
-      await prisma?.$disconnect();
-      if (anterior === undefined) delete process.env.DATABASE_URL;
-      else process.env.DATABASE_URL = anterior;
-    });
 
     async function crearCreditoHistorico(clave: string, prorroga = false) {
       const usuario = await prisma.usuario.create({
@@ -98,15 +73,14 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
               monto: 105000,
               montoCapital: 105000,
               montoInteres: 0,
-              montoPagado: i === 0 ? 105000 : i === 1 ? 55000 : 0,
-              estado:
-                i === 0
-                  ? 'PAGADA'
-                  : i === 1
-                    ? 'PARCIAL'
-                    : i === 2
-                      ? 'VENCIDA'
-                      : 'PENDIENTE',
+              montoPagado: porIndice(i, 105000, 55000, 0),
+              estado: porIndice(
+                i,
+                'PAGADA',
+                'PARCIAL',
+                'VENCIDA',
+                'PENDIENTE',
+              ),
               ...(prorroga && i === 3
                 ? {
                     fechaVencimientoProrroga: new Date(
@@ -182,9 +156,7 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
         credito.id,
         cambios,
         actor,
-        calcular,
-        confirmacion,
-      );
+        calcular,{ confirmar: confirmacion, ledger: undefined, generarNumero: undefined });
 
       const despues = await prisma.prestamo.findUniqueOrThrow({
         where: { id: credito.id },
@@ -328,16 +300,13 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
           credito.id,
           cambios,
           actor,
-          calcular,
-          {
+          calcular,{ confirmar: {
             ...cambios,
             huella: '0'.repeat(64),
             motivo: 'Intento con huella inválida.',
             tipoCambio: 'CORRECCION',
-          },
-        ),
+          }, ledger: undefined, generarNumero: undefined }),
       ).rejects.toMatchObject({ status: 409 });
       expect(simulacion.huella).toBeTruthy();
     });
-  },
-);
+  });

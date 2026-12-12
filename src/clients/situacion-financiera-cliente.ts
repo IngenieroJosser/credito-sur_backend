@@ -26,9 +26,12 @@ import { getBogotaDayKey } from '../utils/date-utils';
  */
 
 /** Un número que puede llegar de Prisma como `Decimal`, `string` o `number`. */
-type Numerico = number | string | { toString(): string } | null | undefined;
+type Numerico = number | string | { toString(): string } | null;
 
-function aNumero(valor: Numerico): number {
+/** Fecha tal como la devuelve Prisma: `Date`, ISO en texto o nada. */
+type FechaColumna = Date | string | null;
+
+function aNumero(valor: Numerico | undefined): number {
   if (valor === null || valor === undefined) return 0;
   const n = Number(valor);
   return Number.isFinite(n) ? n : 0;
@@ -39,9 +42,9 @@ export interface CuotaParaSituacion {
   monto?: Numerico;
   montoInteresMora?: Numerico;
   montoPagado?: Numerico;
-  fechaVencimiento?: Date | string | null;
-  fechaVencimientoProrroga?: Date | string | null;
-  fechaPago?: Date | string | null;
+  fechaVencimiento?: FechaColumna;
+  fechaVencimientoProrroga?: FechaColumna;
+  fechaPago?: FechaColumna;
 }
 
 export interface PrestamoParaSituacion {
@@ -72,7 +75,7 @@ export function fechaEfectivaDeCuota(cuota: CuotaParaSituacion): Date | null {
 /** Lo que todavía se debe del importe ordinario de la cuota. */
 export function saldoImpagoDeCuota(cuota: CuotaParaSituacion): number {
   const pendiente = aNumero(cuota.monto) - aNumero(cuota.montoPagado);
-  return pendiente > 0 ? pendiente : 0;
+  return Math.max(0, pendiente);
 }
 
 /**
@@ -130,56 +133,73 @@ export interface SituacionFinancieraCliente {
  * reconstruye cuota por cuota, porque es lo único que distingue lo exigible de
  * lo que aún no vence.
  */
+interface AcumuladoSituacion {
+  saldoVencido: number;
+  interesesMora: number;
+  cuotasVencidasPendientes: number;
+  cuotasPagadasConRetraso: number;
+  diasAtraso: number;
+  vencimientoPendienteMasAntiguo: string | null;
+}
+
+function acumularCuota(
+  cuota: CuotaParaSituacion,
+  vigente: boolean,
+  frecuenciaPago: string | null | undefined,
+  hoy: Date,
+  hoyKey: string,
+  acc: AcumuladoSituacion,
+): void {
+  if (vigente && esCuotaVencidaPendiente(cuota, hoyKey)) {
+    acc.cuotasVencidasPendientes += 1;
+    acc.saldoVencido += saldoImpagoDeCuota(cuota);
+    acc.interesesMora += aNumero(cuota.montoInteresMora);
+    const fecha = fechaEfectivaDeCuota(cuota);
+    if (!fecha) return;
+    const clave = getBogotaDayKey(fecha);
+    if (clave && (!acc.vencimientoPendienteMasAntiguo || clave < acc.vencimientoPendienteMasAntiguo)) {
+      acc.vencimientoPendienteMasAntiguo = clave;
+    }
+    const dias = calcularDiasMoraOperativos(fecha, hoy, frecuenciaPago);
+    if (dias > acc.diasAtraso) acc.diasAtraso = dias;
+    return;
+  }
+  if (esCuotaPagadaConRetraso(cuota)) acc.cuotasPagadasConRetraso += 1;
+}
+
 export function calcularSituacionFinanciera(
-  prestamos: PrestamoParaSituacion[] | null | undefined,
+  prestamos?: PrestamoParaSituacion[] | null,
   hoy: Date = new Date(),
 ): SituacionFinancieraCliente {
   const hoyKey = getBogotaDayKey(hoy);
+  const acc: AcumuladoSituacion = {
+    saldoVencido: 0,
+    interesesMora: 0,
+    cuotasVencidasPendientes: 0,
+    cuotasPagadasConRetraso: 0,
+    diasAtraso: 0,
+    vencimientoPendienteMasAntiguo: null,
+  };
   let saldoPendiente = 0;
-  let saldoVencido = 0;
-  let interesesMora = 0;
-  let cuotasVencidasPendientes = 0;
-  let cuotasPagadasConRetraso = 0;
-  let diasAtraso = 0;
-  let vencimientoPendienteMasAntiguo: string | null = null;
 
   for (const prestamo of prestamos ?? []) {
     const vigente = !prestamo.estado || ['ACTIVO', 'EN_MORA', 'INCUMPLIDO'].includes(prestamo.estado);
     if (vigente) saldoPendiente += aNumero(prestamo.saldoPendiente);
     for (const cuota of prestamo.cuotas ?? []) {
-      if (vigente && esCuotaVencidaPendiente(cuota, hoyKey)) {
-        cuotasVencidasPendientes += 1;
-        saldoVencido += saldoImpagoDeCuota(cuota);
-        interesesMora += aNumero(cuota.montoInteresMora);
-        const fecha = fechaEfectivaDeCuota(cuota);
-        if (fecha) {
-          const clave = getBogotaDayKey(fecha);
-          if (clave && (!vencimientoPendienteMasAntiguo || clave < vencimientoPendienteMasAntiguo)) {
-            vencimientoPendienteMasAntiguo = clave;
-          }
-          const dias = calcularDiasMoraOperativos(
-            fecha,
-            hoy,
-            prestamo.frecuenciaPago,
-          );
-          if (dias > diasAtraso) diasAtraso = dias;
-        }
-      } else if (esCuotaPagadaConRetraso(cuota)) {
-        cuotasPagadasConRetraso += 1;
-      }
+      acumularCuota(cuota, vigente, prestamo.frecuenciaPago, hoy, hoyKey, acc);
     }
   }
 
   return {
     saldoPendiente,
-    saldoVencido,
-    saldoNoVencido: Math.max(0, saldoPendiente - saldoVencido),
-    interesesMora,
-    cuotasVencidasPendientes,
-    cuotasPagadasConRetraso,
-    diasAtraso,
-    vencimientoPendienteMasAntiguo,
+    saldoVencido: acc.saldoVencido,
+    saldoNoVencido: Math.max(0, saldoPendiente - acc.saldoVencido),
+    interesesMora: acc.interesesMora,
+    cuotasVencidasPendientes: acc.cuotasVencidasPendientes,
+    cuotasPagadasConRetraso: acc.cuotasPagadasConRetraso,
+    diasAtraso: acc.diasAtraso,
+    vencimientoPendienteMasAntiguo: acc.vencimientoPendienteMasAntiguo,
     nivelRiesgoPorDias:
-      diasAtraso > 0 ? nivelRiesgoPorDias(diasAtraso) : NivelRiesgo.VERDE,
+      acc.diasAtraso > 0 ? nivelRiesgoPorDias(acc.diasAtraso) : NivelRiesgo.VERDE,
   };
 }

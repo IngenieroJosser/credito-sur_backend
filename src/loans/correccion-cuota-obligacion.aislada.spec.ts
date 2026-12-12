@@ -1,46 +1,31 @@
 import { randomUUID } from 'node:crypto';
-import { EventEmitter2 } from '@nestjs/event-emitter';
-import { RolUsuario } from '@prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
+import { Prisma, RolUsuario } from '@prisma/client';
+import { describeConBaseAislada } from '../common/testing/base-aislada';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
+import type {
+  ConfirmarPlanAdministrativoDto,
+  EditarPlanAdministrativoDto,
+} from './dto/editar-plan-administrativo.dto';
 import { LedgerService } from '../accounting/ledger.service';
 
-const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
+function estadoPorPago(
+  pagado: number,
+  monto: number,
+): 'PAGADA' | 'PARCIAL' | 'PENDIENTE' {
+  if (monto > 0 && pagado >= monto) return 'PAGADA';
+  if (pagado > 0) return 'PARCIAL';
+  return 'PENDIENTE';
+}
 
 /**
  * Corrección directa de la obligación de una cuota (alternativa B):
  * el pago legítimo se conserva y solo se corrige el valor pactado.
  * Cubre la matriz del mandato §8 sobre la base aislada fase3_pruebas.
  */
-(urlPruebas ? describe : describe.skip)(
+describeConBaseAislada(
   'Corrección de la obligación de cuotas con PostgreSQL aislado',
-  () => {
-    let prisma: PrismaService;
-    const anterior = process.env.DATABASE_URL;
-
-    beforeAll(async () => {
-      const url = new URL(urlPruebas!);
-      if (
-        url.protocol !== 'postgresql:' ||
-        url.hostname !== '127.0.0.1' ||
-        !url.port ||
-        url.port === '5432' ||
-        url.pathname !== '/fase3_pruebas'
-      ) {
-        throw new Error(
-          'La prueba de corrección de cuotas requiere la base aislada fase3_pruebas.',
-        );
-      }
-      process.env.DATABASE_URL = url.href;
-      prisma = new PrismaService(new EventEmitter2());
-      await prisma.$connect();
-    });
-
-    afterAll(async () => {
-      await prisma?.$disconnect();
-      if (anterior === undefined) delete process.env.DATABASE_URL;
-      else process.env.DATABASE_URL = anterior;
-    });
+  'corrección de cuotas',
+  (prisma) => {
 
     const calcular = (prestamo: { monto: unknown; interesTotal: unknown; cantidadCuotas: number }) => ({
       monto: Number(prestamo.monto),
@@ -107,7 +92,7 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
           montoInteres: c.interes,
           montoInteresMora: c.mora ?? 0,
           montoPagado: pagado,
-          estado: c.estado ?? (pagado >= monto && monto > 0 ? 'PAGADA' : pagado > 0 ? 'PARCIAL' : 'PENDIENTE'),
+          estado: c.estado ?? estadoPorPago(pagado, monto),
           fechaPago: pagado > 0 ? vencimientos[i] : null,
           fechaVencimientoProrroga: c.prorroga ? new Date('2099-01-15T05:00:00.000Z') : null,
         };
@@ -239,11 +224,73 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
     let correlativo = 0;
     const generarNumero = (prefijo: string) => `${prefijo}-TEST-${++correlativo}`;
 
+    type Escenario = Awaited<ReturnType<typeof montarCredito>>;
+    type CorreccionCuotaSpec = {
+      cuotaId: string;
+      montoCapital: number;
+      montoInteres: number;
+      montoInteresMora?: number;
+    };
+    type TratamientoExcedente = 'VENCIDAS' | 'CAPITAL' | 'SALDO_FAVOR' | 'DEVOLUCION';
+
+    const dtoCorreccion = (
+      m: Escenario,
+      correcciones: CorreccionCuotaSpec[],
+      tratamientoExcedente?: TratamientoExcedente,
+    ): EditarPlanAdministrativoDto => ({
+      version: m.credito.version,
+      correccionesCuotas: correcciones,
+      ...(tratamientoExcedente ? { tratamientoExcedente } : {}),
+    });
+
+    const dtoConfirmacion = (
+      cambios: EditarPlanAdministrativoDto,
+      huella: string,
+      motivo: string,
+    ): ConfirmarPlanAdministrativoDto => ({
+      ...cambios,
+      motivo,
+      tipoCambio: 'CORRECCION',
+      autorizaAjusteCartera: true,
+      huella,
+    });
+
+    const confirmarCorreccion = (
+      m: Escenario,
+      cambios: EditarPlanAdministrativoDto,
+      simulacion: { huella: string },
+      motivo: string,
+    ) =>
+      editarPlanAdministrativo(
+        prisma, m.credito.id, cambios, actorDe(m), calcular,{ confirmar: dtoConfirmacion(cambios, simulacion.huella, motivo), ledger: ledger(), generarNumero: generarNumero });
+
     async function cuotasDe(id: string) {
       return prisma.cuota.findMany({
         where: { prestamoId: id },
         orderBy: { numeroCuota: 'asc' },
       });
+    }
+
+    async function simularCorreccion(
+      m: Escenario,
+      correcciones: CorreccionCuotaSpec[],
+      tratamientoExcedente?: TratamientoExcedente,
+    ) {
+      const cambios = dtoCorreccion(m, correcciones, tratamientoExcedente);
+      const simulacion = await editarPlanAdministrativo(
+        prisma, m.credito.id, cambios, actorDe(m), calcular,{ confirmar: undefined, ledger: ledger(), generarNumero: undefined });
+      return { cambios, simulacion };
+    }
+
+    async function lineasDeAsiento(donde: Prisma.JournalEntryWhereInput) {
+      const asiento = await prisma.journalEntry.findFirstOrThrow({
+        where: donde, include: { lines: true },
+      });
+      return asiento.lines.map((l) => ({
+        accountCode: l.accountCode,
+        debit: l.debitAmount == null ? 0 : Number(l.debitAmount),
+        credit: l.creditAmount == null ? 0 : Number(l.creditAmount),
+      }));
     }
 
     it('caso obligatorio: cuota de $105.000 corregida a $90.000 con $50.000 abonados', async () => {
@@ -260,13 +307,9 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
       try {
         const cuota = m.credito.cuotas[0];
         const antesCuotas = await cuotasDe(m.credito.id);
-        const simulacion = await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 80000, montoInteres: 10000 },
-          ] },
-          actorDe(m), calcular, undefined, ledger(),
-        );
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 80000, montoInteres: 10000 },
+        ]);
         expect(simulacion.correccionesCuotas).toEqual([
           expect.objectContaining({
             numeroCuota: 1,
@@ -281,24 +324,8 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
         expect(await cuotasDe(m.credito.id)).toEqual(antesCuotas);
         expect(await prisma.registroAuditoria.count({ where: { entidadId: m.credito.id } })).toBe(0);
 
-        await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 80000, montoInteres: 10000 },
-          ] },
-          actorDe(m), calcular,
-          {
-            version: m.credito.version,
-            correccionesCuotas: [
-              { cuotaId: cuota.id, montoCapital: 80000, montoInteres: 10000 },
-            ],
-            motivo: 'La cuota estaba valorada por encima de lo pactado.',
-            tipoCambio: 'CORRECCION',
-            autorizaAjusteCartera: true,
-            huella: simulacion.huella,
-          },
-          ledger(), generarNumero,
-        );
+        await confirmarCorreccion(m, cambios, simulacion,
+          'La cuota estaba valorada por encima de lo pactado.');
 
         const despues = await prisma.prestamo.findUniqueOrThrow({
           where: { id: m.credito.id },
@@ -318,16 +345,9 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
         expect(Number(despues.saldoPendiente)).toBe(260000);
         expect(Number(despues.monto)).toBe(280000);
         // Ajuste de cartera por la diferencia de capital.
-        const ajuste = await prisma.journalEntry.findFirstOrThrow({
-          where: { referenceId: m.credito.id, referenceType: 'AJUSTE' },
-          include: { lines: true },
-        });
-        const lineasAjuste = ajuste.lines.map((l) => ({
-          accountCode: l.accountCode,
-          debit: l.debitAmount == null ? 0 : Number(l.debitAmount),
-          credit: l.creditAmount == null ? 0 : Number(l.creditAmount),
-        }));
-        expect(lineasAjuste).toEqual(
+        expect(
+          await lineasDeAsiento({ referenceId: m.credito.id, referenceType: 'AJUSTE' }),
+        ).toEqual(
           expect.arrayContaining([
             expect.objectContaining({ accountCode: '1.3.1', credit: 10000 }),
             expect.objectContaining({ accountCode: '2.3', debit: 10000 }),
@@ -362,32 +382,12 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
       });
       try {
         const cuota = m.credito.cuotas[0];
-        const simulacion = await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 40000, montoInteres: 10000 },
-          ] },
-          actorDe(m), calcular,
-        );
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 40000, montoInteres: 10000 },
+        ]);
         expect(simulacion.excedente?.total ?? 0).toBe(0);
-        await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 40000, montoInteres: 10000 },
-          ] },
-          actorDe(m), calcular,
-          {
-            version: m.credito.version,
-            correccionesCuotas: [
-              { cuotaId: cuota.id, montoCapital: 40000, montoInteres: 10000 },
-            ],
-            motivo: 'La cuota corregida equivale a lo abonado.',
-            tipoCambio: 'CORRECCION',
-            autorizaAjusteCartera: true,
-            huella: simulacion.huella,
-          },
-          ledger(), generarNumero,
-        );
+        await confirmarCorreccion(m, cambios, simulacion,
+          'La cuota corregida equivale a lo abonado.');
         const cuota1 = (await cuotasDe(m.credito.id))[0];
         expect(Number(cuota1.monto)).toBe(50000);
         expect(Number(cuota1.montoPagado)).toBe(50000);
@@ -409,36 +409,15 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
       });
       try {
         const cuota = m.credito.cuotas[0];
-        const simulacion = await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-          ], tratamientoExcedente: 'SALDO_FAVOR' },
-          actorDe(m), calcular, undefined, ledger(),
-        );
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
+        ], 'SALDO_FAVOR');
         expect(simulacion.excedente?.total).toBe(10000);
         expect(simulacion.excedente?.remanentes).toEqual([
           expect.objectContaining({ monto: 10000, numeroCuota: 1 }),
         ]);
-        await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-          ], tratamientoExcedente: 'SALDO_FAVOR' },
-          actorDe(m), calcular,
-          {
-            version: m.credito.version,
-            correccionesCuotas: [
-              { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-            ],
-            tratamientoExcedente: 'SALDO_FAVOR',
-            motivo: 'El valor pactado era menor a lo aplicado.',
-            tipoCambio: 'CORRECCION',
-            autorizaAjusteCartera: true,
-            huella: simulacion.huella,
-          },
-          ledger(), generarNumero,
-        );
+        await confirmarCorreccion(m, cambios, simulacion,
+          'El valor pactado era menor a lo aplicado.');
         const despues = await prisma.prestamo.findUniqueOrThrow({
           where: { id: m.credito.id },
         });
@@ -455,15 +434,7 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
           tratamiento: 'SALDO_FAVOR', cuotaDestinoId: null,
         });
         expect(Number(ajustes[0].monto)).toBe(10000);
-        const asientoExcedente = await prisma.journalEntry.findFirstOrThrow({
-          where: { id: ajustes[0].journalEntryId! },
-          include: { lines: true },
-        });
-        const lineasExcedente = asientoExcedente.lines.map((l) => ({
-          accountCode: l.accountCode,
-          credit: l.creditAmount == null ? 0 : Number(l.creditAmount),
-        }));
-        expect(lineasExcedente).toEqual(
+        expect(await lineasDeAsiento({ id: ajustes[0].journalEntryId! })).toEqual(
           expect.arrayContaining([
             expect.objectContaining({ accountCode: '2.4', credit: 10000 }),
           ]),
@@ -487,35 +458,14 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
       try {
         const cuota = m.credito.cuotas[0];
         const vencida = m.credito.cuotas[1];
-        const simulacion = await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-          ], tratamientoExcedente: 'VENCIDAS' },
-          actorDe(m), calcular, undefined, ledger(),
-        );
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
+        ], 'VENCIDAS');
         expect(simulacion.excedente?.aplicaciones).toEqual([
           expect.objectContaining({ numeroCuota: 2, monto: 10000, tratamiento: 'VENCIDAS' }),
         ]);
-        await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-          ] , tratamientoExcedente: 'VENCIDAS' },
-          actorDe(m), calcular,
-          {
-            version: m.credito.version,
-            correccionesCuotas: [
-              { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-            ],
-            tratamientoExcedente: 'VENCIDAS',
-            motivo: 'Excedente aplicado a la cuota vencida.',
-            tipoCambio: 'CORRECCION',
-            autorizaAjusteCartera: true,
-            huella: simulacion.huella,
-          },
-          ledger(), generarNumero,
-        );
+        await confirmarCorreccion(m, cambios, simulacion,
+          'Excedente aplicado a la cuota vencida.');
         const cuotas = await cuotasDe(m.credito.id);
         expect(cuotas[0].estado).toBe('PAGADA');
         expect(cuotas[1].id).toBe(vencida.id);
@@ -546,38 +496,17 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
       try {
         const cuota = m.credito.cuotas[0];
         const futura = m.credito.cuotas[2];
-        const simulacion = await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-          ], tratamientoExcedente: 'CAPITAL' },
-          actorDe(m), calcular, undefined, ledger(),
-        );
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
+        ], 'CAPITAL');
         // La cuota 2 también es exigible (vencida): primero la cascada, el
         // resto prepaga capital desde la última cuota.
         expect(simulacion.excedente!.total).toBe(10000);
         const aplicaciones = simulacion.excedente!.aplicaciones;
         expect(aplicaciones.length).toBeGreaterThan(0);
         expect(aplicaciones.some((a) => a.numeroCuota === 3)).toBe(true);
-        await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-          ] , tratamientoExcedente: 'CAPITAL' },
-          actorDe(m), calcular,
-          {
-            version: m.credito.version,
-            correccionesCuotas: [
-              { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-            ],
-            tratamientoExcedente: 'CAPITAL',
-            motivo: 'Excedente aplicado como abono a capital.',
-            tipoCambio: 'CORRECCION',
-            autorizaAjusteCartera: true,
-            huella: simulacion.huella,
-          },
-          ledger(), generarNumero,
-        );
+        await confirmarCorreccion(m, cambios, simulacion,
+          'Excedente aplicado como abono a capital.');
         const cuotas = await cuotasDe(m.credito.id);
         const ultima = cuotas[2];
         expect(ultima.id).toBe(futura.id);
@@ -600,34 +529,13 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
       });
       try {
         const cuota = m.credito.cuotas[0];
-        const simulacion = await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 70000, montoInteres: 10000 },
-          ], tratamientoExcedente: 'SALDO_FAVOR' },
-          actorDe(m), calcular, undefined, ledger(),
-        );
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 70000, montoInteres: 10000 },
+        ], 'SALDO_FAVOR');
         expect(simulacion.excedente?.total).toBe(25000);
         expect(simulacion.estadoPropuesto).toBe('PAGADO');
-        await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 70000, montoInteres: 10000 },
-          ] , tratamientoExcedente: 'SALDO_FAVOR' },
-          actorDe(m), calcular,
-          {
-            version: m.credito.version,
-            correccionesCuotas: [
-              { cuotaId: cuota.id, montoCapital: 70000, montoInteres: 10000 },
-            ],
-            tratamientoExcedente: 'SALDO_FAVOR',
-            motivo: 'Cuota corregida y crédito liquidado.',
-            tipoCambio: 'CORRECCION',
-            autorizaAjusteCartera: true,
-            huella: simulacion.huella,
-          },
-          ledger(), generarNumero,
-        );
+        await confirmarCorreccion(m, cambios, simulacion,
+          'Cuota corregida y crédito liquidado.');
         const despues = await prisma.prestamo.findUniqueOrThrow({
           where: { id: m.credito.id },
           include: { cuotas: true },
@@ -652,7 +560,7 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
         await expect(editarPlanAdministrativo(prisma, m.credito.id, {
           version: m.credito.version, tratamientoExcedente: 'DEVOLUCION',
           correccionesCuotas: [{ cuotaId: m.credito.cuotas[0].id, montoCapital: 30000, montoInteres: 10000 }],
-        }, actorDe(m), calcular, undefined, ledger())).rejects.toThrow(/pagos vigentes/);
+        }, actorDe(m), calcular,{ confirmar: undefined, ledger: ledger(), generarNumero: undefined })).rejects.toThrow(/pagos vigentes/);
         expect(await prisma.transaccion.count({ where: { creadoPorId: m.usuario.id } })).toBe(0);
       } finally { await limpiar(m); }
     });
@@ -668,11 +576,11 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
           version: m.credito.version,
           correccionesCuotas: [{ cuotaId: m.credito.cuotas[0].id, montoCapital: 90000, montoInteres: 20000 }],
         };
-        const sim = await editarPlanAdministrativo(prisma, where.id, cambios, actorDe(m), calcular, undefined, ledger());
+        const sim = await editarPlanAdministrativo(prisma, where.id, cambios, actorDe(m), calcular,{ confirmar: undefined, ledger: ledger(), generarNumero: undefined });
         expect((await prisma.prestamo.findUniqueOrThrow({ where })).estado).toBe('PAGADO');
-        await editarPlanAdministrativo(prisma, where.id, cambios, actorDe(m), calcular, {
-          ...cambios, huella: sim.huella, motivo: 'Corregir interés pactado', tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
-        }, ledger());
+        await editarPlanAdministrativo(prisma, where.id, cambios, actorDe(m), calcular,{ confirmar: {
+          ...dtoConfirmacion(cambios, sim.huella, 'Corregir interés pactado'),
+        }, ledger: ledger(), generarNumero: undefined });
         const despues = await prisma.prestamo.findUniqueOrThrow({ where, include: { cuotas: true } });
         expect(Number(despues.saldoPendiente)).toBe(10000);
         expect(despues.estado).toBe('EN_MORA');
@@ -694,32 +602,11 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
       });
       try {
         const cuota = m.credito.cuotas[0];
-        const simulacion = await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-          ], tratamientoExcedente: 'DEVOLUCION' },
-          actorDe(m), calcular, undefined, ledger(),
-        );
-        await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-          ] , tratamientoExcedente: 'DEVOLUCION' },
-          actorDe(m), calcular,
-          {
-            version: m.credito.version,
-            correccionesCuotas: [
-              { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-            ],
-            tratamientoExcedente: 'DEVOLUCION',
-            motivo: 'Se devuelve el excedente en caja.',
-            tipoCambio: 'CORRECCION',
-            autorizaAjusteCartera: true,
-            huella: simulacion.huella,
-          },
-          ledger(), generarNumero,
-        );
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
+        ], 'DEVOLUCION');
+        await confirmarCorreccion(m, cambios, simulacion,
+          'Se devuelve el excedente en caja.');
         const egreso = await prisma.transaccion.findFirstOrThrow({
           where: { referenciaId: m.credito.id, tipoReferencia: 'DEVOLUCION_EXCEDENTE' },
         });
@@ -750,34 +637,14 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
       });
       try {
         const cuota = m.credito.cuotas[0];
-        const simulacion = await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 80000, montoInteres: 10000, montoInteresMora: 3000 },
-          ] },
-          actorDe(m), calcular, undefined, ledger(),
-        );
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 80000, montoInteres: 10000, montoInteresMora: 3000 },
+        ]);
         expect(simulacion.correccionesCuotas![0].despues).toMatchObject({
           monto: 93000, montoInteresMora: 3000,
         });
-        await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 80000, montoInteres: 10000, montoInteresMora: 3000 },
-          ] },
-          actorDe(m), calcular,
-          {
-            version: m.credito.version,
-            correccionesCuotas: [
-              { cuotaId: cuota.id, montoCapital: 80000, montoInteres: 10000, montoInteresMora: 3000 },
-            ],
-            motivo: 'Se corrige capital, interés y cargo de prórroga.',
-            tipoCambio: 'CORRECCION',
-            autorizaAjusteCartera: true,
-            huella: simulacion.huella,
-          },
-          ledger(), generarNumero,
-        );
+        await confirmarCorreccion(m, cambios, simulacion,
+          'Se corrige capital, interés y cargo de prórroga.');
         const cuota1 = (await cuotasDe(m.credito.id))[0];
         expect(Number(cuota1.montoInteresMora)).toBe(3000);
         expect(cuota1.fechaVencimientoProrroga).not.toBeNull();
@@ -801,32 +668,11 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
       });
       try {
         const cuota = m.credito.cuotas[0];
-        const simulacion = await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-          ], tratamientoExcedente: 'CAPITAL' },
-          actorDe(m), calcular, undefined, ledger(),
-        );
-        await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-          ], tratamientoExcedente: 'CAPITAL' },
-          actorDe(m), calcular,
-          {
-            version: m.credito.version,
-            correccionesCuotas: [
-              { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-            ],
-            tratamientoExcedente: 'CAPITAL',
-            motivo: 'Excedente a capital con interés ya condonado.',
-            tipoCambio: 'CORRECCION',
-            autorizaAjusteCartera: true,
-            huella: simulacion.huella,
-          },
-          ledger(), generarNumero,
-        );
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
+        ], 'CAPITAL');
+        await confirmarCorreccion(m, cambios, simulacion,
+          'Excedente a capital con interés ya condonado.');
         const despues = await prisma.prestamo.findUniqueOrThrow({ where: { id: m.credito.id } });
         expect(Number(despues.interesCondonado)).toBeGreaterThanOrEqual(5000);
       } finally {
@@ -847,32 +693,12 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
       });
       try {
         const cuota = m.credito.cuotas[0];
-        const simulacion = await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 80000, montoInteres: 0 },
-          ] },
-          actorDe(m), calcular, undefined, ledger(),
-        );
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 80000, montoInteres: 0 },
+        ]);
         expect(simulacion.ajusteCorreccion).toBeNull();
-        await editarPlanAdministrativo(
-          prisma, m.credito.id,
-          { version: m.credito.version, correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 80000, montoInteres: 0 },
-          ] },
-          actorDe(m), calcular,
-          {
-            version: m.credito.version,
-            correccionesCuotas: [
-              { cuotaId: cuota.id, montoCapital: 80000, montoInteres: 0 },
-            ],
-            motivo: 'Cuota de artículo histórico mal valorada.',
-            tipoCambio: 'CORRECCION',
-            autorizaAjusteCartera: true,
-            huella: simulacion.huella,
-          },
-          ledger(), generarNumero,
-        );
+        await confirmarCorreccion(m, cambios, simulacion,
+          'Cuota de artículo histórico mal valorada.');
         const cuota1 = (await cuotasDe(m.credito.id))[0];
         expect(Number(cuota1.monto)).toBe(80000);
         expect(Number(cuota1.montoPagado)).toBe(50000);
@@ -910,19 +736,12 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
         expect(Number(intacto.monto)).toBe(Number(m.credito.monto));
         expect(await prisma.registroAuditoria.count({ where: { entidadId: m.credito.id } })).toBe(0);
 
-        const confirmar = {
-          ...cambios,
-          motivo: 'Corrección verificada con el soporte.',
-          tipoCambio: 'CORRECCION' as const,
-          autorizaAjusteCartera: true,
-          huella: simulacion.huella,
-        };
-        await editarPlanAdministrativo(prisma, m.credito.id, cambios, actorDe(m), calcular,
-          confirmar, ledger(), generarNumero);
+        const confirmar = dtoConfirmacion(cambios, simulacion.huella,
+          'Corrección verificada con el soporte.');
+        await editarPlanAdministrativo(prisma, m.credito.id, cambios, actorDe(m), calcular,{ confirmar: confirmar, ledger: ledger(), generarNumero: generarNumero });
         // Reintento con la misma huella: la versión ya cambió → 409, sin duplicar.
         await expect(
-          editarPlanAdministrativo(prisma, m.credito.id, cambios, actorDe(m), calcular,
-            confirmar, ledger(), generarNumero),
+          editarPlanAdministrativo(prisma, m.credito.id, cambios, actorDe(m), calcular,{ confirmar: confirmar, ledger: ledger(), generarNumero: generarNumero }),
         ).rejects.toMatchObject({ status: 409 });
         expect(await prisma.pago.count({ where: { prestamoId: m.credito.id } })).toBe(1);
         expect(await prisma.transaccion.count({ where: { referenciaId: m.credito.id } })).toBe(0);
@@ -958,14 +777,8 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
           data: { montoInteresMora: 777 },
         });
         await expect(
-          editarPlanAdministrativo(prisma, m.credito.id, cambios, actorDe(m), calcular,
-            {
-              ...cambios,
-              motivo: 'Intento con simulación desactualizada.',
-              tipoCambio: 'CORRECCION',
-              autorizaAjusteCartera: true,
-              huella: simulacion.huella,
-            }, ledger(), generarNumero),
+          editarPlanAdministrativo(prisma, m.credito.id, cambios, actorDe(m), calcular,{ confirmar: dtoConfirmacion(cambios, simulacion.huella,
+              'Intento con simulación desactualizada.'), ledger: ledger(), generarNumero: generarNumero }),
         ).rejects.toMatchObject({ status: 409 });
         const cuota1 = (await cuotasDe(m.credito.id))[0];
         expect(Number(cuota1.monto)).toBe(105000);
@@ -973,5 +786,4 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
         await limpiar(m);
       }
     });
-  },
-);
+  });

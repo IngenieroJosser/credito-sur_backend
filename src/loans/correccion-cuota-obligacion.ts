@@ -80,8 +80,28 @@ export interface CuotaCorregida extends CuotaCorreccion {
 const truncCop = (n: number) => Math.trunc(n + 0.0000001);
 const efectivo = (c: CuotaCorreccion) => c.fechaVencimientoProrroga ?? c.fechaVencimiento;
 
+/**
+ * Estado de la cuota tras aplicar dinero sobre su obligación.
+ * PAGADA vuelve a PARCIAL/PENDIENTE si quedó saldo (reapertura); una
+ * PENDIENTE con algo pagado pasa a PARCIAL; el resto conserva su estado.
+ */
+function estadoCuotaTrasPago(
+  estadoActual: EstadoCuota,
+  montoPagado: number,
+  monto: number,
+): EstadoCuota {
+  if (montoPagado >= monto) return EstadoCuota.PAGADA;
+  if (estadoActual === EstadoCuota.PAGADA) {
+    return montoPagado > 0 ? EstadoCuota.PARCIAL : EstadoCuota.PENDIENTE;
+  }
+  if (estadoActual === EstadoCuota.PENDIENTE && montoPagado > 0) {
+    return EstadoCuota.PARCIAL;
+  }
+  return estadoActual;
+}
+
 function composicionPagada(cuota: CuotaCorreccion) {
-  const { capital, interes, mora, monto } = cuota.pagos;
+  const { capital, interes, monto } = cuota.pagos;
   const pagado = Number(cuota.montoPagado);
   // Orden inverso al de aplicación (mora → interés → capital): el excedente
   // se descuenta primero del capital, que fue el último componente aplicado.
@@ -185,10 +205,7 @@ export function aplicarCorreccionesCuotas(
     }
     const montoPagado = Math.min(pagado, monto);
     const reabierta = cuota.estado === EstadoCuota.PAGADA && montoPagado < monto;
-    const estado = montoPagado >= monto ? EstadoCuota.PAGADA
-      : reabierta ? (montoPagado > 0 ? EstadoCuota.PARCIAL : EstadoCuota.PENDIENTE)
-      : cuota.estado === EstadoCuota.PENDIENTE && montoPagado > 0 ? EstadoCuota.PARCIAL
-      : cuota.estado;
+    const estado = estadoCuotaTrasPago(cuota.estado, montoPagado, monto);
     return {
       ...base,
       monto,
@@ -262,6 +279,93 @@ function partesPendientesCuota(cuota: CuotaMotor) {
   });
 }
 
+type MutarCuota = (cuota: CuotaMotor, data: Partial<CuotaMotor>) => void;
+
+/** Cuotas objetivo del excedente: con saldo, no pagadas, en el orden de aplicación. */
+function objetivosDeExcedente(
+  cuotas: readonly CuotaMotor[],
+  tratamiento: 'VENCIDAS' | 'CAPITAL',
+  hoy: string,
+  exigible: (c: CuotaMotor) => boolean,
+): CuotaMotor[] {
+  return [...cuotas]
+    .filter((c) => {
+      const pendiente = truncCop(Number(c.monto) - Number(c.montoPagado));
+      return pendiente > 0 && c.estado !== EstadoCuota.PAGADA &&
+        (tratamiento === 'VENCIDAS'
+          ? getBogotaDayKey(efectivo(c)) < hoy
+          : exigible(c));
+    })
+    .sort((a, b) =>
+      efectivo(a).getTime() - efectivo(b).getTime() || a.numeroCuota - b.numeroCuota);
+}
+
+/**
+ * Fase de capital del tratamiento CAPITAL: prepago desde el final del
+ * cronograma, con la misma regla del abono extraordinario (condona el
+ * interés no corrido). Devuelve el remanente sin aplicar.
+ */
+function aplicarPrepagoCapital(
+  cuotas: readonly CuotaMotor[],
+  restante: number,
+  cuotaIdOrigen: string,
+  exigible: (c: CuotaMotor) => boolean,
+  mutar: MutarCuota,
+  resultado: ResultadoExcedente,
+): number {
+  const futuras = [...cuotas]
+    .filter((c) => !exigible(c))
+    .sort((a, b) => b.numeroCuota - a.numeroCuota);
+  for (const cuota of futuras) {
+    if (truncCop(restante) <= 0) break;
+    if (Number(cuota.montoInteresMora) > 0) continue;
+    restante = aplicarPrepagoACuota(cuota, restante, cuotaIdOrigen, mutar, resultado);
+  }
+  return restante;
+}
+
+/** Aplica el prepago de capital a una cuota futura; devuelve el restante. */
+function aplicarPrepagoACuota(
+  cuota: CuotaMotor,
+  restante: number,
+  cuotaIdOrigen: string,
+  mutar: MutarCuota,
+  resultado: ResultadoExcedente,
+): number {
+  const cCapital = Number(cuota.montoCapital);
+  const cInteres = Number(cuota.montoInteres);
+  const yaPagado = Number(cuota.montoPagado);
+  // Misma regla del abono: con DetallePago se usa la cascada exacta;
+  // sin detalle (cuota futura recién proyectada) el pagado se imputa
+  // primero a capital.
+  const pendientes = cuota.detalles > 0 || cuota.pagos.monto > 0 ? partesPendientesCuota(cuota) : null;
+  const capitalPendiente = pendientes?.faltaCapital ?? cCapital - Math.min(yaPagado, cCapital);
+  const interesPendiente = pendientes?.faltaInteres ?? cInteres;
+  if (capitalPendiente <= 0) return restante;
+  const aplicar = Math.min(restante, capitalPendiente);
+  if (aplicar <= 0) return restante;
+  const restanteNuevo = restante - aplicar;
+  const condonadoCuota = truncCop((interesPendiente * aplicar) / capitalPendiente);
+  resultado.interesCondonadoAdicional += condonadoCuota;
+  const nuevoInteres = cInteres - condonadoCuota;
+  const nuevoMonto = cCapital + nuevoInteres;
+  const nuevoPagado = yaPagado + aplicar;
+  cuota.pagos = { ...cuota.pagos, capital: cuota.pagos.capital + aplicar, monto: cuota.pagos.monto + aplicar };
+  const completa = truncCop(nuevoPagado) >= truncCop(nuevoMonto);
+  mutar(cuota, {
+    monto: nuevoMonto,
+    montoInteres: nuevoInteres,
+    montoPagado: completa ? nuevoMonto : nuevoPagado,
+    estado: completa ? EstadoCuota.PAGADA : EstadoCuota.PARCIAL,
+  });
+  resultado.aplicaciones.push({
+    origenCuotaId: cuotaIdOrigen,
+    cuotaId: cuota.id, numeroCuota: cuota.numeroCuota, tratamiento: 'CAPITAL',
+    monto: aplicar, montoCapital: aplicar, montoInteres: 0, montoInteresMora: 0,
+  });
+  return restanteNuevo;
+}
+
 /**
  * Reparte el excedente sobre las cuotas del plan final.
  *
@@ -319,11 +423,7 @@ export function distribuirExcedente(
     const completa = truncCop(nuevoPagado) >= truncCop(Number(cuota.monto));
     mutar(cuota, {
       montoPagado: completa ? Number(cuota.monto) : nuevoPagado,
-      estado: completa
-        ? EstadoCuota.PAGADA
-        : cuota.estado === EstadoCuota.PENDIENTE
-          ? EstadoCuota.PARCIAL
-          : cuota.estado,
+      estado: estadoCuotaTrasPago(cuota.estado, completa ? Number(cuota.monto) : nuevoPagado, Number(cuota.monto)),
     });
     resultado.aplicaciones.push({
       origenCuotaId,
@@ -338,83 +438,59 @@ export function distribuirExcedente(
     new Date(efectivo(c)).getTime() <= finHoy.getTime();
 
   for (const excedente of excedentes) {
-    let restante = excedente.monto;
-
-    if (tratamiento === 'VENCIDAS' || tratamiento === 'CAPITAL') {
-      const objetivos = [...cuotas]
-        .filter((c) => {
-          const pendiente = truncCop(Number(c.monto) - Number(c.montoPagado));
-          return pendiente > 0 && c.estado !== EstadoCuota.PAGADA &&
-            (tratamiento === 'VENCIDAS'
-              ? getBogotaDayKey(efectivo(c)) < hoy
-              : exigible(c));
-        })
-        .sort((a, b) =>
-          efectivo(a).getTime() - efectivo(b).getTime() || a.numeroCuota - b.numeroCuota);
-      for (const cuota of objetivos) {
-        if (truncCop(restante) <= 0) break;
-        restante = aplicarCascada(cuota, restante, tratamiento, excedente.cuotaId);
-      }
-    }
-
-    // Fase de capital (solo CAPITAL): prepago desde el final del cronograma,
-    // con la misma regla del abono extraordinario.
-    if (tratamiento === 'CAPITAL' && truncCop(restante) > 0) {
-      const futuras = [...cuotas]
-        .filter((c) => !exigible(c))
-        .sort((a, b) => b.numeroCuota - a.numeroCuota);
-      for (const cuota of futuras) {
-        if (truncCop(restante) <= 0) break;
-        if (Number(cuota.montoInteresMora) > 0) continue;
-        const cCapital = Number(cuota.montoCapital);
-        const cInteres = Number(cuota.montoInteres);
-        const yaPagado = Number(cuota.montoPagado);
-        // Misma regla del abono: con DetallePago se usa la cascada exacta;
-        // sin detalle (cuota futura recién proyectada) el pagado se imputa
-        // primero a capital.
-        const pendientes = cuota.detalles > 0 || cuota.pagos.monto > 0 ? partesPendientesCuota(cuota) : null;
-        const capitalPendiente = pendientes?.faltaCapital ?? cCapital - Math.min(yaPagado, cCapital);
-        const interesPendiente = pendientes?.faltaInteres ?? cInteres;
-        if (capitalPendiente <= 0) continue;
-        const aplicar = Math.min(restante, capitalPendiente);
-        if (aplicar <= 0) continue;
-        restante -= aplicar;
-        const condonadoCuota = truncCop((interesPendiente * aplicar) / capitalPendiente);
-        resultado.interesCondonadoAdicional += condonadoCuota;
-        const nuevoInteres = cInteres - condonadoCuota;
-        const nuevoMonto = cCapital + nuevoInteres;
-        const nuevoPagado = yaPagado + aplicar;
-        cuota.pagos = { ...cuota.pagos, capital: cuota.pagos.capital + aplicar, monto: cuota.pagos.monto + aplicar };
-        const completa = truncCop(nuevoPagado) >= truncCop(nuevoMonto);
-        mutar(cuota, {
-          monto: nuevoMonto,
-          montoInteres: nuevoInteres,
-          montoPagado: completa ? nuevoMonto : nuevoPagado,
-          estado: completa ? EstadoCuota.PAGADA : EstadoCuota.PARCIAL,
-        });
-        resultado.aplicaciones.push({
-          origenCuotaId: excedente.cuotaId,
-          cuotaId: cuota.id, numeroCuota: cuota.numeroCuota, tratamiento: 'CAPITAL',
-          monto: aplicar, montoCapital: aplicar, montoInteres: 0, montoInteresMora: 0,
-        });
-      }
-    }
-
-    const remanente = truncCop(restante);
-    if (remanente > 0) {
-      // El remanente se imputa en el mismo orden en que se consumió el
-      // excedente: primero capital, luego interés y el resto a mora.
-      const deInteres = Math.min(excedente.montoInteres, Math.max(0, remanente - excedente.montoCapital));
-      const deMora = Math.min(excedente.montoInteresMora, Math.max(0, remanente - excedente.montoCapital - deInteres));
-      resultado.remanentes.push({
-        origenCuotaId: excedente.cuotaId,
-        numeroCuota: excedente.numeroCuota,
-        monto: remanente,
-        montoCapital: remanente - deInteres - deMora,
-        montoInteres: deInteres,
-        montoInteresMora: deMora,
-      });
-    }
+    distribuirUnExcedente(excedente, tratamiento, cuotas, hoy, exigible, aplicarCascada, mutar, resultado);
   }
   return resultado;
+}
+
+/**
+ * Reparte un solo excedente: primero la cascada sobre las cuotas objetivo
+ * del tratamiento y después, solo en CAPITAL, el prepago de capital desde
+ * el final del cronograma. Lo que sobre queda como remanente a favor.
+ */
+function distribuirUnExcedente(
+  excedente: ExcedenteOrigen,
+  tratamiento: TratamientoExcedente,
+  cuotas: readonly CuotaMotor[],
+  hoy: string,
+  exigible: (c: CuotaMotor) => boolean,
+  aplicarCascada: (
+    cuota: CuotaMotor,
+    disponible: number,
+    tipo: 'VENCIDAS' | 'CAPITAL',
+    origenCuotaId: string,
+  ) => number,
+  mutar: MutarCuota,
+  resultado: ResultadoExcedente,
+) {
+  let restante = excedente.monto;
+
+  if (tratamiento === 'VENCIDAS' || tratamiento === 'CAPITAL') {
+    for (const cuota of objetivosDeExcedente(cuotas, tratamiento, hoy, exigible)) {
+      if (truncCop(restante) <= 0) break;
+      restante = aplicarCascada(cuota, restante, tratamiento, excedente.cuotaId);
+    }
+  }
+
+  // Fase de capital (solo CAPITAL): prepago desde el final del cronograma,
+  // con la misma regla del abono extraordinario.
+  if (tratamiento === 'CAPITAL' && truncCop(restante) > 0) {
+    restante = aplicarPrepagoCapital(cuotas, restante, excedente.cuotaId, exigible, mutar, resultado);
+  }
+
+  const remanente = truncCop(restante);
+  if (remanente > 0) {
+    // El remanente se imputa en el mismo orden en que se consumió el
+    // excedente: primero capital, luego interés y el resto a mora.
+    const deInteres = Math.min(excedente.montoInteres, Math.max(0, remanente - excedente.montoCapital));
+    const deMora = Math.min(excedente.montoInteresMora, Math.max(0, remanente - excedente.montoCapital - deInteres));
+    resultado.remanentes.push({
+      origenCuotaId: excedente.cuotaId,
+      numeroCuota: excedente.numeroCuota,
+      monto: remanente,
+      montoCapital: remanente - deInteres - deMora,
+      montoInteres: deInteres,
+      montoInteresMora: deMora,
+    });
+  }
 }

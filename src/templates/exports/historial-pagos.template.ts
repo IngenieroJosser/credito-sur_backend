@@ -20,6 +20,7 @@ import {
   rellenoSolido,
   rutaDelLogoCorporativo,
   PALETA_PDF,
+  dibujarPieDePagina,
 } from './maquinaria-export';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
@@ -740,17 +741,7 @@ export async function generarPDFPagos(
   };
 
   // ── Pie de página ─────────────────────────────────────────────────────────
-  const drawFooter = () => {
-    const W = doc.page.width;
-    const H = doc.page.height;
-    doc.fontSize(7).font('Helvetica').fillColor(GRIS_MED);
-    doc.text(
-      `Pág. ${pageNumber}  •  Generado: ${formatBogotaFechaHora(new Date())}`,
-      0,
-      H - 25,
-      { align: 'right', width: W - 30 },
-    );
-  };
+  const drawFooter = () => dibujarPieDePagina(doc, pageNumber, GRIS_MED);
 
   // ── Primera página ────────────────────────────────────────────────────────
   dibujarMarcaDeAgua(doc);

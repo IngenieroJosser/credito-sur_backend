@@ -28,89 +28,218 @@ export interface PrestamoHistoricoObservado {
 
 const numero = leerNumero;
 
-function evaluar(fila: FilaPreparada, actual: PrestamoHistoricoObservado | null) {
+interface BaseEvaluacion {
+  articulo: boolean;
+  inicial: number | null;
+  abonado: number | null;
+  precio: number | null;
+  financiado: number | null;
+  cuotas: number;
+  abonoPosteriorConfirmado: boolean;
+}
+
+function leerBaseEvaluacion(fila: FilaPreparada): BaseEvaluacion {
   const v = fila.valores;
-  const articulo = fila.tipo === 'CREDITO_ARTICULO';
   const inicial = numero(v.inicial);
   const abonado = numero(v.abonado);
-  const precio = numero(v.precio_pactado);
-  const financiado = numero(v.financiado);
-  const cuotas = numero(v.cuotas_aplicadas) ??
-    derivarCantidadCuotas(numero(v.plazo) ?? 0, leerTexto(v.frecuencia).toUpperCase());
-  const abonoPosteriorConfirmado = inicial === 0 ||
-    Object.keys(fila.originales).some(h => normalizarEncabezado(h) === 'ABONOS POSTERIORES A LA INICIAL') ||
-    fila.cambios.some(c => c.campo === 'abonado' && c.verificacion === 'APROBADO');
-  const escenarios = [
-    { tipo: 'PRECIO_PACTADO', capital: precio === null || inicial === null ? null : precio - inicial },
-    { tipo: 'MONTO_COMO_PRECIO', capital: numero(v.escenario_monto_precio) },
-    { tipo: 'MONTO_COMO_FINANCIADO', capital: numero(v.escenario_monto_financiado) ?? financiado },
-  ].flatMap(({ tipo, capital }) => {
-    if (!articulo || capital === null || capital <= 0 || !Number.isSafeInteger(capital)) return [];
-    const tabla = Number.isInteger(cuotas) && cuotas > 0 && cuotas <= 3600
-      ? construirTablaCuotas(TIPO_AMORTIZACION_POR_DEFECTO, capital, 0, cuotas)
-      : [];
-    return [
-      { criterio: 'POSTERIOR_A_LA_INICIAL', posterior: abonado },
-      ...(!abonoPosteriorConfirmado && inicial !== null && inicial > 0 &&
-        abonado !== null && abonado >= inicial
-        ? [{ criterio: 'INCLUYE_INICIAL', posterior: abonado - inicial }]
-        : []),
-    ].map(({ criterio, posterior }) => ({
-      tipo, criterio, capital,
-      precioTotal: inicial === null ? null : capital + inicial,
-      abonadoPosterior: posterior,
-      recibidoAlCorte: posterior === null || inicial === null ? null : posterior + inicial,
-      saldoAlCorte: posterior === null ? null : capital - posterior,
-      cuotas: tabla.length || null,
-      valorCuota: tabla[0]?.monto ?? null,
-      ultimaCuota: tabla.at(-1)?.monto ?? null,
-      diferenciaCapital: actual ? capital - actual.financiado : null,
-    }));
-  });
-  const total = numero(v.total_calculado);
-  const excesoAbonos = !articulo && total !== null && abonado !== null && abonado > total
-    ? abonado - total : null;
-  const reconstruccion = escenarios.find(e =>
+  return {
+    articulo: fila.tipo === 'CREDITO_ARTICULO',
+    inicial,
+    abonado,
+    precio: numero(v.precio_pactado),
+    financiado: numero(v.financiado),
+    cuotas:
+      numero(v.cuotas_aplicadas) ??
+      derivarCantidadCuotas(numero(v.plazo) ?? 0, leerTexto(v.frecuencia).toUpperCase()),
+    abonoPosteriorConfirmado:
+      inicial === 0 ||
+      Object.keys(fila.originales).some(h => normalizarEncabezado(h) === 'ABONOS POSTERIORES A LA INICIAL') ||
+      fila.cambios.some(c => c.campo === 'abonado' && c.verificacion === 'APROBADO'),
+  };
+}
+
+interface EscenarioCapital {
+  tipo: string;
+  criterio: string;
+  capital: number;
+  precioTotal: number | null;
+  abonadoPosterior: number | null;
+  recibidoAlCorte: number | null;
+  saldoAlCorte: number | null;
+  cuotas: number | null;
+  valorCuota: number | null;
+  ultimaCuota: number | null;
+  diferenciaCapital: number | null;
+}
+
+function capitalesCandidatos(base: BaseEvaluacion, v: Record<string, unknown>) {
+  return [
+    { tipo: 'PRECIO_PACTADO', capital: base.precio === null || base.inicial === null ? null : base.precio - base.inicial },
+    { tipo: 'MONTO_COMO_PRECIO', capital: numero(v.escenario_monto_precio as string) },
+    { tipo: 'MONTO_COMO_FINANCIADO', capital: numero(v.escenario_monto_financiado as string) ?? base.financiado },
+  ];
+}
+
+function construirEscenario(
+  tipo: string,
+  capital: number | null,
+  base: BaseEvaluacion,
+  actual: PrestamoHistoricoObservado | null,
+): EscenarioCapital[] {
+  if (!base.articulo || capital === null || capital <= 0 || !Number.isSafeInteger(capital)) return [];
+  const tabla = Number.isInteger(base.cuotas) && base.cuotas > 0 && base.cuotas <= 3600
+    ? construirTablaCuotas(TIPO_AMORTIZACION_POR_DEFECTO, capital, 0, base.cuotas)
+    : [];
+  const posteriores = [
+    { criterio: 'POSTERIOR_A_LA_INICIAL', posterior: base.abonado },
+    ...(!base.abonoPosteriorConfirmado && base.inicial !== null && base.inicial > 0 &&
+      base.abonado !== null && base.abonado >= base.inicial
+      ? [{ criterio: 'INCLUYE_INICIAL', posterior: base.abonado - base.inicial }]
+      : []),
+  ];
+  return posteriores.map(({ criterio, posterior }) => ({
+    tipo, criterio, capital,
+    precioTotal: base.inicial === null ? null : capital + base.inicial,
+    abonadoPosterior: posterior,
+    recibidoAlCorte: posterior === null || base.inicial === null ? null : posterior + base.inicial,
+    saldoAlCorte: posterior === null ? null : capital - posterior,
+    cuotas: tabla.length || null,
+    valorCuota: tabla[0]?.monto ?? null,
+    ultimaCuota: tabla.at(-1)?.monto ?? null,
+    diferenciaCapital: actual ? capital - actual.financiado : null,
+  }));
+}
+
+function reconstruccionDe(escenarios: EscenarioCapital[], financiado: number | null) {
+  return escenarios.find(e =>
     e.capital === financiado && e.criterio === 'POSTERIOR_A_LA_INICIAL',
   );
-  const planVerificado = cuotas > 0 && numero(v.cuotas_aplicadas) === cuotas;
-  const obligacionVerificada = articulo && reconstruccion && planVerificado && abonoPosteriorConfirmado
-    && reconstruccion.saldoAlCorte !== null && reconstruccion.saldoAlCorte >= 0 &&
-    fila.estado === 'PARA_VALIDAR' && (!actual || !actual.pagos.length);
-  const coincide = actual && obligacionVerificada && reconstruccion &&
+}
+
+function obligacionVerificadaArticulo(
+  base: BaseEvaluacion,
+  fila: FilaPreparada,
+  reconstruccion: EscenarioCapital | undefined,
+  planVerificado: boolean,
+  actual: PrestamoHistoricoObservado | null,
+) {
+  return Boolean(base.articulo && reconstruccion && planVerificado && base.abonoPosteriorConfirmado
+    && reconstruccion.saldoAlCorte !== null && reconstruccion.saldoAlCorte >= 0
+    && fila.estado === 'PARA_VALIDAR' && (!actual || !actual.pagos.length));
+}
+
+function coincideConActual(
+  actual: PrestamoHistoricoObservado,
+  base: BaseEvaluacion,
+  reconstruccion: EscenarioCapital | undefined,
+  cuotas: number,
+) {
+  if (!reconstruccion) return false;
+  return Boolean(
     actual.financiado === reconstruccion.capital &&
-    actual.inicial === inicial && actual.pagado === abonado &&
+    actual.inicial === base.inicial && actual.pagado === base.abonado &&
     actual.saldo === reconstruccion.saldoAlCorte && actual.cuotas.length === cuotas &&
     actual.precio === reconstruccion.precioTotal &&
     actual.cuotas.every((c, i) => c.monto === (
       i === cuotas - 1 ? reconstruccion.ultimaCuota : reconstruccion.valorCuota
-    ));
-  const capitalDinero = articulo ? null : numero(v.monto);
-  const metodoDinero = articulo ? null : mapTipoAmortizacionExcel(v.interes);
+    )),
+  );
+}
+
+const centavos = (n: number) => Math.round(n * 100);
+
+function planDineroDe(
+  base: BaseEvaluacion,
+  v: Record<string, unknown>,
+  total: number | null,
+  planVerificado: boolean,
+) {
+  const capitalDinero = base.articulo ? null : numero(v.monto as string);
+  const metodoDinero = base.articulo ? null : mapTipoAmortizacionExcel(v.interes);
   const planDinero = capitalDinero !== null && total !== null && total >= capitalDinero &&
-    metodoDinero && planVerificado && cuotas <= 3600
-      ? construirTablaCuotas(metodoDinero, capitalDinero, total - capitalDinero, cuotas)
+    metodoDinero && planVerificado && base.cuotas <= 3600
+      ? construirTablaCuotas(metodoDinero, capitalDinero, total - capitalDinero, base.cuotas)
       : [];
-  const centavos = (n: number) => Math.round(n * 100);
-  const cuadraDinero = Boolean(actual && !articulo && !actual.pagos.length && planDinero.length &&
-    total !== null && abonado !== null && capitalDinero === actual.financiado &&
+  return { capitalDinero, planDinero };
+}
+
+function cuadraDinero(
+  actual: PrestamoHistoricoObservado | null,
+  base: BaseEvaluacion,
+  v: Record<string, unknown>,
+  total: number | null,
+  planDinero: { monto: number }[],
+  capitalDinero: number | null,
+) {
+  return Boolean(actual && !base.articulo && !actual.pagos.length && planDinero.length &&
+    total !== null && base.abonado !== null && capitalDinero === actual.financiado &&
     actual.interes === total - capitalDinero &&
     actual.frecuencia === leerTexto(v.frecuencia).toUpperCase() &&
-    centavos(actual.pagado) === centavos(abonado) &&
-    centavos(actual.saldo) === centavos(total - abonado) &&
+    centavos(actual.pagado) === centavos(base.abonado) &&
+    centavos(actual.saldo) === centavos(total - base.abonado) &&
     actual.cuotas.length === planDinero.length &&
     actual.cuotas.every((c, i) =>
       c.numero === i + 1 && centavos(c.monto) === centavos(planDinero[i].monto)) &&
-    actual.cuotas.reduce((suma, c) => suma + centavos(c.pagado), 0) === centavos(abonado));
+    actual.cuotas.reduce((suma, c) => suma + centavos(c.pagado), 0) === centavos(base.abonado));
+}
+
+function clasificarEvaluacion(o: {
+  excesoAbonos: number | null;
+  escenarios: EscenarioCapital[];
+  coincide: boolean;
+  cuadraDinero: boolean;
+  actual: PrestamoHistoricoObservado | null;
+  obligacionVerificada: boolean;
+  calendarioDiferencias: boolean;
+}): { clasificacion: string; certeza: string; accion: string } {
+  const bloqueante = o.excesoAbonos !== null || (o.escenarios.length > 0 &&
+    o.escenarios.every(e => e.saldoAlCorte !== null && e.saldoAlCorte < 0));
+  const sinCambios = Boolean(o.coincide || o.cuadraDinero);
+  const correccion = Boolean(o.actual && o.obligacionVerificada);
+  let clasificacion = 'REQUIERE_CONFIRMACION';
+  if (bloqueante) clasificacion = 'INCONSISTENCIA_BLOQUEANTE';
+  else if (sinCambios) clasificacion = 'SIN_CAMBIOS';
+  else if (correccion) clasificacion = 'CORRECCION_INEQUIVOCA';
+  const acciones: Record<string, string> = {
+    SIN_CAMBIOS: 'Conservar',
+    INCONSISTENCIA_BLOQUEANTE: 'Conservar importes y conciliar con soportes',
+    CORRECCION_INEQUIVOCA: 'Preparar cambio y reversa en un lote autorizado',
+    REQUIERE_CONFIRMACION: 'Confirmar fuente, condiciones y aplicación de abonos antes de modificar',
+  };
+  return {
+    clasificacion,
+    certeza: clasificacion === 'SIN_CAMBIOS' || clasificacion === 'CORRECCION_INEQUIVOCA' ? 'ALTA' : 'NO_CONFIRMADA',
+    accion:
+      clasificacion === 'SIN_CAMBIOS' && o.calendarioDiferencias
+        ? 'Conservar importes; evaluar calendario por separado'
+        : acciones[clasificacion],
+  };
+}
+
+function evaluar(fila: FilaPreparada, actual: PrestamoHistoricoObservado | null) {
+  const v = fila.valores;
+  const base = leerBaseEvaluacion(fila);
+  const escenarios = capitalesCandidatos(base, v).flatMap(({ tipo, capital }) =>
+    construirEscenario(tipo, capital, base, actual));
+  const total = numero(v.total_calculado);
+  const excesoAbonos = !base.articulo && total !== null && base.abonado !== null && base.abonado > total
+    ? base.abonado - total : null;
+  const reconstruccion = reconstruccionDe(escenarios, base.financiado);
+  const planVerificado = base.cuotas > 0 && numero(v.cuotas_aplicadas) === base.cuotas;
+  const obligacionVerificada = obligacionVerificadaArticulo(base, fila, reconstruccion, planVerificado, actual);
+  const coincide = actual && obligacionVerificada
+    ? coincideConActual(actual, base, reconstruccion, base.cuotas)
+    : false;
+  const { capitalDinero, planDinero } = planDineroDe(base, v, total, planVerificado);
+  const dineroCuadra = cuadraDinero(actual, base, v, total, planDinero, capitalDinero);
   const calendario = actual ? compararCalendarioHistorico(
     actual.frecuencia, actual.cuotas, actual.ajustesConocidos,
   ) : null;
-  const clasificacion = excesoAbonos !== null || (escenarios.length > 0 &&
-    escenarios.every(e => e.saldoAlCorte !== null && e.saldoAlCorte < 0))
-    ? 'INCONSISTENCIA_BLOQUEANTE'
-    : coincide || cuadraDinero ? 'SIN_CAMBIOS'
-    : actual && obligacionVerificada ? 'CORRECCION_INEQUIVOCA'
-    : 'REQUIERE_CONFIRMACION';
+  const { clasificacion, certeza, accion } = clasificarEvaluacion({
+    excesoAbonos, escenarios, coincide, cuadraDinero: dineroCuadra,
+    actual, obligacionVerificada,
+    calendarioDiferencias: Boolean(calendario?.diferencias.length),
+  });
   return {
     referenciaFuente: fila.referencia,
     hoja: fila.hoja,
@@ -133,7 +262,7 @@ function evaluar(fila: FilaPreparada, actual: PrestamoHistoricoObservado | null)
     },
     escenarios,
     calendario,
-    cuadreAritmetico: cuadraDinero || coincide ? 'COINCIDE' : 'NO_CONFIRMADO',
+    cuadreAritmetico: dineroCuadra || coincide ? 'COINCIDE' : 'NO_CONFIRMADO',
     validacionContractual: v.condiciones_historicas === 'VERIFICADAS'
       ? 'VERIFICADA_EN_EXPEDIENTE' : 'NO_CERTIFICADA_POR_ESTE_DIAGNOSTICO',
     excesoAbonos,
@@ -142,12 +271,8 @@ function evaluar(fila: FilaPreparada, actual: PrestamoHistoricoObservado | null)
     })),
     excepciones: fila.excepciones.map(e => ({ campo: e.campo, motivo: e.motivo })),
     clasificacion,
-    certeza: clasificacion === 'SIN_CAMBIOS' || clasificacion === 'CORRECCION_INEQUIVOCA' ? 'ALTA' : 'NO_CONFIRMADA',
-    accion: clasificacion === 'SIN_CAMBIOS'
-      ? calendario?.diferencias.length ? 'Conservar importes; evaluar calendario por separado' : 'Conservar'
-      : clasificacion === 'INCONSISTENCIA_BLOQUEANTE' ? 'Conservar importes y conciliar con soportes'
-      : clasificacion === 'CORRECCION_INEQUIVOCA' ? 'Preparar cambio y reversa en un lote autorizado'
-      : 'Confirmar fuente, condiciones y aplicación de abonos antes de modificar',
+    certeza,
+    accion,
   };
 }
 

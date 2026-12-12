@@ -21,6 +21,21 @@ import { Prisma, EstadoPrestamo } from '@prisma/client';
  * filtro anidado, y el inicio del día en Bogotá, para no traerse las cuotas
  * futuras.
  */
+/**
+ * El usuario mínimo que muestran las rutas —cobrador, supervisor y
+ * coordinador—. Lo comparten el detalle y los `include` del servicio.
+ */
+export const SELECT_USUARIO_DE_RUTA = {
+  select: {
+    id: true,
+    nombres: true,
+    apellidos: true,
+    correo: true,
+    telefono: true,
+    rol: true,
+  },
+} as const;
+
 export function includeDelDetalleDeRuta(rutaId: string, hoyInicioUTC: Date) {
   /*
    * `satisfies` y no una anotacion de tipo: anotar el retorno como
@@ -30,52 +45,10 @@ export function includeDelDetalleDeRuta(rutaId: string, hoyInicioUTC: Date) {
    * tipo inferido sabia. `satisfies` valida la forma y conserva los literales.
    */
   return {
-    cobrador: {
-      select: {
-        id: true,
+    cobrador: SELECT_USUARIO_DE_RUTA,
 
-        nombres: true,
-
-        apellidos: true,
-
-        correo: true,
-
-        telefono: true,
-
-        rol: true,
-      },
-    },
-
-    supervisor: {
-      select: {
-        id: true,
-
-        nombres: true,
-
-        apellidos: true,
-
-        correo: true,
-
-        telefono: true,
-
-        rol: true,
-      },
-    },
-    coordinador: {
-      select: {
-        id: true,
-
-        nombres: true,
-
-        apellidos: true,
-
-        correo: true,
-
-        telefono: true,
-
-        rol: true,
-      },
-    },
+    supervisor: SELECT_USUARIO_DE_RUTA,
+    coordinador: SELECT_USUARIO_DE_RUTA,
 
     asignaciones: {
       where: { activa: true },

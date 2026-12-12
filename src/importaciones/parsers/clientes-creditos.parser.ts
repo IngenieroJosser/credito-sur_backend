@@ -99,6 +99,24 @@ function tieneCentavos(valor: number | null): boolean {
 const aPesos = (valor: number | null): number | null =>
   valor === null || !Number.isFinite(valor) ? valor : Math.trunc(valor);
 
+function codigoImportacionCliente(
+  cc: string,
+  historico: boolean,
+  huellaAmarre: string,
+) {
+  if (historico && esReferenciaHistoricaCliente(cc)) {
+    return (
+      'H-' +
+      createHash('sha256')
+        .update(cc.toUpperCase())
+        .digest('hex')
+        .slice(0, 18)
+    );
+  }
+  if (historico && esMarcadorDeCedula(cc)) return `H-${huellaAmarre}-${cc}`;
+  return `CLI-${cc}`;
+}
+
 export class ClientesCreditosParser {
   constructor(
     private readonly prisma: Pick<
@@ -576,16 +594,7 @@ export class ClientesCreditosParser {
         );
       }
       if (!codigoImp && cc) {
-        codigoImp =
-          historico && esReferenciaHistoricaCliente(cc)
-            ? 'H-' +
-              createHash('sha256')
-                .update(cc.toUpperCase())
-                .digest('hex')
-                .slice(0, 18)
-            : historico && esMarcadorDeCedula(cc)
-              ? `H-${huellaAmarre}-${cc}`
-              : `CLI-${cc}`;
+        codigoImp = codigoImportacionCliente(cc, historico, huellaAmarre);
       }
 
       if (!codigoImp) {

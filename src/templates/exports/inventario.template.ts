@@ -18,6 +18,8 @@ import {
   rellenoSolido,
   rutaDelLogoCorporativo,
   PALETA_PDF,
+  dibujarMarcaDeAgua,
+  dibujarPieDePagina,
 } from './maquinaria-export';
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
@@ -293,33 +295,11 @@ export async function generarPDFInventario(
 
   // ── Watermark ──────────────────────────────────────────────────────────────
   const logoPath = rutaDelLogoCorporativo();
-  const drawWatermark = () => {
-    if (!logoPath) return;
-    try {
-      doc.save();
-      doc.opacity(0.08);
-      doc.image(logoPath, (PW - 300) / 2, (PH - 300) / 2, { width: 300 });
-      doc.restore();
-    } catch {
-      // El watermark es decorativo: si el logo no se puede dibujar
-      // (falta el archivo, o el PDF ya se cerro), el reporte sale igual.
-    }
-  };
+  const drawWatermark = () => dibujarMarcaDeAgua(doc);
 
   // ── Footer ─────────────────────────────────────────────────────────────────
   let pageNumber = 1;
-  const drawFooter = () => {
-    doc
-      .fontSize(7)
-      .font('Helvetica')
-      .fillColor(PDF.GRIS_MED)
-      .text(
-        `Pág. ${pageNumber}  •  Generado: ${formatBogotaFechaHora(new Date())}`,
-        0,
-        PH - 25,
-        { align: 'right', width: PW - 30 },
-      );
-  };
+  const drawFooter = () => dibujarPieDePagina(doc, pageNumber, PDF.GRIS_MED);
 
   // ── Header — retorna Y donde empieza la tabla ──────────────────────────────
   const drawHeader = (): number => {

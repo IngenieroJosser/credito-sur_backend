@@ -117,11 +117,28 @@ export function estadoEfectivoCredito(
   estado: EstadoPrestamo,
   cuotasVencidas: number,
 ): EstadoPrestamo {
-  return estado === EstadoPrestamo.ACTIVO || estado === EstadoPrestamo.EN_MORA
-    ? cuotasVencidas > 0
-      ? EstadoPrestamo.EN_MORA
-      : EstadoPrestamo.ACTIVO
-    : estado;
+  if (estado !== EstadoPrestamo.ACTIVO && estado !== EstadoPrestamo.EN_MORA)
+    return estado;
+  return cuotasVencidas > 0 ? EstadoPrestamo.EN_MORA : EstadoPrestamo.ACTIVO;
+}
+
+function nombreProductoVisible(
+  prestamo: {
+    articuloHistorico?: {
+      descripcion?: string | null;
+      codigoOrigen?: string | null;
+    } | null;
+  },
+  esArticulo: boolean,
+) {
+  if (!esArticulo) return 'Préstamo en efectivo';
+  return (
+    prestamo.articuloHistorico?.descripcion ||
+    prestamo.articuloHistorico?.codigoOrigen ||
+    (prestamo.articuloHistorico
+      ? 'Artículo histórico sin catálogo'
+      : 'Artículo sin identificar')
+  );
 }
 
 function motivoBloqueoPlan(
@@ -1155,6 +1172,19 @@ export class LoansService implements OnModuleInit {
       );
     }
 
+    return this.construirContratoPdf(prestamo);
+  }
+
+  private async construirContratoPdf(
+    prestamo: Prisma.PrestamoGetPayload<{
+      include: {
+        cliente: true;
+        producto: true;
+        creadoPor: { select: { nombres: true; apellidos: true } };
+        cuotas: true;
+      };
+    }>,
+  ) {
     const fechaParsed = prestamo.fechaInicio ?? prestamo.creadoEn;
     const fmtFechaFormatoLargo = (d: Date) => {
       const meses = [
@@ -2032,14 +2062,10 @@ export class LoansService implements OnModuleInit {
             },
           ],
         }));
-        where.AND = [
-          ...(Array.isArray(where.AND)
-            ? where.AND
-            : where.AND
-              ? [where.AND]
-              : []),
-          ...busqueda,
-        ];
+        let condicionesPrevias: Prisma.PrestamoWhereInput[] = [];
+        if (Array.isArray(where.AND)) condicionesPrevias = where.AND;
+        else if (where.AND) condicionesPrevias = [where.AND];
+        where.AND = [...condicionesPrevias, ...busqueda];
       }
 
       this.logger.log(`Query where clause: ${JSON.stringify(where)}`);
@@ -2369,13 +2395,7 @@ export class LoansService implements OnModuleInit {
             clienteDireccion: prestamo.cliente.direccion || '',
             producto:
               prestamo.producto?.nombre ||
-              (esArticulo
-                ? prestamo.articuloHistorico?.descripcion ||
-                  prestamo.articuloHistorico?.codigoOrigen ||
-                  (prestamo.articuloHistorico
-                    ? 'Artículo histórico sin catálogo'
-                    : 'Artículo sin identificar')
-                : 'Préstamo en efectivo'),
+              nombreProductoVisible(prestamo, esArticulo),
             tipoProducto,
             tipoPrestamo: prestamo.tipoPrestamo,
             montoTotal,
@@ -3114,11 +3134,7 @@ export class LoansService implements OnModuleInit {
       id,
       cambios,
       actor,
-      (prestamo, propuesta) => this.calcularPlanDeEdicion(prestamo, propuesta),
-      confirmacion,
-      this.ledgerService,
-      (prefijo) => this.generarNumeroTransaccion(prefijo),
-    );
+      (prestamo, propuesta) => this.calcularPlanDeEdicion(prestamo, propuesta),{ confirmar: confirmacion, ledger: this.ledgerService, generarNumero: (prefijo) => this.generarNumeroTransaccion(prefijo) });
   }
 
   private validarVersionEdicion(
@@ -3182,63 +3198,24 @@ export class LoansService implements OnModuleInit {
       const archivos = updateData?.archivos;
 
       // Payload de actualización: solo se permiten los campos seguros del schema
-      const data: Record<string, unknown> = {
-        estadoSincronizacion: 'PENDIENTE',
-        version: { increment: 1 },
-      };
+      const { data, cambiaPlan } = this.construirDataEdicion(
+        prestamo,
+        updateData,
+      );
 
-      if (updateData.monto !== undefined) data.monto = updateData.monto;
-      if (updateData.tasaInteres !== undefined)
-        data.tasaInteres = updateData.tasaInteres;
-      if (updateData.plazoMeses !== undefined)
-        data.plazoMeses = Math.max(1, Math.round(updateData.plazoMeses));
-      if (updateData.cantidadCuotas !== undefined)
-        data.cantidadCuotas = updateData.cantidadCuotas;
-      if (updateData.frecuenciaPago !== undefined)
-        data.frecuenciaPago = updateData.frecuenciaPago;
       if (
-        updateData.estado !== undefined &&
-        updateData.estado !== prestamo.estado
+        (cambiaPlan ||
+          data.cuotaInicial !== undefined ||
+          data.tasaInteresMora !== undefined ||
+          data.garantia !== undefined ||
+          archivos !== undefined) &&
+        bloqueoPlan
       ) {
-        throw new BadRequestException(
-          'El estado del crédito se actualiza desde Revisiones, los pagos y el vencimiento de las cuotas.',
-        );
+        throw new BadRequestException(bloqueoPlan);
       }
-      if (updateData.notas !== undefined) data.notas = updateData.notas;
-      if (updateData.garantia !== undefined)
-        data.garantia = updateData.garantia;
-      if (updateData.tasaInteresMora !== undefined)
-        data.tasaInteresMora = updateData.tasaInteresMora;
-      if (updateData.cuotaInicial !== undefined)
-        data.cuotaInicial = updateData.cuotaInicial;
-      if (updateData.tipoAmortizacion !== undefined)
-        data.tipoAmortizacion = updateData.tipoAmortizacion;
-      if (updateData.fechaInicio !== undefined)
-        data.fechaInicio =
-          typeof updateData.fechaInicio === 'string'
-            ? this.parseBogotaDayKey(updateData.fechaInicio)
-            : updateData.fechaInicio;
 
       let rehacerCalendario = false;
       let cuotasARehacer: Prisma.CuotaCreateManyInput[] = [];
-      const cambiaPlan =
-        data.cantidadCuotas !== undefined ||
-        data.monto !== undefined ||
-        data.tasaInteres !== undefined ||
-        data.frecuenciaPago !== undefined ||
-        data.tipoAmortizacion !== undefined ||
-        data.plazoMeses !== undefined ||
-        data.fechaInicio !== undefined;
-
-      if (
-        cambiaPlan ||
-        data.cuotaInicial !== undefined ||
-        data.tasaInteresMora !== undefined ||
-        data.garantia !== undefined ||
-        archivos !== undefined
-      ) {
-        if (bloqueoPlan) throw new BadRequestException(bloqueoPlan);
-      }
 
       if (cambiaPlan) {
         rehacerCalendario = true;
@@ -3298,78 +3275,12 @@ export class LoansService implements OnModuleInit {
 
       // Actualizar archivos del préstamo si vienen en el payload
       if (archivos !== undefined) {
-        this.logger.log(
-          `[DEBUG] Actualizando archivos para préstamo ${id}. Archivos recibidos: ${Array.isArray(archivos) ? archivos.length : 'N/A'}`,
+        await this.reemplazarArchivosPrestamo(
+          id,
+          archivos,
+          userId,
+          prestamoActualizado.creadoPorId,
         );
-
-        const activos = await this.prisma.multimedia.findMany({
-          where: {
-            prestamoId: id,
-            estado: 'ACTIVO',
-          },
-          select: { id: true },
-        });
-
-        if (activos.length > 0) {
-          await this.prisma.multimedia.updateMany({
-            where: { id: { in: activos.map((a) => a.id) } },
-            data: {
-              estado: 'ELIMINADO' as const,
-              eliminadoEn: new Date(),
-            },
-          });
-        }
-
-        if (Array.isArray(archivos) && archivos.length > 0) {
-          const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
-
-          const nuevosArchivos = archivos.map((archivo) => {
-            const url = archivo.url || archivo.path || archivo.ruta;
-            const urlFinal =
-              typeof url === 'string' && url.startsWith('http')
-                ? url
-                : undefined;
-
-            const rutaValue = String(
-              archivo.ruta ||
-                archivo.path ||
-                archivo.nombreAlmacenamiento ||
-                '',
-            ).trim();
-            const tipoArchivoValue = String(
-              archivo.tipoArchivo || '',
-            ).toLowerCase();
-            const isVideo = tipoArchivoValue.startsWith('video/');
-
-            const urlDerivada =
-              !urlFinal && cloudName && rutaValue
-                ? `https://res.cloudinary.com/${cloudName}/${isVideo ? 'video' : 'image'}/upload/${rutaValue}`
-                : undefined;
-
-            return {
-              prestamoId: id,
-              tipoContenido: archivo.tipoContenido,
-              tipoArchivo: archivo.tipoArchivo,
-              formato:
-                archivo.formato || archivo.tipoArchivo?.split('/')[1] || 'jpg',
-              nombreOriginal: archivo.nombreOriginal,
-              nombreAlmacenamiento:
-                archivo.nombreAlmacenamiento || archivo.nombreOriginal,
-              ruta: archivo.ruta || archivo.path,
-              url: urlFinal || urlDerivada,
-              tamanoBytes: archivo.tamanoBytes || 0,
-              subidoPorId:
-                archivo.subidoPorId ||
-                userId ||
-                prestamoActualizado.creadoPorId,
-              estado: 'ACTIVO' as const,
-            };
-          });
-
-          await this.prisma.multimedia.createMany({
-            data: nuevosArchivos,
-          });
-        }
       }
 
       // Auditoría
@@ -3393,6 +3304,141 @@ export class LoansService implements OnModuleInit {
       this.logger.error(`Error updating loan ${id}:`, error);
       throw error;
     }
+  }
+
+  /**
+   * Payload de `prestamo.update` para la edición administrativa: solo los
+   * campos seguros del schema, y `cambiaPlan` cuando la petición toca el
+   * calendario (monto, tasa, plazo, frecuencia, amortización, cuotas o
+   * fecha de inicio).
+   */
+  private construirDataEdicion(
+    prestamo: Prestamo,
+    updateData: UpdateLoanData,
+  ): { data: Record<string, unknown>; cambiaPlan: boolean } {
+    const data: Record<string, unknown> = {
+      estadoSincronizacion: 'PENDIENTE',
+      version: { increment: 1 },
+    };
+
+    if (updateData.monto !== undefined) data.monto = updateData.monto;
+    if (updateData.tasaInteres !== undefined)
+      data.tasaInteres = updateData.tasaInteres;
+    if (updateData.plazoMeses !== undefined)
+      data.plazoMeses = Math.max(1, Math.round(updateData.plazoMeses));
+    if (updateData.cantidadCuotas !== undefined)
+      data.cantidadCuotas = updateData.cantidadCuotas;
+    if (updateData.frecuenciaPago !== undefined)
+      data.frecuenciaPago = updateData.frecuenciaPago;
+    if (
+      updateData.estado !== undefined &&
+      updateData.estado !== prestamo.estado
+    ) {
+      throw new BadRequestException(
+        'El estado del crédito se actualiza desde Revisiones, los pagos y el vencimiento de las cuotas.',
+      );
+    }
+    if (updateData.notas !== undefined) data.notas = updateData.notas;
+    if (updateData.garantia !== undefined)
+      data.garantia = updateData.garantia;
+    if (updateData.tasaInteresMora !== undefined)
+      data.tasaInteresMora = updateData.tasaInteresMora;
+    if (updateData.cuotaInicial !== undefined)
+      data.cuotaInicial = updateData.cuotaInicial;
+    if (updateData.tipoAmortizacion !== undefined)
+      data.tipoAmortizacion = updateData.tipoAmortizacion;
+    if (updateData.fechaInicio !== undefined)
+      data.fechaInicio =
+        typeof updateData.fechaInicio === 'string'
+          ? this.parseBogotaDayKey(updateData.fechaInicio)
+          : updateData.fechaInicio;
+
+    const cambiaPlan =
+      data.cantidadCuotas !== undefined ||
+      data.monto !== undefined ||
+      data.tasaInteres !== undefined ||
+      data.frecuenciaPago !== undefined ||
+      data.tipoAmortizacion !== undefined ||
+      data.plazoMeses !== undefined ||
+      data.fechaInicio !== undefined;
+
+    return { data, cambiaPlan };
+  }
+
+  /**
+   * Reemplazo de los archivos del préstamo: los activos se marcan ELIMINADOS
+   * y se crean los nuevos con la URL resuelta (directa o derivada de
+   * Cloudinary cuando solo viene la ruta de almacenamiento).
+   */
+  private async reemplazarArchivosPrestamo(
+    prestamoId: string,
+    archivos: unknown,
+    userId: string,
+    creadoPorIdFallback: string | null,
+  ) {
+    this.logger.log(
+      `[DEBUG] Actualizando archivos para préstamo ${prestamoId}. Archivos recibidos: ${Array.isArray(archivos) ? archivos.length : 'N/A'}`,
+    );
+
+    const activos = await this.prisma.multimedia.findMany({
+      where: {
+        prestamoId,
+        estado: 'ACTIVO',
+      },
+      select: { id: true },
+    });
+
+    if (activos.length > 0) {
+      await this.prisma.multimedia.updateMany({
+        where: { id: { in: activos.map((a) => a.id) } },
+        data: {
+          estado: 'ELIMINADO' as const,
+          eliminadoEn: new Date(),
+        },
+      });
+    }
+
+    if (!Array.isArray(archivos) || archivos.length === 0) return;
+
+    const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
+
+    const nuevosArchivos = archivos.map((archivo) => {
+      const url = archivo.url || archivo.path || archivo.ruta;
+      const urlFinal =
+        typeof url === 'string' && url.startsWith('http') ? url : undefined;
+
+      const rutaValue = String(
+        archivo.ruta || archivo.path || archivo.nombreAlmacenamiento || '',
+      ).trim();
+      const tipoArchivoValue = String(archivo.tipoArchivo || '').toLowerCase();
+      const isVideo = tipoArchivoValue.startsWith('video/');
+
+      const carpeta = isVideo ? 'video' : 'image';
+      const urlDerivada =
+        !urlFinal && cloudName && rutaValue
+          ? `https://res.cloudinary.com/${cloudName}/${carpeta}/upload/${rutaValue}`
+          : undefined;
+
+      return {
+        prestamoId,
+        tipoContenido: archivo.tipoContenido,
+        tipoArchivo: archivo.tipoArchivo,
+        formato:
+          archivo.formato || archivo.tipoArchivo?.split('/')[1] || 'jpg',
+        nombreOriginal: archivo.nombreOriginal,
+        nombreAlmacenamiento:
+          archivo.nombreAlmacenamiento || archivo.nombreOriginal,
+        ruta: archivo.ruta || archivo.path,
+        url: urlFinal || urlDerivada,
+        tamanoBytes: archivo.tamanoBytes || 0,
+        subidoPorId: archivo.subidoPorId || userId || creadoPorIdFallback,
+        estado: 'ACTIVO' as const,
+      };
+    });
+
+    await this.prisma.multimedia.createMany({
+      data: nuevosArchivos,
+    });
   }
 
   async restoreLoan(id: string, userId: string, motivo?: string) {
@@ -3731,112 +3777,15 @@ export class LoansService implements OnModuleInit {
         throw new BadRequestException('La fecha del abono no puede ser futura.');
       }
 
-      const resultado = await this.prisma.$transaction(async (tx) => {
-        await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${id} FOR UPDATE`;
-        const prestamo = await tx.prestamo.findFirst({
-          where: { id, eliminadoEn: null },
-          include: {
-            cuotas: {
-              orderBy: { numeroCuota: 'asc' },
-              include: { _count: { select: { detallesPago: true } } },
-            },
-          },
-        });
-        if (!prestamo) throw new NotFoundException('Préstamo no encontrado');
-        const cuota = prestamo.cuotas.find((c) => c.id === cuotaId);
-        if (!cuota) throw new NotFoundException('Cuota no encontrada en este crédito');
-
-        let estadoCuota = cuota.estado;
-        if (nuevaFecha) {
-          if (getBogotaDayKey(cuota.fechaVencimiento) === getBogotaDayKey(nuevaFecha)) {
-            throw new BadRequestException('La fecha de vencimiento indicada es igual a la actual.');
-          }
-          // Las cuotas con estado propio (pagada, parcial, prorrogada) lo
-          // conservan: la corrección es del vencimiento pactado, no del estado
-          // del cobro. Para las demás, el estado se recalcula con la fecha
-          // efectiva (la prórroga manda sobre el vencimiento original).
-          estadoCuota =
-            cuota.estado === EstadoCuota.PAGADA ||
-            cuota.estado === EstadoCuota.PARCIAL ||
-            cuota.estado === EstadoCuota.PRORROGADA
-              ? cuota.estado
-              : getBogotaDayKey(cuota.fechaVencimientoProrroga ?? nuevaFecha) <
-                  getBogotaDayKey()
-                ? EstadoCuota.VENCIDA
-                : EstadoCuota.PENDIENTE;
-        }
-
-        // La fecha del abono solo existe para cartera histórica importada:
-        // una cuota con Pago real detrás se corrige en /payments/:id/fecha.
-        if (nuevaFechaAbono) {
-          if (!cuota.fechaPago) {
-            throw new BadRequestException('La cuota no tiene un abono registrado que corregir.');
-          }
-          if (cuota._count.detallesPago > 0) {
-            throw new BadRequestException(
-              'Esta cuota tiene un pago real registrado: su fecha se corrige desde el historial de pagos.',
-            );
-          }
-          if (getBogotaDayKey(cuota.fechaPago) === getBogotaDayKey(nuevaFechaAbono)) {
-            throw new BadRequestException('La fecha del abono indicada es igual a la actual.');
-          }
-        }
-
-        const cuotaActualizada = await tx.cuota.update({
-          where: { id: cuotaId },
-          data: {
-            ...(nuevaFecha
-              ? { fechaVencimiento: nuevaFecha, estado: estadoCuota }
-              : {}),
-            ...(nuevaFechaAbono ? { fechaPago: nuevaFechaAbono } : {}),
-          },
-        });
-
-        const vencidas =
-          prestamo.cuotas.filter(
-            (c) => c.id !== cuotaId && c.estado === EstadoCuota.VENCIDA,
-          ).length + (estadoCuota === EstadoCuota.VENCIDA ? 1 : 0);
-        const estadoPrestamo = estadoEfectivoCredito(prestamo.estado, vencidas);
-
-        /*
-         * `fechaFin` es el vencimiento general del crédito y debe seguir a la
-         * última cuota exigible. Una corrección individual puede mover esa
-         * fecha (la captura del cierre mostraba fechaFin desactualizada tras
-         * corregir la última cuota). Se recalcula como el máximo
-         * `fechaVencimiento` de todas las cuotas — el número de cuota no
-         * siempre coincide con el orden cronológico tras correcciones.
-         */
-        const vencimientoCorregido = nuevaFecha ?? cuota.fechaVencimiento;
-        const fechaFinNueva = prestamo.cuotas.reduce((max, c) => {
-          const f = c.id === cuotaId ? vencimientoCorregido : c.fechaVencimiento;
-          return f > max ? f : max;
-        }, vencimientoCorregido);
-
-        if (estadoPrestamo !== prestamo.estado || fechaFinNueva.getTime() !== prestamo.fechaFin?.getTime()) {
-          await tx.prestamo.update({
-            where: { id },
-            data: {
-              estado: estadoPrestamo,
-              fechaFin: fechaFinNueva,
-              estadoSincronizacion: 'PENDIENTE',
-            },
-          });
-        }
-
-        return {
-          cuota: cuotaActualizada,
-          estadoPrestamo,
-          fechaFinAnterior: prestamo.fechaFin,
-          fechaFinNueva,
-          cuotaAnterior: {
-            numeroCuota: cuota.numeroCuota,
-            fechaVencimiento: cuota.fechaVencimiento,
-            fechaPago: cuota.fechaPago,
-            estado: cuota.estado,
-          },
-          estadoAnterior: prestamo.estado,
-        };
-      });
+      const resultado = await this.prisma.$transaction((tx) =>
+        this.aplicarCorreccionFechaCuota(
+          tx,
+          id,
+          cuotaId,
+          nuevaFecha,
+          nuevaFechaAbono,
+        ),
+      );
 
       await this.auditService.create({
         usuarioId: userId,
@@ -3876,6 +3825,147 @@ export class LoansService implements OnModuleInit {
     } catch (error) {
       this.logger.error(`Error correcting cuota ${cuotaId} of loan ${id}:`, error);
       throw error;
+    }
+  }
+
+  private async aplicarCorreccionFechaCuota(
+    tx: TransaccionPrisma,
+    prestamoId: string,
+    cuotaId: string,
+    nuevaFecha: Date | null,
+    nuevaFechaAbono: Date | null,
+  ) {
+    await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${prestamoId} FOR UPDATE`;
+    const prestamo = await tx.prestamo.findFirst({
+      where: { id: prestamoId, eliminadoEn: null },
+      include: {
+        cuotas: {
+          orderBy: { numeroCuota: 'asc' },
+          include: { _count: { select: { detallesPago: true } } },
+        },
+      },
+    });
+    if (!prestamo) throw new NotFoundException('Préstamo no encontrado');
+    const cuota = prestamo.cuotas.find((c) => c.id === cuotaId);
+    if (!cuota) throw new NotFoundException('Cuota no encontrada en este crédito');
+
+    const estadoCuota = nuevaFecha
+      ? this.estadoCuotaTrasCorreccionVencimiento(cuota, nuevaFecha)
+      : cuota.estado;
+
+    // La fecha del abono solo existe para cartera histórica importada:
+    // una cuota con Pago real detrás se corrige en /payments/:id/fecha.
+    if (nuevaFechaAbono) {
+      this.validarCorreccionFechaAbono(cuota, nuevaFechaAbono);
+    }
+
+    const cuotaActualizada = await tx.cuota.update({
+      where: { id: cuotaId },
+      data: {
+        ...(nuevaFecha
+          ? { fechaVencimiento: nuevaFecha, estado: estadoCuota }
+          : {}),
+        ...(nuevaFechaAbono ? { fechaPago: nuevaFechaAbono } : {}),
+      },
+    });
+
+    const vencidas =
+      prestamo.cuotas.filter(
+        (c) => c.id !== cuotaId && c.estado === EstadoCuota.VENCIDA,
+      ).length + (estadoCuota === EstadoCuota.VENCIDA ? 1 : 0);
+    const estadoPrestamo = estadoEfectivoCredito(prestamo.estado, vencidas);
+
+    /*
+     * `fechaFin` es el vencimiento general del crédito y debe seguir a la
+     * última cuota exigible. Una corrección individual puede mover esa
+     * fecha (la captura del cierre mostraba fechaFin desactualizada tras
+     * corregir la última cuota). Se recalcula como el máximo
+     * `fechaVencimiento` de todas las cuotas — el número de cuota no
+     * siempre coincide con el orden cronológico tras correcciones.
+     */
+    const vencimientoCorregido = nuevaFecha ?? cuota.fechaVencimiento;
+    const fechaFinNueva = new Date(
+      Math.max(
+        vencimientoCorregido.getTime(),
+        ...prestamo.cuotas.map((c) =>
+          (c.id === cuotaId ? vencimientoCorregido : c.fechaVencimiento).getTime(),
+        ),
+      ),
+    );
+
+    if (estadoPrestamo !== prestamo.estado || fechaFinNueva.getTime() !== prestamo.fechaFin?.getTime()) {
+      await tx.prestamo.update({
+        where: { id: prestamoId },
+        data: {
+          estado: estadoPrestamo,
+          fechaFin: fechaFinNueva,
+          estadoSincronizacion: 'PENDIENTE',
+        },
+      });
+    }
+
+    return {
+      cuota: cuotaActualizada,
+      estadoPrestamo,
+      fechaFinAnterior: prestamo.fechaFin,
+      fechaFinNueva,
+      cuotaAnterior: {
+        numeroCuota: cuota.numeroCuota,
+        fechaVencimiento: cuota.fechaVencimiento,
+        fechaPago: cuota.fechaPago,
+        estado: cuota.estado,
+      },
+      estadoAnterior: prestamo.estado,
+    };
+  }
+
+  /*
+   * Las cuotas con estado propio (pagada, parcial, prorrogada) lo conservan:
+   * la corrección es del vencimiento pactado, no del estado del cobro. Para
+   * las demás, el estado se recalcula con la fecha efectiva (la prórroga
+   * manda sobre el vencimiento original).
+   */
+  private estadoCuotaTrasCorreccionVencimiento(
+    cuota: {
+      estado: EstadoCuota;
+      fechaVencimiento: Date;
+      fechaVencimientoProrroga: Date | null;
+    },
+    nuevaFecha: Date,
+  ): EstadoCuota {
+    if (getBogotaDayKey(cuota.fechaVencimiento) === getBogotaDayKey(nuevaFecha)) {
+      throw new BadRequestException('La fecha de vencimiento indicada es igual a la actual.');
+    }
+    if (
+      cuota.estado === EstadoCuota.PAGADA ||
+      cuota.estado === EstadoCuota.PARCIAL ||
+      cuota.estado === EstadoCuota.PRORROGADA
+    ) {
+      return cuota.estado;
+    }
+    return getBogotaDayKey(cuota.fechaVencimientoProrroga ?? nuevaFecha) <
+      getBogotaDayKey()
+      ? EstadoCuota.VENCIDA
+      : EstadoCuota.PENDIENTE;
+  }
+
+  private validarCorreccionFechaAbono(
+    cuota: {
+      fechaPago: Date | null;
+      _count: { detallesPago: number };
+    },
+    nuevaFechaAbono: Date,
+  ) {
+    if (!cuota.fechaPago) {
+      throw new BadRequestException('La cuota no tiene un abono registrado que corregir.');
+    }
+    if (cuota._count.detallesPago > 0) {
+      throw new BadRequestException(
+        'Esta cuota tiene un pago real registrado: su fecha se corrige desde el historial de pagos.',
+      );
+    }
+    if (getBogotaDayKey(cuota.fechaPago) === getBogotaDayKey(nuevaFechaAbono)) {
+      throw new BadRequestException('La fecha del abono indicada es igual a la actual.');
     }
   }
 
@@ -6666,35 +6756,7 @@ export class LoansService implements OnModuleInit {
         : undefined;
 
     if (format === 'excel') {
-      const and: Prisma.PrestamoWhereInput[] = [{ eliminadoEn: null }];
-      if (frecuencia) and.push({ frecuenciaPago: frecuencia });
-
-      if (filters.estado && filters.estado !== 'todos') {
-        and.push({ estado: filters.estado as EstadoPrestamo });
-      }
-
-      if (filters.ruta && filters.ruta !== 'todas') {
-        and.push({
-          rutaId: filters.ruta === 'sin-ruta' ? null : filters.ruta,
-        });
-      }
-
-      const search = String(filters.search || '').trim();
-      if (search) {
-        // Mismo criterio que el listado: cada palabra en al menos un campo.
-        for (const token of tokensDeBusqueda(search)) {
-          and.push({
-            OR: [
-              { numeroPrestamo: { contains: token, mode: 'insensitive' } },
-              { cliente: { nombres: { contains: token, mode: 'insensitive' } } },
-              {
-                cliente: { apellidos: { contains: token, mode: 'insensitive' } },
-              },
-              { cliente: { dni: { contains: token, mode: 'insensitive' } } },
-            ],
-          });
-        }
-      }
+      const and = this.whereDeExportacionExcelPrestamos(filters, frecuencia);
 
       const prestamos = await this.prisma.prestamo.findMany({
         where: { AND: and },
@@ -6724,75 +6786,11 @@ export class LoansService implements OnModuleInit {
         orderBy: { creadoEn: 'desc' },
       });
 
-      // `ClienteImportableRow` ya existe y es justo lo que el consumidor de este mapa
-      // recibe: se reutiliza en vez de escribir un tipo nuevo. Lo dijo el compilador al
-      // quitar el `any`, que de paso mostro que faltaba `codigo` en mi primer intento.
-      const clientesMap = new Map<string, ClienteImportableRow>();
-
-      for (const prestamo of prestamos) {
-        const cliente = prestamo.cliente;
-        if (!cliente?.id || clientesMap.has(cliente.id)) continue;
-
-        const asignacion = cliente.asignacionesRuta?.[0];
-        clientesMap.set(cliente.id, {
-          codigo: cliente.codigo,
-          dni: cliente.dni,
-          nombres: cliente.nombres,
-          apellidos: cliente.apellidos,
-          telefono: cliente.telefono,
-          correo: cliente.correo,
-          direccion: cliente.direccion,
-          referencia: cliente.referencia,
-          referencia1Nombre: cliente.referencia1Nombre,
-          referencia1Telefono: cliente.referencia1Telefono,
-          referencia2Nombre: cliente.referencia2Nombre,
-          referencia2Telefono: cliente.referencia2Telefono,
-          nivelRiesgo: cliente.nivelRiesgo,
-          rutaCodigo: asignacion?.ruta?.codigo || '',
-        });
-      }
-
-      const creditos = prestamos.map((prestamo) => ({
-        // `normalizeIdempotencyKey` puede devolver undefined y la fila de la
-        // exportacion exige texto; el numero de prestamo es el respaldo natural.
-        codigo:
-          this.normalizeIdempotencyKey(
-            prestamo.idempotencyKey || prestamo.numeroPrestamo || prestamo.id,
-          ) || prestamo.numeroPrestamo,
-        numeroPrestamo: prestamo.numeroPrestamo,
-        ccCliente: prestamo.cliente?.dni || '',
-        tipoPrestamo: prestamo.tipoPrestamo,
-        productoCodigo: prestamo.producto?.codigo || '',
-        monto: Number(prestamo.monto || 0),
-        cuotaInicial: Number(prestamo.cuotaInicial || 0),
-        tasaInteres: Number(prestamo.tasaInteres || 0),
-        tasaInteresMora: Number(prestamo.tasaInteresMora || 0),
-        frecuenciaPago: prestamo.frecuenciaPago,
-        cantidadCuotas: Number(prestamo.cantidadCuotas || 0),
-        plazoMeses: Number(prestamo.plazoMeses || 0),
-        tipoAmortizacion: etiquetaTipoAmortizacion(prestamo.tipoAmortizacion),
-        fechaCredito: prestamo.fechaInicio,
-        fechaPrimerCobro: prestamo.fechaPrimerCobro || prestamo.fechaInicio,
-        tipoCarga: 'HISTORICA',
-        descontarCaja: 'NO',
-        garantia: prestamo.garantia,
-        notas: prestamo.notas,
-        // Avance de cobro: permite reimportar el crédito tal como está hoy.
-        // Es todo lo que el cliente ha entregado, sin separar cuotas completas
-        // de abonos sueltos: la importación lo reparte igual que aquí.
-        totalAbonado: (prestamo.cuotas || []).reduce(
-          (suma, cuota) => suma + Number(cuota.montoPagado || 0),
-          0,
-        ),
-        fechaUltimoPago:
-          (prestamo.cuotas || [])
-            .filter((cuota) => cuota.fechaPago)
-            .map((cuota) => cuota.fechaPago as Date)
-            .sort((a, b) => b.getTime() - a.getTime())[0] || null,
-      }));
+      const { clientes, creditos } =
+        this.filasImportablesDePrestamos(prestamos);
 
       return generarExcelClientesCreditosImportable(
-        Array.from(clientesMap.values()),
+        clientes,
         creditos,
         fechaStr,
       );
@@ -6806,11 +6804,18 @@ export class LoansService implements OnModuleInit {
       limit: 200,
     };
     const primeraPagina = await this.getAllLoans({ ...filtroPdf, page: 1 });
-    const prestamos = primeraPagina.prestamos;
-    for (let page = 2; page <= primeraPagina.paginacion.totalPaginas; page++) {
-      const siguientePagina = await this.getAllLoans({ ...filtroPdf, page });
-      prestamos.push(...siguientePagina.prestamos);
-    }
+    // Las páginas restantes son lecturas independientes: se piden en
+    // paralelo en vez de una por una.
+    const paginasRestantes = await Promise.all(
+      Array.from(
+        { length: Math.max(0, primeraPagina.paginacion.totalPaginas - 1) },
+        (_, i) => this.getAllLoans({ ...filtroPdf, page: i + 2 }),
+      ),
+    );
+    const prestamos = [
+      ...primeraPagina.prestamos,
+      ...paginasRestantes.flatMap((p) => p.prestamos),
+    ];
 
     // Calcular totales para la plantilla basados exactamente en lo que se va a mostrar
     const totales: CarteraTotales = {
@@ -6857,5 +6862,139 @@ export class LoansService implements OnModuleInit {
     }));
 
     return generarPDFCartera(filas, totales, fechaStr);
+  }
+
+  private whereDeExportacionExcelPrestamos(
+    filters: {
+      estado?: string;
+      ruta?: string;
+      search?: string;
+    },
+    frecuencia: FrecuenciaPago | undefined,
+  ): Prisma.PrestamoWhereInput[] {
+    const and: Prisma.PrestamoWhereInput[] = [{ eliminadoEn: null }];
+    if (frecuencia) and.push({ frecuenciaPago: frecuencia });
+
+    if (filters.estado && filters.estado !== 'todos') {
+      and.push({ estado: filters.estado as EstadoPrestamo });
+    }
+
+    if (filters.ruta && filters.ruta !== 'todas') {
+      and.push({
+        rutaId: filters.ruta === 'sin-ruta' ? null : filters.ruta,
+      });
+    }
+
+    const search = String(filters.search || '').trim();
+    if (search) {
+      // Mismo criterio que el listado: cada palabra en al menos un campo.
+      for (const token of tokensDeBusqueda(search)) {
+        and.push({
+          OR: [
+            { numeroPrestamo: { contains: token, mode: 'insensitive' } },
+            { cliente: { nombres: { contains: token, mode: 'insensitive' } } },
+            {
+              cliente: { apellidos: { contains: token, mode: 'insensitive' } },
+            },
+            { cliente: { dni: { contains: token, mode: 'insensitive' } } },
+          ],
+        });
+      }
+    }
+    return and;
+  }
+
+  /*
+   * `ClienteImportableRow` ya existe y es justo lo que el consumidor de este mapa
+   * recibe: se reutiliza en vez de escribir un tipo nuevo. Lo dijo el compilador al
+   * quitar el `any`, que de paso mostro que faltaba `codigo` en mi primer intento.
+   */
+  private filasImportablesDePrestamos(
+    prestamos: Prisma.PrestamoGetPayload<{
+      include: {
+        cliente: {
+          include: {
+            asignacionesRuta: {
+              include: { ruta: { select: { codigo: true; nombre: true } } };
+            };
+          };
+        };
+        producto: { select: { codigo: true; nombre: true } };
+        cuotas: {
+          select: {
+            numeroCuota: true;
+            estado: true;
+            montoPagado: true;
+            fechaPago: true;
+          };
+        };
+      };
+    }>[],
+  ) {
+    const clientesMap = new Map<string, ClienteImportableRow>();
+
+    for (const prestamo of prestamos) {
+      const cliente = prestamo.cliente;
+      if (!cliente?.id || clientesMap.has(cliente.id)) continue;
+
+      const asignacion = cliente.asignacionesRuta?.[0];
+      clientesMap.set(cliente.id, {
+        codigo: cliente.codigo,
+        dni: cliente.dni,
+        nombres: cliente.nombres,
+        apellidos: cliente.apellidos,
+        telefono: cliente.telefono,
+        correo: cliente.correo,
+        direccion: cliente.direccion,
+        referencia: cliente.referencia,
+        referencia1Nombre: cliente.referencia1Nombre,
+        referencia1Telefono: cliente.referencia1Telefono,
+        referencia2Nombre: cliente.referencia2Nombre,
+        referencia2Telefono: cliente.referencia2Telefono,
+        nivelRiesgo: cliente.nivelRiesgo,
+        rutaCodigo: asignacion?.ruta?.codigo || '',
+      });
+    }
+
+    const creditos = prestamos.map((prestamo) => ({
+      // `normalizeIdempotencyKey` puede devolver undefined y la fila de la
+      // exportacion exige texto; el numero de prestamo es el respaldo natural.
+      codigo:
+        this.normalizeIdempotencyKey(
+          prestamo.idempotencyKey || prestamo.numeroPrestamo || prestamo.id,
+        ) || prestamo.numeroPrestamo,
+      numeroPrestamo: prestamo.numeroPrestamo,
+      ccCliente: prestamo.cliente?.dni || '',
+      tipoPrestamo: prestamo.tipoPrestamo,
+      productoCodigo: prestamo.producto?.codigo || '',
+      monto: Number(prestamo.monto || 0),
+      cuotaInicial: Number(prestamo.cuotaInicial || 0),
+      tasaInteres: Number(prestamo.tasaInteres || 0),
+      tasaInteresMora: Number(prestamo.tasaInteresMora || 0),
+      frecuenciaPago: prestamo.frecuenciaPago,
+      cantidadCuotas: Number(prestamo.cantidadCuotas || 0),
+      plazoMeses: Number(prestamo.plazoMeses || 0),
+      tipoAmortizacion: etiquetaTipoAmortizacion(prestamo.tipoAmortizacion),
+      fechaCredito: prestamo.fechaInicio,
+      fechaPrimerCobro: prestamo.fechaPrimerCobro || prestamo.fechaInicio,
+      tipoCarga: 'HISTORICA',
+      descontarCaja: 'NO',
+      garantia: prestamo.garantia,
+      notas: prestamo.notas,
+      // Avance de cobro: permite reimportar el crédito tal como está hoy.
+      // Es todo lo que el cliente ha entregado, sin separar cuotas completas
+      // de abonos sueltos: la importación lo reparte igual que aquí.
+      totalAbonado: (prestamo.cuotas || []).reduce(
+        (suma, cuota) => suma + Number(cuota.montoPagado || 0),
+        0,
+      ),
+      fechaUltimoPago:
+        (prestamo.cuotas || [])
+          .filter((cuota) => cuota.fechaPago)
+          .map((cuota) => cuota.fechaPago as Date)
+          .sort((a, b) => b.getTime() - a.getTime())[0] || null,
+    }));
+
+    return { clientes: Array.from(clientesMap.values()), creditos };
   }
 }

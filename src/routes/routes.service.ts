@@ -63,7 +63,10 @@ import {
   type PrestamoDeVisita,
   type VisitaDelDia,
 } from './proyeccion-visitas';
-import { includeDelDetalleDeRuta } from './detalle-de-ruta-consulta';
+import {
+  includeDelDetalleDeRuta,
+  SELECT_USUARIO_DE_RUTA,
+} from './detalle-de-ruta-consulta';
 
 type RouteActor =
   | {
@@ -439,146 +442,90 @@ export class RoutesService {
         });
 
         if (activacionRutaHoy?.id) {
-          if (typeof tx.transaccion.updateMany === 'function') {
-            await tx.transaccion.updateMany({
-              where: {
-                id: activacionRutaHoy.id,
-                idempotencyKey: null,
-              },
-              data: {
-                idempotencyKey: activacionIdempotencyKey,
-              },
-            });
-          }
-
-          await tx.rutaJornada.upsert({
-            where: {
-              rutaId_fechaOperativa: {
-                rutaId,
-                fechaOperativa,
-              },
-            },
-            create: {
-              rutaId,
-              cajaId: cajaRuta.id,
-              fechaOperativa,
-              estado: 'ABIERTA',
-              activacionTransaccionId: activacionRutaHoy.id,
-              activadaEn: activacionRutaHoy.fechaTransaccion,
-            },
-            update: {
-              cajaId: cajaRuta.id,
-              activacionTransaccionId: activacionRutaHoy.id,
-              activadaEn: activacionRutaHoy.fechaTransaccion,
-            },
+          return this.activarConActivacionPrevia(tx, {
+            rutaId,
+            cajaId: cajaRuta.id,
+            fechaOperativa,
+            idempotencyKey: activacionIdempotencyKey,
+            activacion: activacionRutaHoy,
           });
-
-          return {
-            id: activacionRutaHoy.id,
-            fechaTransaccion: activacionRutaHoy.fechaTransaccion,
-            tipoReferencia: activacionRutaHoy.tipoReferencia,
-            creadaAhora: false,
-          };
         }
 
         // Se removió la validación de transaccionCajaHoy que impedía activar la ruta
         // si ya se habían registrado movimientos previos hoy (por ejemplo, desembolsos o adición de bases).
-
-        const creada = await tx.transaccion.create({
-          data: {
-            numeroTransaccion: `AR-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-            cajaId: cajaRuta.id,
-            tipo: 'TRANSFERENCIA',
-            monto: 0,
-            descripcion: `Activación de ruta del día: ${ruta.nombre}`,
-            tipoReferencia: 'ACTIVACION_RUTA',
-            referenciaId: `RUTA:${ruta.id}`,
-            idempotencyKey: activacionIdempotencyKey,
-            creadoPorId: userId,
-          },
-          select: {
-            id: true,
-            fechaTransaccion: true,
-            tipoReferencia: true,
-          },
+        return this.activarConActivacionNueva(tx, {
+          userId,
+          rol: actor?.rol,
+          ruta,
+          cajaId: cajaRuta.id,
+          fechaOperativa,
+          idempotencyKey: activacionIdempotencyKey,
         });
-
-        await tx.rutaJornada.upsert({
-          where: {
-            rutaId_fechaOperativa: {
-              rutaId,
-              fechaOperativa,
-            },
-          },
-          create: {
-            rutaId,
-            cajaId: cajaRuta.id,
-            fechaOperativa,
-            estado: 'ABIERTA',
-            activacionTransaccionId: creada.id,
-            activadaEn: creada.fechaTransaccion,
-          },
-          update: {
-            cajaId: cajaRuta.id,
-            activacionTransaccionId: creada.id,
-            activadaEn: creada.fechaTransaccion,
-          },
-        });
-
-        await tx.registroAuditoria.create({
-          data: {
-            usuarioId: userId,
-            rolUsuario: actor?.rol,
-            accion: 'JORNADA_ACTIVADA',
-            entidad: 'RutaJornada',
-            entidadId: ruta.id,
-            valoresNuevos: {
-              rutaId: ruta.id,
-              rutaNombre: ruta.nombre,
-              cobradorId: ruta.cobradorId,
-              fechaOperativa,
-              estado: 'ABIERTA',
-              transaccionId: creada.id,
-            },
-          },
-        });
-
-        return {
-          id: creada.id,
-          fechaTransaccion: creada.fechaTransaccion,
-          tipoReferencia: creada.tipoReferencia,
-          creadaAhora: true,
-        };
       });
     } catch (error) {
-      if (codigoDeError(error) === 'P2002') {
-        const activacionExistente =
-          (await this.prisma.transaccion.findFirst({
-            where: { idempotencyKey: activacionIdempotencyKey },
-            select: {
-              id: true,
-              fechaTransaccion: true,
-              tipoReferencia: true,
-            },
-          })) || (await this.buscarActivacionRutaDia(cajaRuta.id, inicio, fin));
-
-        if (activacionExistente?.id) {
-          resultadoActivacion = {
-            id: activacionExistente.id,
-            fechaTransaccion: activacionExistente.fechaTransaccion,
-            tipoReferencia: activacionExistente.tipoReferencia,
-            creadaAhora: false,
-          };
-        } else {
-          throw new ConflictException(
-            'La caja ya tiene un movimiento registrado para hoy, pero no existe una activación operativa de ruta.',
-          );
-        }
-      } else {
-        throw error;
-      }
+      resultadoActivacion = await this.recuperarActivacionTrasConflicto(error, {
+        cajaId: cajaRuta.id,
+        inicio,
+        fin,
+        idempotencyKey: activacionIdempotencyKey,
+      });
     }
 
+    return this.finalizarActivacionRuta(ruta, resultadoActivacion);
+  }
+
+  private async recuperarActivacionTrasConflicto(
+    error: unknown,
+    args: {
+      cajaId: string;
+      inicio: Date;
+      fin: Date;
+      idempotencyKey: string;
+    },
+  ): Promise<{
+    id: string;
+    fechaTransaccion: Date;
+    tipoReferencia: string | null;
+    creadaAhora: boolean;
+  }> {
+    if (codigoDeError(error) !== 'P2002') {
+      throw error;
+    }
+
+    const activacionExistente =
+      (await this.prisma.transaccion.findFirst({
+        where: { idempotencyKey: args.idempotencyKey },
+        select: {
+          id: true,
+          fechaTransaccion: true,
+          tipoReferencia: true,
+        },
+      })) ||
+      (await this.buscarActivacionRutaDia(args.cajaId, args.inicio, args.fin));
+
+    if (!activacionExistente?.id) {
+      throw new ConflictException(
+        'La caja ya tiene un movimiento registrado para hoy, pero no existe una activación operativa de ruta.',
+      );
+    }
+
+    return {
+      id: activacionExistente.id,
+      fechaTransaccion: activacionExistente.fechaTransaccion,
+      tipoReferencia: activacionExistente.tipoReferencia,
+      creadaAhora: false,
+    };
+  }
+
+  private async finalizarActivacionRuta(
+    ruta: { id: string; nombre: string; cobradorId: string | null },
+    resultadoActivacion: {
+      id: string;
+      fechaTransaccion: Date;
+      tipoReferencia: string | null;
+      creadaAhora: boolean;
+    },
+  ) {
     if (ruta.cobradorId && resultadoActivacion.creadaAhora) {
       await this.notificacionesService.create({
         usuarioId: ruta.cobradorId,
@@ -618,6 +565,146 @@ export class RoutesService {
           ? 'Ruta activada para hoy correctamente'
           : 'La ruta ya estaba activada hoy',
     };
+  }
+
+  private async activarConActivacionPrevia(
+    tx: TransaccionPrisma,
+    args: {
+      rutaId: string;
+      cajaId: string;
+      fechaOperativa: string;
+      idempotencyKey: string;
+      activacion: {
+        id: string;
+        fechaTransaccion: Date;
+        tipoReferencia: string | null;
+      };
+    },
+  ) {
+    const { activacion } = args;
+    if (typeof tx.transaccion.updateMany === 'function') {
+      await tx.transaccion.updateMany({
+        where: {
+          id: activacion.id,
+          idempotencyKey: null,
+        },
+        data: {
+          idempotencyKey: args.idempotencyKey,
+        },
+      });
+    }
+
+    await this.registrarJornadaActiva(tx, {
+      rutaId: args.rutaId,
+      cajaId: args.cajaId,
+      fechaOperativa: args.fechaOperativa,
+      activacionTransaccionId: activacion.id,
+      activadaEn: activacion.fechaTransaccion,
+    });
+
+    return {
+      id: activacion.id,
+      fechaTransaccion: activacion.fechaTransaccion,
+      tipoReferencia: activacion.tipoReferencia,
+      creadaAhora: false,
+    };
+  }
+
+  private async activarConActivacionNueva(
+    tx: TransaccionPrisma,
+    args: {
+      userId: string;
+      rol: RolUsuario | undefined;
+      ruta: { id: string; nombre: string; cobradorId: string | null };
+      cajaId: string;
+      fechaOperativa: string;
+      idempotencyKey: string;
+    },
+  ) {
+    const creada = await tx.transaccion.create({
+      data: {
+        numeroTransaccion: `AR-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        cajaId: args.cajaId,
+        tipo: 'TRANSFERENCIA',
+        monto: 0,
+        descripcion: `Activación de ruta del día: ${args.ruta.nombre}`,
+        tipoReferencia: 'ACTIVACION_RUTA',
+        referenciaId: `RUTA:${args.ruta.id}`,
+        idempotencyKey: args.idempotencyKey,
+        creadoPorId: args.userId,
+      },
+      select: {
+        id: true,
+        fechaTransaccion: true,
+        tipoReferencia: true,
+      },
+    });
+
+    await this.registrarJornadaActiva(tx, {
+      rutaId: args.ruta.id,
+      cajaId: args.cajaId,
+      fechaOperativa: args.fechaOperativa,
+      activacionTransaccionId: creada.id,
+      activadaEn: creada.fechaTransaccion,
+    });
+
+    await tx.registroAuditoria.create({
+      data: {
+        usuarioId: args.userId,
+        rolUsuario: args.rol,
+        accion: 'JORNADA_ACTIVADA',
+        entidad: 'RutaJornada',
+        entidadId: args.ruta.id,
+        valoresNuevos: {
+          rutaId: args.ruta.id,
+          rutaNombre: args.ruta.nombre,
+          cobradorId: args.ruta.cobradorId,
+          fechaOperativa: args.fechaOperativa,
+          estado: 'ABIERTA',
+          transaccionId: creada.id,
+        },
+      },
+    });
+
+    return {
+      id: creada.id,
+      fechaTransaccion: creada.fechaTransaccion,
+      tipoReferencia: creada.tipoReferencia,
+      creadaAhora: true,
+    };
+  }
+
+  private async registrarJornadaActiva(
+    tx: TransaccionPrisma,
+    args: {
+      rutaId: string;
+      cajaId: string;
+      fechaOperativa: string;
+      activacionTransaccionId: string;
+      activadaEn: Date;
+    },
+  ) {
+    await tx.rutaJornada.upsert({
+      where: {
+        rutaId_fechaOperativa: {
+          rutaId: args.rutaId,
+          fechaOperativa: args.fechaOperativa,
+        },
+      },
+      create: {
+        rutaId: args.rutaId,
+        cajaId: args.cajaId,
+        fechaOperativa: args.fechaOperativa,
+        estado: 'ABIERTA',
+        activacionTransaccionId: args.activacionTransaccionId,
+        activadaEn: args.activadaEn,
+      },
+      update: {
+        cajaId: args.cajaId,
+        activacionTransaccionId: args.activacionTransaccionId,
+        activadaEn: args.activadaEn,
+      },
+    });
   }
 
   private isDomingoBogota(date = new Date()) {
@@ -949,36 +1036,9 @@ export class RoutesService {
             activa: true,
           },
           include: {
-            cobrador: {
-              select: {
-                id: true,
-                nombres: true,
-                apellidos: true,
-                correo: true,
-                telefono: true,
-                rol: true,
-              },
-            },
-            supervisor: {
-              select: {
-                id: true,
-                nombres: true,
-                apellidos: true,
-                correo: true,
-                telefono: true,
-                rol: true,
-              },
-            },
-            coordinador: {
-              select: {
-                id: true,
-                nombres: true,
-                apellidos: true,
-                correo: true,
-                telefono: true,
-                rol: true,
-              },
-            },
+            cobrador: SELECT_USUARIO_DE_RUTA,
+            supervisor: SELECT_USUARIO_DE_RUTA,
+            coordinador: SELECT_USUARIO_DE_RUTA,
           },
         });
 
@@ -1145,52 +1205,10 @@ export class RoutesService {
           take,
 
           include: {
-            cobrador: {
-              select: {
-                id: true,
+            cobrador: SELECT_USUARIO_DE_RUTA,
 
-                nombres: true,
-
-                apellidos: true,
-
-                correo: true,
-
-                telefono: true,
-
-                rol: true,
-              },
-            },
-
-            supervisor: {
-              select: {
-                id: true,
-
-                nombres: true,
-
-                apellidos: true,
-
-                correo: true,
-
-                telefono: true,
-
-                rol: true,
-              },
-            },
-            coordinador: {
-              select: {
-                id: true,
-
-                nombres: true,
-
-                apellidos: true,
-
-                correo: true,
-
-                telefono: true,
-
-                rol: true,
-              },
-            },
+            supervisor: SELECT_USUARIO_DE_RUTA,
+            coordinador: SELECT_USUARIO_DE_RUTA,
 
             asignaciones: {
               where: { activa: true },
@@ -1782,7 +1800,7 @@ export class RoutesService {
           // El monto/estado se inyecta directamente al construir proximaCuota más abajo.
           let montoAcumuladoHoy = 0;
           let esMoraAtrasada = false;
-          if (p.cuotas && p.cuotas.length > 0) {
+          if (p.cuotas?.length) {
             for (const c of p.cuotas) {
               const cuotaKey = getBogotaDayKey(new Date(c.fechaVencimiento));
               if (
@@ -2086,52 +2104,10 @@ export class RoutesService {
           data: updateRouteDto,
 
           include: {
-            cobrador: {
-              select: {
-                id: true,
+            cobrador: SELECT_USUARIO_DE_RUTA,
 
-                nombres: true,
-
-                apellidos: true,
-
-                correo: true,
-
-                telefono: true,
-
-                rol: true,
-              },
-            },
-
-            supervisor: {
-              select: {
-                id: true,
-
-                nombres: true,
-
-                apellidos: true,
-
-                correo: true,
-
-                telefono: true,
-
-                rol: true,
-              },
-            },
-            coordinador: {
-              select: {
-                id: true,
-
-                nombres: true,
-
-                apellidos: true,
-
-                correo: true,
-
-                telefono: true,
-
-                rol: true,
-              },
-            },
+            supervisor: SELECT_USUARIO_DE_RUTA,
+            coordinador: SELECT_USUARIO_DE_RUTA,
           },
         });
 
@@ -2296,21 +2272,7 @@ export class RoutesService {
         },
 
         include: {
-          cobrador: {
-            select: {
-              id: true,
-
-              nombres: true,
-
-              apellidos: true,
-
-              correo: true,
-
-              telefono: true,
-
-              rol: true,
-            },
-          },
+          cobrador: SELECT_USUARIO_DE_RUTA,
         },
       });
 
@@ -3167,11 +3129,9 @@ export class RoutesService {
     // sumar otras rutas a una jornada grande. El detalle conserva sus lotes.
     const listadoCompacto =
       opciones?.agregarCuotasEnPostgres && asignacionesPorRuta;
-    const porPagina = listadoCompacto
-      ? 5
-      : opciones?.cuotasSoloParaElResumen
-        ? 1
-        : 50;
+    let porPagina = 50;
+    if (listadoCompacto) porPagina = 5;
+    else if (opciones?.cuotasSoloParaElResumen) porPagina = 1;
     let inicio = 0;
     while (inicio < ids.length) {
       const pagina: string[] = [];
@@ -3575,7 +3535,7 @@ export class RoutesService {
         },
       });
 
-      const estadoCambio = !anterior || anterior.estadoVisita !== estadoVisita;
+      const estadoCambio = anterior?.estadoVisita !== estadoVisita;
       if (actor?.id && estadoCambio) {
         await tx.registroAuditoria.create({
           data: {

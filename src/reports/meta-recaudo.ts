@@ -52,6 +52,9 @@ import { Prisma } from '@prisma/client';
 
 import { getBogotaDayKey } from '../utils/date-utils';
 
+type FechaColumna = Date | string | null;
+type MontoColumna = Prisma.Decimal | number | string | null;
+
 /**
  * Lo unico que la regla le lee a una cuota. No es el modelo de Prisma: se
  * declaran los seis campos que se usan para que la funcion sea pura y se pueda
@@ -59,11 +62,11 @@ import { getBogotaDayKey } from '../utils/date-utils';
  */
 export interface CuotaParaMetaRecaudo {
   estado?: string | null;
-  fechaVencimiento?: Date | string | null;
-  fechaVencimientoProrroga?: Date | string | null;
-  monto?: Prisma.Decimal | number | string | null;
-  montoPagado?: Prisma.Decimal | number | string | null;
-  fechaPago?: Date | string | null;
+  fechaVencimiento?: FechaColumna;
+  fechaVencimientoProrroga?: FechaColumna;
+  monto?: MontoColumna;
+  montoPagado?: MontoColumna;
+  fechaPago?: FechaColumna;
   /**
    * Cuando el credito se cargo desde cartera vieja, si fue asi.
    *
@@ -74,7 +77,7 @@ export interface CuotaParaMetaRecaudo {
    * sustituye a la fecha de vencimiento que antes se estampaba como si fuera
    * la del cobro.
    */
-  cargaHistoricaEn?: Date | string | null;
+  cargaHistoricaEn?: FechaColumna;
   /**
    * Lo aplicado a esta cuota, pago a pago, desde `DetallePago`.
    *
@@ -88,8 +91,8 @@ export interface CuotaParaMetaRecaudo {
    * respaldo por `fechaPago`.
    */
   aplicaciones?: ReadonlyArray<{
-    fecha?: Date | string | null;
-    monto?: Prisma.Decimal | number | string | null;
+    fecha?: FechaColumna;
+    monto?: MontoColumna;
   }> | null;
 }
 
@@ -101,7 +104,7 @@ export interface PeriodoDeMeta {
 
 const ESTADOS_SIN_OBLIGACION = new Set(['ANULADA', 'ANULADO']);
 
-function numero(valor: Prisma.Decimal | number | string | null | undefined) {
+function numero(valor: MontoColumna | undefined) {
   if (valor == null) return 0;
   const n = Number(valor);
   return Number.isFinite(n) ? n : 0;
@@ -115,7 +118,7 @@ function numero(valor: Prisma.Decimal | number | string | null | undefined) {
  * proyecto.
  */
 export function claveDeDiaBogota(
-  valor: Date | string | null | undefined,
+  valor: FechaColumna | undefined,
 ): string {
   if (!valor) return '';
   if (typeof valor === 'string') {
@@ -245,7 +248,7 @@ export function computeEficienciaRecaudo(
   meta: number | null | undefined,
 ): number | null {
   const m = numero(meta);
-  if (!(m > 0)) return null;
+  if (m <= 0) return null;
   return (numero(recaudo) / m) * 100;
 }
 

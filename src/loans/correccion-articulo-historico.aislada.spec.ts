@@ -1,42 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RolUsuario } from '@prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
+import { describeConBaseAislada } from '../common/testing/base-aislada';
 import { corregirArticuloHistorico } from './correccion-articulo-historico';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
 import { LedgerService } from '../accounting/ledger.service';
 
-const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
+const porIndice = <T,>(i: number, ...valores: T[]): T =>
+  valores[Math.min(i, valores.length - 1)];
 
-(urlPruebas ? describe : describe.skip)(
+describeConBaseAislada(
   'Corrección desde el expediente con PostgreSQL aislado',
-  () => {
-    let prisma: PrismaService;
-    const anterior = process.env.DATABASE_URL;
-
-    beforeAll(async () => {
-      const url = new URL(urlPruebas!);
-      if (
-        url.protocol !== 'postgresql:' ||
-        url.hostname !== '127.0.0.1' ||
-        !url.port ||
-        url.port === '5432' ||
-        url.pathname !== '/fase3_pruebas'
-      ) {
-        throw new Error(
-          'La prueba de corrección requiere la base aislada fase3_pruebas.',
-        );
-      }
-      process.env.DATABASE_URL = url.href;
-      prisma = new PrismaService(new EventEmitter2());
-      await prisma.$connect();
-    });
-
-    afterAll(async () => {
-      await prisma?.$disconnect();
-      if (anterior === undefined) delete process.env.DATABASE_URL;
-      else process.env.DATABASE_URL = anterior;
-    });
+  'corrección',
+  (prisma) => {
 
     it.each([
       { cambiarCalendario: false, casoQuincenal: false },
@@ -115,8 +90,7 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
                   montoCapital: cuotaOriginal,
                   montoInteres: 0,
                   montoPagado: i === 0 ? 50000 : 0,
-                  estado:
-                    i === 0 ? 'PARCIAL' : i === 1 ? 'VENCIDA' : 'PENDIENTE',
+                  estado: porIndice(i, 'PARCIAL', 'VENCIDA', 'PENDIENTE'),
                 })),
               },
             },
@@ -370,9 +344,9 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
                 monto: 110000,
                 montoCapital: 100000,
                 montoInteres: 10000,
-                montoPagado: i === 0 ? 110000 : i === 1 ? 20000 : 0,
+                montoPagado: porIndice(i, 110000, 20000, 0),
                 montoInteresMora: i === 1 ? 5000 : 0,
-                estado: i === 0 ? 'PAGADA' : i === 1 ? 'PARCIAL' : 'PENDIENTE',
+                estado: porIndice(i, 'PAGADA', 'PARCIAL', 'PENDIENTE'),
                 fechaPago: i === 0 ? fechas[0] : null,
                 fechaVencimientoProrroga: i === 1 ? dia('2025-07-19') : null,
               })),
@@ -461,14 +435,12 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
           credito.id,
           cambios,
           actor,
-          calcular,
-          {
+          calcular,{ confirmar: {
             ...cambios,
             motivo: 'Acuerdo firmado en cartera',
             tipoCambio: 'ACUERDO',
             huella: plan.huella,
-          },
-        );
+          }, ledger: undefined, generarNumero: undefined });
         const actualizado = await prisma.prestamo.findUniqueOrThrow({
           where: { id: credito.id },
           include: {
@@ -529,10 +501,7 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
           credito.id,
           ajuste,
           actor,
-          calcularAjuste,
-          undefined,
-          ledger,
-        );
+          calcularAjuste,{ confirmar: undefined, ledger: ledger, generarNumero: undefined });
         expect(simulacion.ajusteCartera).toEqual({
           desembolsoId: asiento.id,
           diferenciaCapital: 20000,
@@ -549,20 +518,14 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
             credito.id,
             ajuste,
             actor,
-            calcularAjuste,
-            confirmacion,
-            ledger,
-          ),
+            calcularAjuste,{ confirmar: confirmacion, ledger: ledger, generarNumero: undefined }),
         ).rejects.toThrow(/Autorice el ajuste/);
         await editarPlanAdministrativo(
           prisma,
           credito.id,
           ajuste,
           actor,
-          calcularAjuste,
-          { ...confirmacion, autorizaAjusteCartera: true },
-          ledger,
-        );
+          calcularAjuste,{ confirmar: { ...confirmacion, autorizaAjusteCartera: true }, ledger: ledger, generarNumero: undefined });
         const asientoAjuste = await prisma.journalEntry.findFirstOrThrow({
           where: { referenceId: credito.id, referenceType: 'AJUSTE' },
           include: { lines: true },
@@ -597,10 +560,7 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
             credito.id,
             ajuste,
             actor,
-            calcularAjuste,
-            { ...confirmacion, autorizaAjusteCartera: true },
-            ledger,
-          ),
+            calcularAjuste,{ confirmar: { ...confirmacion, autorizaAjusteCartera: true }, ledger: ledger, generarNumero: undefined }),
         ).rejects.toThrow(/El crédito cambió/);
       } finally {
         const prestamos = { creadoPorId: usuario.id };
@@ -623,5 +583,4 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
         ]);
       }
     });
-  },
-);
+  });

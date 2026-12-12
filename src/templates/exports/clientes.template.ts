@@ -16,7 +16,11 @@ import {
   formatBogotaFecha,
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
-import { rutaDelLogoCorporativo, PALETA_PDF } from './maquinaria-export';
+import {
+  PALETA_PDF,
+  dibujarMarcaDeAgua,
+  dibujarPieDePagina,
+} from './maquinaria-export';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -294,22 +298,7 @@ export async function generarPDFClientes(
 
   const fmtCOP = (v: number) => `$${(v || 0).toLocaleString('es-CO')}`;
 
-  const drawWatermark = () => {
-    try {
-      const lp = rutaDelLogoCorporativo();
-      if (lp) {
-        doc.save();
-        doc.opacity(0.08);
-        const W = doc.page.width;
-        const H = doc.page.height;
-        doc.image(lp, (W - 300) / 2, (H - 300) / 2, { width: 300 });
-        doc.restore();
-      }
-    } catch {
-      // El watermark es decorativo: si el logo no se puede dibujar
-      // (falta el archivo, o el PDF ya se cerro), el reporte sale igual.
-    }
-  };
+  const drawWatermark = () => dibujarMarcaDeAgua(doc);
 
   let pageNumber = 1;
 
@@ -396,17 +385,7 @@ export async function generarPDFClientes(
     return kY + 58;
   };
 
-  const drawFooter = () => {
-    const W = doc.page.width;
-    const H = doc.page.height;
-    doc.fontSize(7).font('Helvetica').fillColor(GRIS_MED);
-    doc.text(
-      `Pág. ${pageNumber}  •  Generado: ${formatBogotaFechaHora(new Date())}`,
-      0,
-      H - 25,
-      { align: 'right', width: W - 30 },
-    );
-  };
+  const drawFooter = () => dibujarPieDePagina(doc, pageNumber, GRIS_MED);
 
   const cols = [
     { label: 'Cód.', width: 45 },

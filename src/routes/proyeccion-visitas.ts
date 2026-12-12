@@ -64,7 +64,7 @@ export interface PrestamoDeVisita {
   cuotas?: Array<{ monto: Prisma.Decimal | number }>;
   estadoGestion?: string | null;
   montoMetaOperativaPendiente?: number;
-  cuotaObjetivo?: CuotaOperativa | null;
+  cuotaObjetivo?: CuotaOperativaONula;
   // Lo que agregan las pasadas posteriores y lee `buildObligacionesOperativas`:
   // el estado de aprobacion y de efecto provisional, la etiqueta de revision, y
   // la gestion y el recaudo por credito.
@@ -77,7 +77,7 @@ export interface PrestamoDeVisita {
   notasVisita?: string | null;
   recaudadoDelDia?: number;
   recaudadoHoy?: number;
-  proximaCuota?: CuotaOperativa | null;
+  proximaCuota?: CuotaOperativaONula;
 }
 
 /**
@@ -108,7 +108,7 @@ export interface VisitaDelDia {
     prestamosActivos: number;
   };
   prestamos: PrestamoDeVisita[];
-  cuotaObjetivo: CuotaOperativa | null;
+  cuotaObjetivo: CuotaOperativaONula;
   prestamoObjetivoId: string | null;
   cuotaObjetivoId: string | null;
   /** Deprecado: se mantiene por compatibilidad temporal. */
@@ -140,6 +140,106 @@ export interface VisitaDelDia {
   clienteId?: string;
 }
 
+
+/**
+ * La cuota objetivo ya normalizada para la vista: importes como número y
+ * fecha efectiva en clave de ruta. La comparten los dos bloques que arman
+ * las visitas —el del día y el sintético de cierre pendiente—, que antes
+ * repetían las mismas veinte líneas.
+ */
+const cuotaObjetivoNormalizada = (base: CuotaOperativa) => ({
+  ...base,
+  montoCuota: Number(base.montoCuota ?? base.monto ?? 0),
+  montoNominal: Number(base.montoNominal ?? base.montoCuota ?? base.monto ?? 0),
+  montoPagado: Number(base.montoPagado ?? 0),
+  saldoExigibleEnFechaOperativa: Math.max(
+    0,
+    Number(
+      base.saldoExigibleEnFechaOperativa ??
+        Number(base.montoCuota ?? base.monto ?? 0) -
+          Number(base.montoPagado ?? 0),
+    ),
+  ),
+  fechaEfectiva: getCuotaFechaEfectivaKeyRuta(base),
+});
+
+type PrestamoBaseDeVisita = {
+  id: string;
+  numeroPrestamo: string;
+  estado: string;
+  monto: Prisma.Decimal | number;
+  saldoPendiente: Prisma.Decimal | number;
+  frecuenciaPago: string;
+  cantidadCuotas: number;
+};
+
+/**
+ * El crédito dentro de una visita, con la cuota objetivo resuelta y los
+ * datos de recaudo del día. `montoTotalCuotas` llega resuelto por el
+ * llamador: el bloque del día prefiere el `SUM` de la base cuando las
+ * cuotas vienen acotadas, y el sintético siempre suma el arreglo.
+ */
+const prestamoConCuotaObjetivo = (args: {
+  prestamo: PrestamoBaseDeVisita;
+  cuotaObjetivoBase: CuotaOperativa;
+  estadoRevision: ReturnType<typeof getEstadoRevisionOperacion>;
+  recaudadoHoy: number;
+  cobradoPor: { id: string; nombre: string; rol: string } | null;
+  fechaUltimoPago: number;
+  recaudadoTotal: number;
+  montoTotalCuotas: number;
+  adicionales?: { registroSintetico?: boolean; origenGestion?: string };
+}) => {
+  const { prestamo, cuotaObjetivoBase, estadoRevision } = args;
+  const cuotaObjetivo = cuotaObjetivoNormalizada(cuotaObjetivoBase);
+  const proximaCuota = {
+    id: cuotaObjetivo.id,
+    numeroCuota: cuotaObjetivo.numeroCuota,
+    monto: cuotaObjetivo.montoCuota,
+    montoNominal: cuotaObjetivo.montoNominal,
+    montoPagado: cuotaObjetivo.montoPagado,
+    saldoExigibleEnFechaOperativa:
+      cuotaObjetivo.saldoExigibleEnFechaOperativa,
+    estado: cuotaObjetivo.estadoActual ?? cuotaObjetivo.estado,
+    fechaVencimiento: cuotaObjetivo.fechaVencimiento,
+    fechaVencimientoProrroga: cuotaObjetivo.fechaVencimientoProrroga,
+    fechaEfectiva: cuotaObjetivo.fechaEfectiva,
+    enProrroga:
+      String(cuotaObjetivo.estadoActual ?? cuotaObjetivo.estado).toUpperCase() ===
+      'PRORROGADA',
+  };
+  return {
+    id: prestamo.id,
+    numeroPrestamo: prestamo.numeroPrestamo,
+    monto: Number(prestamo.monto),
+    saldoPendiente: Number(prestamo.saldoPendiente),
+    frecuenciaPago: prestamo.frecuenciaPago,
+    cantidadCuotas: prestamo.cantidadCuotas,
+    estado: prestamo.estado,
+    // Lo cobrado hoy a ESTE crédito y la fecha de su último
+    // pago. Son los dos únicos datos por los que la pantalla del
+    // cobrador se descargaba el historial completo de pagos: el
+    // primero para el recaudo del día y el segundo para ordenar
+    // las visitas.
+    recaudadoHoy: args.recaudadoHoy,
+    // Quien lo cobro, para que la pantalla pueda decirlo cuando no
+    // es el cobrador de la ruta.
+    cobradoPor: args.cobradoPor,
+    fechaUltimoPago: args.fechaUltimoPago,
+    recaudadoTotal: args.recaudadoTotal,
+    estadoAprobacion: estadoRevision.estadoAprobacion,
+    estadoEfectoProvisional: estadoRevision.estadoEfectoProvisional,
+    esProvisional: estadoRevision.esProvisional,
+    esRevertido: estadoRevision.esRevertido,
+    etiquetaRevision: estadoRevision.etiquetaRevision,
+    montoMetaOperativaPendiente:
+      cuotaObjetivo.saldoExigibleEnFechaOperativa,
+    proximaCuota: { ...proximaCuota, montoTotalDeuda: args.montoTotalCuotas },
+    ...args.adicionales,
+    cuotaObjetivo,
+  };
+};
+
 export function proyectarVisitas(
   rutaId: string,
   fechaKey: string,
@@ -157,1020 +257,79 @@ export function proyectarVisitas(
   const { startDate: fInicio, endDate: fFin } =
     getBogotaStartEndOfDayFromKey(fechaKey);
 
-  // Mapear pagos por cliente para asignar a visitas
-  const pagosPorCliente: Record<string, number> = {};
-  pagosDeHoy.forEach((p) => {
-    pagosPorCliente[p.clienteId] =
-      (pagosPorCliente[p.clienteId] || 0) + Number(p.montoTotal || 0);
-  });
+  const indices = indicesDePagosDelDia(pagosDeHoy, resumenPagosPorPrestamo);
+  const { pagosPorCliente } = indices;
 
-  /**
-   * Lo mismo pero por CRÉDITO, que es como lo necesita la pantalla.
-   *
-   * El agrupado de arriba es por cliente, y la pantalla del cobrador trabaja
-   * por obligación: un cliente puede tener dos créditos en la misma ruta y
-   * haber pagado solo uno.
-   *
-   * Por eso el frontend se descargaba el historial COMPLETO de pagos y
-   * rehacía esta cuenta en el navegador. Medido al entrar como cobrador con
-   * 64.088 pagos en la base: 5.918 KB en 52 peticiones, de las cuales 26 eran
-   * `/payments?page=N&limit=200` —`obtenerPagos({ limit: 5000 })` pide al
-   * servidor de 200 en 200—. En el teléfono del cobrador, con datos móviles,
-   * eso es el historial entero de la financiera cada vez que abre la app.
-   *
-   * Los pagos de hoy de esta ruta ya estaban cargados aquí (`pagosDeHoy`,
-   * con los filtros correctos, incluido el caso del cierre pendiente): esto
-   * solo los agrupa de otra forma. No añade ninguna consulta.
-   */
-  const recaudadoHoyPorPrestamo: Record<string, number> = {};
-  pagosDeHoy.forEach((p) => {
-    if (!p.prestamoId) return;
-    recaudadoHoyPorPrestamo[p.prestamoId] =
-      (recaudadoHoyPorPrestamo[p.prestamoId] || 0) + Number(p.montoTotal || 0);
-  });
-
-  /**
-   * Quien cobro hoy cada credito.
-   *
-   * Se queda con el ULTIMO pago del dia: si hubo varios, el que cierra la
-   * visita es el que se cuenta en pantalla.
-   */
-  const cobradoPorPorPrestamo: Record<
-    string,
-    { id: string; nombre: string; rol: string }
-  > = {};
-  pagosDeHoy.forEach((p) => {
-    if (!p.prestamoId) return;
-
-    /*
-     * El pago que recibio la oficina.
-     *
-     * Su `cobradorId` es el cobrador de la RUTA —se fuerza asi para que el
-     * recaudo y la meta lo cuenten, que el cliente pago su cuota— de modo
-     * que por ese campo no se distingue de un cobro en la calle, y la
-     * tarjeta se quedaba muda: el cobrador veia al cliente pagado sin saber
-     * que el dinero esta en CAJA-OFICINA y no lo tiene que pedir.
-     *
-     * `OFICINA` no es el id de ningun usuario: es un centinela para que
-     * `cobradoPorOtro` —que compara contra `visita.cobradorId`— se active.
-     * El id real de quien registro queda en la `Transaccion`
-     * (`creadoPorId`), que es donde se audita.
-     */
-    if (String(p.origenGestion || '').toUpperCase() === ORIGEN_OFICINA) {
-      cobradoPorPorPrestamo[p.prestamoId] = {
-        id: ORIGEN_OFICINA,
-        nombre: 'la oficina',
-        rol: ORIGEN_OFICINA,
-      };
-      return;
-    }
-
-    if (!p.cobrador) return;
-    const nombre =
-      `${p.cobrador.nombres || ''} ${p.cobrador.apellidos || ''}`.trim();
-    if (!nombre) return;
-    cobradoPorPorPrestamo[p.prestamoId] = {
-      id: p.cobrador.id,
-      nombre,
-      rol: String(p.cobrador.rol || ''),
-    };
-  });
-
-  const fechaUltimoPagoPorPrestamo: Record<string, number> = {};
-  const totalPagadoPorPrestamo: Record<string, number> = {};
-  for (const fila of resumenPagosPorPrestamo) {
-    const t = new Date(fila.ultimoPago).getTime();
-    if (!Number.isNaN(t)) fechaUltimoPagoPorPrestamo[fila.prestamoId] = t;
-    totalPagadoPorPrestamo[fila.prestamoId] = Number(fila.totalPagado || 0);
-  }
-
-  const visitasDelDia: VisitaDelDia[] = [];
-
-  const clientesProcesados = new Set<string>();
-
-  for (const asignacion of asignaciones) {
-    const cliente = asignacion.cliente;
-
-    // Si el cliente ya fue agregado a la lista de hoy (evitar duplicados por múltiples asignaciones)
-    if (clientesProcesados.has(cliente.id)) continue;
-
-    // Step 0: Check if this client has any payment today
-    const tienePagoHoy = Number(pagosPorCliente[cliente.id] || 0) > 0;
-
-    // Step 1: Get prestamos that are operationally valid OR are paid but have a payment today
-    let prestamosConPrestamoOperativo = (cliente.prestamos || []).filter(
-      (prestamo) => isPrestamoOperativoRuta(prestamo),
-    );
-
-    // Si el cliente pagó hoy, incluir también sus préstamos ya pagados
-    if (tienePagoHoy) {
-      const prestamosPagados = (cliente.prestamos || []).filter(
-        (prestamo) =>
-          normalizeUpper(prestamo?.estado) === 'PAGADO' &&
-          !prestamosConPrestamoOperativo.some((p) => p.id === prestamo.id),
-      );
-      prestamosConPrestamoOperativo = [
-        ...prestamosConPrestamoOperativo,
-        ...prestamosPagados,
-      ];
-    }
-
-    // Step 2: For each prestamo, resolve cuota objetivo and validate obligacion operativa
-    const prestamosOperativos = prestamosConPrestamoOperativo
-      .map((prestamo) => {
-        // Se declara el tipo para que las dos ramas del `||` no formen una
-        // union: la de la izquierda ya es `CuotaOperativa` y la de la derecha es
-        // la cuota tal como la trae Prisma. Sin esto, leer abajo los campos que
-        // estas reglas manejan (`montoCuota`, `montoNominal`,
-        // `saldoExigibleEnFechaOperativa`) no compilaba, y era lo que tapaba el
-        // `as any` de mas abajo.
-        const cuotaObjetivoBase: CuotaOperativa | null | undefined =
-          resolveCuotaObjetivoOperativa(prestamo, fechaKey) ||
-          (prestamo.cuotas.length > 0
-            ? [...prestamo.cuotas]
-                .sort((a, b) =>
-                  getCuotaFechaEfectivaKeyRuta(a).localeCompare(
-                    getCuotaFechaEfectivaKeyRuta(b),
-                  ),
-                )
-                .find(
-                  (c) =>
-                    getCuotaFechaEfectivaKeyRuta(c) <= fechaKey &&
-                    !['ANULADO', 'ANULADA'].includes(
-                      // `estadoActual` no existe en la cuota de Prisma, asi
-                      // que el `|| c.estadoActual` que habia aqui nunca entraba.
-                      normalizeUpper(c.estado),
-                    ),
-                )
-            : null);
-
-        if (!cuotaObjetivoBase) return null;
-
-        const isValid =
-          isObligacionOperativaRuta(
-            { prestamo, cuota: cuotaObjetivoBase },
-            fechaKey,
-          ) ||
-          (tienePagoHoy && normalizeUpper(prestamo?.estado) === 'PAGADO');
-
-        if (!isValid) return null;
-
-        return {
-          prestamo,
-          cuotaObjetivoBase,
-        };
-      })
-      .filter((entrada): entrada is NonNullable<typeof entrada> =>
-        Boolean(entrada),
-      );
-
-    // Step 3: If no operational prestamos AND no payment today, don't add to visitas
-    if (prestamosOperativos.length === 0 && !tienePagoHoy) continue;
-
-    {
-      // Calcular la cuotaObjetivo de cada prestamo
-      const prestamosConCuotaObjetivo = prestamosOperativos.map(
-        ({ prestamo, cuotaObjetivoBase }) => {
-          const estadoRevision = getEstadoRevisionOperacion(prestamo);
-          /*
-           * El total de la deuda del crédito.
-           *
-           * Cuando las cuotas vienen acotadas por fecha -el camino del
-           * LISTADO, ver `cuotasHastaLaFecha`-, sumar el arreglo daría MENOS
-           * de lo que el cliente debe, porque faltan las cuotas futuras. En
-           * ese caso la cifra sale del `SUM` de la base, que es exacta. En el
-           * camino del cobrador, que trae todas las cuotas, no hay mapa y se
-           * suma el arreglo como siempre.
-           */
-          const montoTotalCuotas =
-            datos.totalCuotasPorPrestamo?.get(prestamo.id) ??
-            prestamo.cuotas.reduce((sum, c) => sum + Number(c.monto), 0);
-          const cuotaObjetivo = {
-            ...cuotaObjetivoBase,
-            montoCuota: Number(
-              cuotaObjetivoBase.montoCuota ?? cuotaObjetivoBase.monto ?? 0,
-            ),
-            montoNominal: Number(
-              cuotaObjetivoBase.montoNominal ??
-                cuotaObjetivoBase.montoCuota ??
-                cuotaObjetivoBase.monto ??
-                0,
-            ),
-            montoPagado: Number(cuotaObjetivoBase.montoPagado ?? 0),
-            saldoExigibleEnFechaOperativa: Math.max(
-              0,
-              Number(
-                cuotaObjetivoBase.saldoExigibleEnFechaOperativa ??
-                  Number(
-                    cuotaObjetivoBase.montoCuota ??
-                      cuotaObjetivoBase.monto ??
-                      0,
-                  ) - Number(cuotaObjetivoBase.montoPagado ?? 0),
-              ),
-            ),
-            fechaEfectiva: getCuotaFechaEfectivaKeyRuta(cuotaObjetivoBase),
-          };
-          return {
-            id: prestamo.id,
-            numeroPrestamo: prestamo.numeroPrestamo,
-            monto: Number(prestamo.monto),
-            saldoPendiente: Number(prestamo.saldoPendiente),
-            frecuenciaPago: prestamo.frecuenciaPago,
-            cantidadCuotas: prestamo.cantidadCuotas,
-            estado: prestamo.estado,
-            // Lo cobrado hoy a ESTE crédito y la fecha de su último
-            // pago. Son los dos únicos datos por los que la pantalla del
-            // cobrador se descargaba el historial completo de pagos: el
-            // primero para el recaudo del día y el segundo para ordenar
-            // las visitas.
-            recaudadoHoy: recaudadoHoyPorPrestamo[prestamo.id] || 0,
-            // Quien lo cobro, para que la pantalla pueda decirlo cuando no
-            // es el cobrador de la ruta.
-            cobradoPor: cobradoPorPorPrestamo[prestamo.id] || null,
-            fechaUltimoPago: fechaUltimoPagoPorPrestamo[prestamo.id] || 0,
-            recaudadoTotal: totalPagadoPorPrestamo[prestamo.id] || 0,
-            estadoAprobacion: estadoRevision.estadoAprobacion,
-            estadoEfectoProvisional: estadoRevision.estadoEfectoProvisional,
-            esProvisional: estadoRevision.esProvisional,
-            esRevertido: estadoRevision.esRevertido,
-            etiquetaRevision: estadoRevision.etiquetaRevision,
-            montoMetaOperativaPendiente:
-              cuotaObjetivo.saldoExigibleEnFechaOperativa ??
-              computePendienteOperativoPrestamo(prestamo, fechaKey),
-            proximaCuota: {
-              id: cuotaObjetivo.id,
-              numeroCuota: cuotaObjetivo.numeroCuota,
-              monto: cuotaObjetivo.montoCuota,
-              montoTotalDeuda: montoTotalCuotas,
-              montoNominal: cuotaObjetivo.montoNominal,
-              montoPagado: cuotaObjetivo.montoPagado,
-              saldoExigibleEnFechaOperativa:
-                cuotaObjetivo.saldoExigibleEnFechaOperativa,
-              estado: cuotaObjetivo.estadoActual ?? cuotaObjetivo.estado,
-              fechaVencimiento: cuotaObjetivo.fechaVencimiento,
-              fechaVencimientoProrroga: cuotaObjetivo.fechaVencimientoProrroga,
-              fechaEfectiva: cuotaObjetivo.fechaEfectiva,
-              enProrroga:
-                String(
-                  cuotaObjetivo.estadoActual ?? cuotaObjetivo.estado,
-                ).toUpperCase() === 'PRORROGADA',
-            },
-            cuotaObjetivo,
-          };
-        },
-      );
-      // Una primera elección: el primer préstamo con cuotaObjetivo.
-      //
-      // Aquí no se prioriza por pagable/reprogramable, y no hace falta: la
-      // priorización SÍ ocurre, más abajo. La pasada que reasigna el objetivo
-      // busca `montoMetaOperativaPendiente > 0`, que se rellena desde
-      // `cuotaObjetivo.saldoExigibleEnFechaOperativa`, y eso es exactamente
-      // `puedePagar || puedeReprogramar`: las dos banderas exigen ese mismo
-      // saldo mayor que cero. Si lo encuentra, sobrescribe `prestamoObjetivoId`.
-      //
-      // Antes había aquí un `find` que buscaba `puedePagar || puedeReprogramar`
-      // en este objeto, que no lleva esas dos claves, así que no acertaba nunca
-      // y el resultado salía siempre del segundo `find`. Era redundante además
-      // de muerto. Lo fija la prueba "se elige el credito que todavia debe".
-      const prestamoObjetivo =
-        prestamosConCuotaObjetivo.find((p) => p.cuotaObjetivo) || null;
-
-      const clienteCuotaObjetivo = prestamoObjetivo?.cuotaObjetivo || null;
-      const prestamoObjetivoId = prestamoObjetivo?.id || null;
-      const cuotaObjetivoId = clienteCuotaObjetivo?.id || null;
-
-      visitasDelDia.push({
-        asignacionId: asignacion.id,
-        ordenVisita: asignacion.ordenVisita,
-        cliente: {
-          id: cliente.id,
-          codigo: cliente.codigo,
-          dni: cliente.dni,
-          nombres: cliente.nombres,
-          apellidos: cliente.apellidos,
-          telefono: cliente.telefono,
-          direccion: cliente.direccion,
-          nivelRiesgo: cliente.nivelRiesgo,
-          prestamosActivos: prestamosOperativos.length,
-        },
-        prestamos: prestamosConCuotaObjetivo,
-        cuotaObjetivo: clienteCuotaObjetivo,
-        prestamoObjetivoId,
-        cuotaObjetivoId,
-        // Deprecado: mantener para compatibilidad temporal
-        cuotaObjetivoPrestamoId: cuotaObjetivoId,
-      });
-
-      clientesProcesados.add(cliente.id);
-    }
-  }
-
-  const visitasMap = new Map(registrosVisitas.map((r) => [r.clienteId, r]));
-  // El tipo del valor se DERIVA de la consulta que lo llena, igual que `visitasMap`
-  // de la linea de arriba, que ya lo inferia por construirse con datos.
-  const visitasMapPorPrestamo = new Map<
-    string,
-    (typeof registrosVisitas)[number]
-  >();
-  registrosVisitas.forEach((registro) => {
-    const clienteId = String(registro?.clienteId || '');
-    const prestamoId = String(registro?.prestamoId || '');
-    if (clienteId && prestamoId) {
-      visitasMapPorPrestamo.set(`${clienteId}:${prestamoId}`, registro);
-    }
-  });
-  const clientesRutaIds = [
-    ...new Set(
-      asignaciones.map((a) => a?.cliente?.id || a?.clienteId).filter(Boolean),
-    ),
-  ];
-  const resolvePrestamoIdFromReprogramacion = (
-    aprobacion: {
-      datosSolicitud?: Prisma.JsonValue;
-      referenciaId?: string | null;
-    } | null,
-  ): string | null => {
-    const datos = objetoDeJson(aprobacion?.datosSolicitud);
-
-    const prestamoIdDirecto = (textoDeJson(datos.prestamoId) ?? '').trim();
-    if (prestamoIdDirecto) return prestamoIdDirecto;
-
-    const cuotaId = (
-      textoDeJson(datos.cuotaId) ||
-      aprobacion?.referenciaId ||
-      ''
-    ).trim();
-    if (!cuotaId) return null;
-
-    for (const asignacion of asignaciones) {
-      const prestamos = asignacion?.cliente?.prestamos || [];
-
-      for (const prestamo of prestamos) {
-        const cuotas = prestamo?.cuotas || [];
-
-        const pertenece = cuotas.some(
-          (cuota) => String(cuota?.id || '') === cuotaId,
-        );
-
-        if (pertenece) {
-          return String(prestamo.id);
-        }
-      }
-    }
-
-    return null;
-  };
-
-  // El tipo del valor se DERIVA de la consulta que lo llena, con
-  // `(typeof reprogramacionesJornada)[number]`. Era `Map<string, any>`, y de ahi salia
-  // el `any` de las dos variables del objetivo mas abajo.
-  type ReprogramacionDeJornada = (typeof reprogramacionesJornada)[number];
-  const reprogramacionPorPrestamo = new Map<string, ReprogramacionDeJornada>();
-
-  reprogramacionesJornada.forEach((aprobacion) => {
-    const datos = objetoDeJson(aprobacion?.datosSolicitud);
-    const clienteId = textoDeJson(datos.clienteId) ?? '';
-    const fechaGestion =
-      textoDeJson(datos.fechaOperativaRuta) ??
-      textoDeJson(datos.fechaGestionOriginal) ??
-      '';
-
-    if (
-      !clienteId ||
-      !clientesRutaIds.includes(clienteId) ||
-      fechaGestion !== fechaKey
-    ) {
-      return;
-    }
-
-    const prestamoId = resolvePrestamoIdFromReprogramacion(aprobacion);
-
-    if (prestamoId && !reprogramacionPorPrestamo.has(prestamoId)) {
-      reprogramacionPorPrestamo.set(prestamoId, aprobacion);
-    }
-  });
-
-  const clientesEnVisitasIniciales = new Set(
-    visitasDelDia.map((v) => v?.cliente?.id || v?.clienteId),
+  const visitasDelDia = construirVisitasDesdeAsignaciones(
+    asignaciones,
+    fechaKey,
+    datos,
+    indices,
   );
-  for (const [
-    prestamoId,
-    reprogramacion,
-  ] of reprogramacionPorPrestamo.entries()) {
-    const cuotaReprogramada = buildCuotaObjetivoDesdeReprogramacion(
-      reprogramacion,
-      prestamoId,
-    );
-    if (!cuotaReprogramada) continue;
 
-    const datosReprogramacion = objetoDeJson(reprogramacion?.datosSolicitud);
-    const clienteId = textoDeJson(datosReprogramacion.clienteId) ?? '';
-    if (!clienteId || !prestamoId) continue;
+  const { visitasMap, visitasMapPorPrestamo } =
+    indexarRegistrosVisita(registrosVisitas);
 
-    const visitaInicial = visitasDelDia.find((v) => {
-      if (String(v?.cliente?.id || v?.clienteId || '') !== clienteId)
-        return false;
-      return (v?.prestamos || []).some(
-        (p) => String(p?.id || '') === prestamoId,
-      );
-    });
+  const reprogramacionPorPrestamo = indexarReprogramacionesJornada(
+    reprogramacionesJornada,
+    asignaciones,
+    fechaKey,
+  );
 
-    if (visitaInicial) continue;
-
-    const asignacion = asignaciones.find(
-      (a) => String(a?.cliente?.id || a?.clienteId || '') === clienteId,
-    );
-    const cliente = asignacion?.cliente;
-    if (!cliente) continue;
-
-    const clienteTienePagoHoy = Number(pagosPorCliente[cliente.id] || 0) > 0;
-    const prestamosOperativosReprogramacion = (cliente.prestamos || []).filter(
-      (prestamo) =>
-        isPrestamoOperativoRuta(prestamo) ||
-        (clienteTienePagoHoy && normalizeUpper(prestamo?.estado) === 'PAGADO'),
-    );
-    const prestamosConCuotaObjetivoReprogramacion =
-      prestamosOperativosReprogramacion.map((p) => {
-        const estadoRevision = getEstadoRevisionOperacion(p);
-        const isObjetivo = String(p?.id || '') === prestamoId;
-        return {
-          id: p.id,
-          numeroPrestamo: p.numeroPrestamo,
-          monto: Number(p.monto || 0),
-          saldoPendiente: Number(p.saldoPendiente || 0),
-          frecuenciaPago: p.frecuenciaPago,
-          cantidadCuotas: p.cantidadCuotas,
-          estado: p.estado,
-          estadoAprobacion: estadoRevision.estadoAprobacion,
-          estadoEfectivoProvisional: estadoRevision.estadoEfectoProvisional,
-          esProvisional: estadoRevision.esProvisional,
-          esRevertido: estadoRevision.esRevertido,
-          etiquetaRevision: estadoRevision.etiquetaRevision,
-          montoMetaOperativaPendiente: isObjetivo ? 0 : undefined,
-          proximaCuota: isObjetivo
-            ? {
-                id: cuotaReprogramada.id,
-                numeroCuota: cuotaReprogramada.numeroCuota,
-                fechaVencimiento: cuotaReprogramada.fechaVencimiento,
-                monto: cuotaReprogramada.montoCuota,
-                montoTotalDeuda: cuotaReprogramada.montoCuota,
-                montoNominal: 0,
-                estado: 'REPROGRAMADA',
-              }
-            : null,
-          cuotaObjetivo: isObjetivo ? cuotaReprogramada : null,
-        };
-      });
-
-    visitasDelDia.push({
-      asignacionId: asignacion.id,
-      ordenVisita: asignacion.ordenVisita,
-      cliente: {
-        id: cliente.id,
-        codigo: cliente.codigo,
-        dni: cliente.dni,
-        nombres: cliente.nombres,
-        apellidos: cliente.apellidos,
-        telefono: cliente.telefono,
-        direccion: cliente.direccion,
-        nivelRiesgo: cliente.nivelRiesgo,
-        prestamosActivos: prestamosOperativosReprogramacion.length,
-      },
-      prestamos: prestamosConCuotaObjetivoReprogramacion,
-      cuotaObjetivo: cuotaReprogramada,
-      prestamoObjetivoId: prestamoId || null,
-      cuotaObjetivoId: cuotaReprogramada.id,
-      cuotaObjetivoPrestamoId: cuotaReprogramada.id,
-      registroSintetico: true,
-      origenGestion: 'REPROGRAMACION',
-      recaudadoDelDia: pagosPorCliente[cliente.id] || 0,
-      estadoVisita: 'reprogramado',
-      notasVisita: `Reprogramación aprobada: ${
-        textoDeJson(objetoDeJson(reprogramacion?.datosSolicitud).motivo) ||
-        'Sin motivo'
-      }`,
-    });
-    clientesEnVisitasIniciales.add(clienteId);
-  }
+  agregarVisitasReprogramadas(
+    visitasDelDia,
+    reprogramacionPorPrestamo,
+    asignaciones,
+    pagosPorCliente,
+  );
 
   // Separar recaudo: contable (pagos reales del día) vs regularizado (pagos de jornadas viejas)
-  //
-  // El tipo se deriva del arreglo que los alimenta en vez de escribirse a mano:
-  // si la consulta deja de traer un campo, el compilador lo dice aqui.
-  type PagoDeLaJornada = (typeof pagosDeHoy)[number];
+  const recaudo = clasificarRecaudoDelDia(pagosDeHoy, fechaKey, fInicio, fFin);
+  const {
+    recaudoContable,
+    recaudoRegularizado,
+    recaudoOperativo,
+    pagosOperativos,
+    pagosContables,
+    pagosRegularizados,
+  } = recaudo;
 
-  const isFechaPagoEnRango = (p: PagoDeLaJornada) => {
-    const fechaPago = new Date(p.fechaPago);
-    return fechaPago >= fInicio && fechaPago <= fFin;
-  };
+  const { cuotaPagadaPorPrestamo, cuotaPagadaPorCliente } =
+    indexarCuotasPagadas(pagosOperativos, fechaKey);
 
-  const isRegularizadoParaJornada = (p: PagoDeLaJornada) => {
-    return (
-      p.fechaOperativaRuta === fechaKey &&
-      p.origenGestion === 'CIERRE_PENDIENTE'
-    );
-  };
-
-  const recaudoContable = pagosDeHoy
-    .filter(isFechaPagoEnRango)
-    .reduce((sum, p) => sum + Number(p.montoTotal || 0), 0);
-
-  const recaudoRegularizado = pagosDeHoy
-    .filter((p) => isRegularizadoParaJornada(p) && !isFechaPagoEnRango(p))
-    .reduce((sum, p) => sum + Number(p.montoTotal || 0), 0);
-
-  const recaudoOperativo = pagosDeHoy
-    .filter((p) => isFechaPagoEnRango(p) || isRegularizadoParaJornada(p))
-    .reduce((sum, p) => sum + Number(p.montoTotal || 0), 0);
-
-  const sumPagosByMetodo = (
-    pagos: PagoDeLaJornada[],
-    metodo: 'EFECTIVO' | 'TRANSFERENCIA',
-  ) => {
-    return pagos.reduce((sum, p) => {
-      const metodoPago = String(p.metodoPago || 'EFECTIVO').toUpperCase();
-      if (metodoPago !== metodo) return sum;
-      return sum + Number(p.montoTotal || 0);
-    }, 0);
-  };
-
-  const pagosOperativos = pagosDeHoy.filter(
-    (p) => isFechaPagoEnRango(p) || isRegularizadoParaJornada(p),
-  );
-  const pagosContables = pagosDeHoy.filter(isFechaPagoEnRango);
-  const pagosRegularizados = pagosDeHoy.filter(
-    (p) => isRegularizadoParaJornada(p) && !isFechaPagoEnRango(p),
-  );
-
-  const buildCuotaObjetivoDesdePago = (pago: PagoDeLaJornada) => {
-    const detalle = Array.isArray(pago?.detalles)
-      ? [...pago.detalles]
-          .filter((d) => d?.cuota)
-          .sort(
-            (a, b) =>
-              Number(a?.cuota?.numeroCuota || 0) -
-              Number(b?.cuota?.numeroCuota || 0),
-          )[0]
-      : null;
-    const cuota = detalle?.cuota;
-    if (!cuota) return null;
-
-    const fechaEfectivaKey = getCuotaFechaEfectivaKeyRuta(cuota);
-    const montoCuota = Number(cuota.monto || 0);
-    const estado = String(cuota.estado || '').toUpperCase();
-    const pagada = ['PAGADA', 'PAGADO'].includes(estado);
-    const anulada = ['ANULADA', 'ANULADO'].includes(estado);
-    const estadoTerminal = pagada || anulada;
-    const montoPagado = Math.max(
-      Number(cuota.montoPagado || 0),
-      Number(detalle?.monto || 0),
-    );
-    const saldoCuota = estadoTerminal
-      ? 0
-      : Math.max(0, montoCuota - montoPagado);
-    const esCuotaFuturaEnFechaOperativa = fechaEfectivaKey > fechaKey;
-    const saldoExigibleEnFechaOperativa =
-      estadoTerminal || esCuotaFuturaEnFechaOperativa ? 0 : saldoCuota;
-    const cubiertaPorPagoJornada = saldoExigibleEnFechaOperativa <= 0;
-    const puedePagar = saldoExigibleEnFechaOperativa > 0;
-    const puedeReprogramar =
-      !estadoTerminal &&
-      !esCuotaFuturaEnFechaOperativa &&
-      saldoExigibleEnFechaOperativa > 0;
-
-    const motivoBloqueoPago =
-      pagada || cubiertaPorPagoJornada
-        ? 'La cuota objetivo ya está pagada.'
-        : anulada
-          ? 'La cuota objetivo está anulada.'
-          : esCuotaFuturaEnFechaOperativa
-            ? 'La cuota encontrada es futura para esta jornada.'
-            : null;
-
-    const motivoBloqueoReprogramacion =
-      pagada || cubiertaPorPagoJornada
-        ? 'La cuota objetivo ya está pagada.'
-        : anulada
-          ? 'La cuota objetivo está anulada.'
-          : esCuotaFuturaEnFechaOperativa
-            ? 'No se recomienda reprogramar una cuota futura desde una jornada pasada.'
-            : null;
-
-    return {
-      id: cuota.id,
-      numeroCuota: cuota.numeroCuota,
-      estadoActual: cuota.estado,
-      fechaVencimiento: cuota.fechaVencimiento,
-      fechaVencimientoProrroga: cuota.fechaVencimientoProrroga || null,
-      fechaEfectiva: fechaEfectivaKey,
-      montoCuota,
-      montoPagado,
-      saldoCuota,
-      saldoExigibleEnFechaOperativa,
-      enMoraEnFechaOperativa: fechaEfectivaKey < fechaKey && !estadoTerminal,
-      puedePagar,
-      puedeReprogramar,
-      esCuotaFuturaEnFechaOperativa,
-      esCuotaPagadaHistorica: pagada && fechaEfectivaKey <= fechaKey,
-      cubiertaPorPagoJornada,
-      motivoBloqueoPago,
-      motivoBloqueoReprogramacion,
-    };
-  };
-
-  // Los dos guardan lo que devuelve `buildCuotaObjetivoDesdePago`: el tipo se saca de
-  // ahi con `NonNullable<ReturnType<...>>`, no se vuelve a escribir.
-  type CuotaObjetivoDePago = NonNullable<
-    ReturnType<typeof buildCuotaObjetivoDesdePago>
-  >;
-  const cuotaPagadaPorPrestamo = new Map<string, CuotaObjetivoDePago>();
-  const cuotaPagadaPorCliente = new Map<string, CuotaObjetivoDePago>();
-  pagosOperativos.forEach((p) => {
-    const cuotaObjetivoPago = buildCuotaObjetivoDesdePago(p);
-    if (!cuotaObjetivoPago) return;
-
-    const prestamoId = String(p?.prestamoId || '');
-    const clienteId = String(p?.clienteId || '');
-    if (prestamoId) {
-      cuotaPagadaPorPrestamo.set(prestamoId, cuotaObjetivoPago);
-    }
-    if (clienteId) {
-      cuotaPagadaPorCliente.set(clienteId, cuotaObjetivoPago);
-    }
-  });
-
-  const recaudoEfectivo = sumPagosByMetodo(pagosOperativos, 'EFECTIVO');
-  const recaudoTransferencia = sumPagosByMetodo(
+  const recaudoEfectivo = sumarPagosPorMetodo(pagosOperativos, 'EFECTIVO');
+  const recaudoTransferencia = sumarPagosPorMetodo(
     pagosOperativos,
     'TRANSFERENCIA',
   );
-  const recaudoContableEfectivo = sumPagosByMetodo(pagosContables, 'EFECTIVO');
-  const recaudoContableTransferencia = sumPagosByMetodo(
+  const recaudoContableEfectivo = sumarPagosPorMetodo(pagosContables, 'EFECTIVO');
+  const recaudoContableTransferencia = sumarPagosPorMetodo(
     pagosContables,
     'TRANSFERENCIA',
   );
-  const recaudoRegularizadoEfectivo = sumPagosByMetodo(
+  const recaudoRegularizadoEfectivo = sumarPagosPorMetodo(
     pagosRegularizados,
     'EFECTIVO',
   );
-  const recaudoRegularizadoTransferencia = sumPagosByMetodo(
+  const recaudoRegularizadoTransferencia = sumarPagosPorMetodo(
     pagosRegularizados,
     'TRANSFERENCIA',
   );
 
-  visitasDelDia.forEach((v) => {
-    // Van en un objeto y no como dos `let`, por dos razones.
-    //
-    // Una: `let x = null` sin anotacion es un `any` EVOLUTIVO para TypeScript y
-    // `noImplicitAny` no lo marca, asi que quitar el `: any` a secas lo habria
-    // escondido en vez de arreglarlo.
-    //
-    // Dos: con `let x: T | null = null` el compilador los estrecha a `null` en el sitio
-    // donde se leen, porque la asignacion ocurre dentro de un callback que no puede
-    // seguir. Una propiedad de objeto conserva su tipo declarado. Es el mismo dato, sin
-    // un solo cast.
-    const objetivo: {
-      reprogramacion: ReprogramacionDeJornada | null;
-      cuota: ReturnType<typeof buildCuotaObjetivoDesdeReprogramacion>;
-    } = { reprogramacion: null, cuota: null };
-
-    if (Array.isArray(v.prestamos)) {
-      v.prestamos = v.prestamos.map((prestamo) => {
-        const prestamoId = String(prestamo?.id || '');
-        // `?? null` porque `Map.get` devuelve `undefined` cuando no esta, y luego se
-        // compara contra `null`. Con `any` las dos cosas eran iguales; declarado, no.
-        const reprogramacion = prestamoId
-          ? (reprogramacionPorPrestamo.get(prestamoId) ?? null)
-          : null;
-        const cuotaReprogramada = buildCuotaObjetivoDesdeReprogramacion(
-          reprogramacion,
-          prestamoId,
-        );
-        if (!cuotaReprogramada) {
-          return {
-            ...prestamo,
-            estadoGestion: prestamo.estadoGestion || 'PENDIENTE',
-          };
-        }
-
-        if (prestamoId === String(v?.prestamoObjetivoId || '')) {
-          objetivo.reprogramacion = reprogramacion;
-          objetivo.cuota = cuotaReprogramada;
-        }
-
-        return {
-          ...prestamo,
-          estadoGestion: 'REPROGRAMADO',
-          estadoVisita: 'reprogramado',
-          notasVisita: `Reprogramación aprobada: ${
-            textoDeJson(objetoDeJson(reprogramacion?.datosSolicitud).motivo) ||
-            'Sin motivo'
-          }`,
-          montoMetaOperativaPendiente: 0,
-          cuotaObjetivo: cuotaReprogramada,
-          proximaCuota: {
-            id: cuotaReprogramada.id,
-            numeroCuota: cuotaReprogramada.numeroCuota,
-            fechaVencimiento: cuotaReprogramada.fechaVencimiento,
-            monto: cuotaReprogramada.montoCuota,
-            montoTotalDeuda: cuotaReprogramada.montoCuota,
-            montoNominal: 0,
-            estado: 'REPROGRAMADA',
-          },
-        };
-      });
-    }
-
-    const prestamoOperativo = Array.isArray(v.prestamos)
-      ? v.prestamos.find((prestamo) => {
-          if (reprogramacionPorPrestamo.has(String(prestamo?.id || ''))) {
-            return false;
-          }
-          const objetivo = prestamo?.cuotaObjetivo;
-          const meta = Number(prestamo?.montoMetaOperativaPendiente || 0);
-          return (
-            meta > 0 && (objetivo?.puedePagar || objetivo?.puedeReprogramar)
-          );
-        }) ||
-        v.prestamos.find((prestamo) => {
-          if (reprogramacionPorPrestamo.has(String(prestamo?.id || ''))) {
-            return false;
-          }
-          return Number(prestamo?.montoMetaOperativaPendiente || 0) > 0;
-        })
-      : null;
-
-    if (prestamoOperativo?.cuotaObjetivo) {
-      v.estadoVisita = null;
-      v.notasVisita = null;
-      v.cuotaObjetivo = prestamoOperativo.cuotaObjetivo;
-      v.cuotaObjetivoId = prestamoOperativo.cuotaObjetivo.id || null;
-      v.cuotaObjetivoPrestamoId = prestamoOperativo.cuotaObjetivo.id || null;
-      v.prestamoObjetivoId = prestamoOperativo.id || null;
-      return;
-    }
-
-    if (objetivo.cuota) {
-      v.estadoVisita = 'reprogramado';
-      v.notasVisita = `Reprogramación aprobada: ${
-        textoDeJson(
-          objetoDeJson(objetivo.reprogramacion?.datosSolicitud).motivo,
-        ) || 'Sin motivo'
-      }`;
-      v.cuotaObjetivo = objetivo.cuota;
-      v.cuotaObjetivoId = objetivo.cuota.id;
-      v.cuotaObjetivoPrestamoId = objetivo.cuota.id;
-      v.prestamoObjetivoId =
-        objetivo.cuota.prestamoId || v.prestamoObjetivoId || null;
-    }
-  });
+  aplicarReprogramacionesAVisitas(visitasDelDia, reprogramacionPorPrestamo);
 
   // Enriquecer visitas con su recaudo individual del día y su estado de visita (ausente)
-  visitasDelDia.forEach((v) => {
-    const cid = v.cliente?.id || v.clienteId || '';
-    v.recaudadoDelDia = pagosPorCliente[cid] || 0;
-
-    if (Number(v.recaudadoDelDia || 0) > 0) {
-      const prestamoId = String(v.prestamoObjetivoId || '');
-      const cuotaPagada =
-        (prestamoId ? cuotaPagadaPorPrestamo.get(prestamoId) : null) ||
-        cuotaPagadaPorCliente.get(String(cid || ''));
-
-      if (cuotaPagada) {
-        v.cuotaObjetivo = cuotaPagada;
-        v.cuotaObjetivoId = cuotaPagada.id;
-        v.cuotaObjetivoPrestamoId = cuotaPagada.id;
-
-        if (Array.isArray(v.prestamos)) {
-          v.prestamos = v.prestamos.map((prestamo) => {
-            if (
-              prestamo?.id === prestamoId ||
-              cuotaPagadaPorPrestamo.get(String(prestamo?.id || ''))?.id ===
-                cuotaPagada.id
-            ) {
-              return { ...prestamo, cuotaObjetivo: cuotaPagada };
-            }
-            return prestamo;
-          });
-        }
-      }
-    }
-
-    const registro = visitasMap.get(cid);
-    if (registro) {
-      const prestamoId = String(v.prestamoObjetivoId || '');
-      const registroPorPrestamo = prestamoId
-        ? visitasMapPorPrestamo.get(`${String(cid || '')}:${prestamoId}`)
-        : null;
-      const estadoCliente = String(registro.estadoVisita || '').toLowerCase();
-      const registroAplicable =
-        registroPorPrestamo || (estadoCliente === 'ausente' ? registro : null);
-      if (!registroAplicable) return;
-
-      v.estadoVisita = registroAplicable.estadoVisita;
-      v.notasVisita = registroAplicable.notas;
-
-      if (
-        String(registroAplicable.estadoVisita || '').toLowerCase() ===
-        'reprogramado'
-      ) {
-        // `?? null` porque `Map.get` devuelve `undefined` cuando no esta, y luego se
-        // compara contra `null`. Con `any` las dos cosas eran iguales; declarado, no.
-        const reprogramacion = prestamoId
-          ? (reprogramacionPorPrestamo.get(prestamoId) ?? null)
-          : null;
-        const cuotaReprogramada = buildCuotaObjetivoDesdeReprogramacion(
-          reprogramacion,
-          prestamoId,
-        );
-        if (cuotaReprogramada) {
-          v.cuotaObjetivo = cuotaReprogramada;
-          v.cuotaObjetivoId = cuotaReprogramada.id;
-          v.cuotaObjetivoPrestamoId = cuotaReprogramada.id;
-          v.prestamoObjetivoId =
-            cuotaReprogramada.prestamoId || v.prestamoObjetivoId || null;
-
-          if (Array.isArray(v.prestamos)) {
-            v.prestamos = v.prestamos.map((prestamo) => {
-              if (prestamo?.id === cuotaReprogramada.prestamoId) {
-                return { ...prestamo, cuotaObjetivo: cuotaReprogramada };
-              }
-              return prestamo;
-            });
-          }
-        }
-      }
-    }
+  enriquecerVisitasDelDia(visitasDelDia, {
+    pagosPorCliente,
+    cuotaPagadaPorPrestamo,
+    cuotaPagadaPorCliente,
+    visitasMap,
+    visitasMapPorPrestamo,
+    reprogramacionPorPrestamo,
   });
 
   // Agregar visitas sintéticas para pagos regularizados cuyo cliente no aparece en visitasDelDia
-  const clientesEnVisitas = new Set(
-    visitasDelDia.map((v) => v.cliente?.id || v.clienteId),
-  );
-
-  const clientesIdsPagoSintetico = [
-    ...new Set(
-      pagosDeHoy
-        .filter(
-          (p) =>
-            p.clienteId &&
-            !clientesEnVisitas.has(p.clienteId) &&
-            p.fechaOperativaRuta === fechaKey &&
-            p.origenGestion === 'CIERRE_PENDIENTE',
-        )
-        .map((p) => p.clienteId)
-        .filter(Boolean),
-    ),
-  ];
-
-  if (clientesIdsPagoSintetico.length > 0) {
-    for (const clienteId of clientesIdsPagoSintetico) {
-      const cliente = datos.clienteRegularizado(clienteId);
-      if (!cliente) continue;
-      const prestamosConPrestamoOperativo = cliente.prestamos.filter((p) =>
-        isPrestamoOperativoRuta(p),
-      );
-      const prestamosOperativos = prestamosConPrestamoOperativo
-        .map((p) => {
-          const cuotaObjetivoBase = resolveCuotaObjetivoOperativa(p, fechaKey);
-          if (!cuotaObjetivoBase) return null;
-          if (
-            !isObligacionOperativaRuta(
-              { prestamo: p, cuota: cuotaObjetivoBase },
-              fechaKey,
-            )
-          )
-            return null;
-          return { prestamo: p, cuotaObjetivoBase };
-        })
-        .filter((entrada): entrada is NonNullable<typeof entrada> =>
-          Boolean(entrada),
-        );
-
-      if (prestamosOperativos.length === 0) continue;
-
-      const prestamosConCuotaObjetivo = prestamosOperativos.map(
-        ({ prestamo, cuotaObjetivoBase }) => {
-          const estadoRevision = getEstadoRevisionOperacion(prestamo);
-          const cuotaObjetivo = {
-            ...cuotaObjetivoBase,
-            montoCuota: Number(
-              cuotaObjetivoBase.montoCuota ?? cuotaObjetivoBase.monto ?? 0,
-            ),
-            montoNominal: Number(
-              cuotaObjetivoBase.montoNominal ??
-                cuotaObjetivoBase.montoCuota ??
-                cuotaObjetivoBase.monto ??
-                0,
-            ),
-            montoPagado: Number(cuotaObjetivoBase.montoPagado ?? 0),
-            saldoExigibleEnFechaOperativa: Math.max(
-              0,
-              Number(
-                cuotaObjetivoBase.saldoExigibleEnFechaOperativa ??
-                  Number(
-                    cuotaObjetivoBase.montoCuota ??
-                      cuotaObjetivoBase.monto ??
-                      0,
-                  ) - Number(cuotaObjetivoBase.montoPagado ?? 0),
-              ),
-            ),
-            fechaEfectiva: getCuotaFechaEfectivaKeyRuta(cuotaObjetivoBase),
-          };
-          return {
-            id: prestamo.id,
-            numeroPrestamo: prestamo.numeroPrestamo,
-            monto: Number(prestamo.monto),
-            saldoPendiente: Number(prestamo.saldoPendiente),
-            frecuenciaPago: prestamo.frecuenciaPago,
-            cantidadCuotas: prestamo.cantidadCuotas,
-            estado: prestamo.estado,
-            // Lo cobrado hoy a ESTE crédito y la fecha de su último
-            // pago. Son los dos únicos datos por los que la pantalla del
-            // cobrador se descargaba el historial completo de pagos: el
-            // primero para el recaudo del día y el segundo para ordenar
-            // las visitas.
-            recaudadoHoy: recaudadoHoyPorPrestamo[prestamo.id] || 0,
-            // Quien lo cobro, para que la pantalla pueda decirlo cuando no
-            // es el cobrador de la ruta.
-            cobradoPor: cobradoPorPorPrestamo[prestamo.id] || null,
-            fechaUltimoPago: fechaUltimoPagoPorPrestamo[prestamo.id] || 0,
-            recaudadoTotal: totalPagadoPorPrestamo[prestamo.id] || 0,
-            estadoAprobacion: estadoRevision.estadoAprobacion,
-            estadoEfectoProvisional: estadoRevision.estadoEfectoProvisional,
-            esProvisional: estadoRevision.esProvisional,
-            esRevertido: estadoRevision.esRevertido,
-            etiquetaRevision: estadoRevision.etiquetaRevision,
-            montoMetaOperativaPendiente:
-              cuotaObjetivo.saldoExigibleEnFechaOperativa,
-            proximaCuota: {
-              id: cuotaObjetivo.id,
-              numeroCuota: cuotaObjetivo.numeroCuota,
-              monto: cuotaObjetivo.montoCuota,
-              montoTotalDeuda: prestamo.cuotas.reduce(
-                (sum, c) => sum + Number(c.monto),
-                0,
-              ),
-              montoNominal: cuotaObjetivo.montoNominal,
-              montoPagado: cuotaObjetivo.montoPagado,
-              saldoExigibleEnFechaOperativa:
-                cuotaObjetivo.saldoExigibleEnFechaOperativa,
-              estado: cuotaObjetivo.estadoActual ?? cuotaObjetivo.estado,
-              fechaVencimiento: cuotaObjetivo.fechaVencimiento,
-              fechaVencimientoProrroga: cuotaObjetivo.fechaVencimientoProrroga,
-              fechaEfectiva: cuotaObjetivo.fechaEfectiva,
-              enProrroga:
-                String(
-                  cuotaObjetivo.estadoActual ?? cuotaObjetivo.estado,
-                ).toUpperCase() === 'PRORROGADA',
-            },
-            registroSintetico: true,
-            origenGestion: 'CIERRE_PENDIENTE',
-            cuotaObjetivo,
-          };
-        },
-      );
-
-      // Igual que en el bloque gemelo de más arriba: esta es una primera
-      // elección, y la priorización por saldo exigible ocurre después, en la
-      // pasada que busca `montoMetaOperativaPendiente > 0`. Aquí había un `find`
-      // por `puedePagar || puedeReprogramar` que no acertaba nunca, porque este
-      // objeto no lleva esas dos claves.
-      const prestamoObjetivo =
-        prestamosConCuotaObjetivo.find((p) => p.cuotaObjetivo) || null;
-
-      const clienteCuotaObjetivo = prestamoObjetivo?.cuotaObjetivo || null;
-      const prestamoObjetivoId = prestamoObjetivo?.id || null;
-      const cuotaObjetivoId = clienteCuotaObjetivo?.id || null;
-
-      visitasDelDia.push({
-        asignacionId: null,
-        ordenVisita: 9999,
-        cliente: {
-          id: cliente.id,
-          codigo: cliente.codigo,
-          dni: cliente.dni,
-          nombres: cliente.nombres,
-          apellidos: cliente.apellidos,
-          telefono: cliente.telefono,
-          direccion: cliente.direccion,
-          nivelRiesgo: cliente.nivelRiesgo,
-          prestamosActivos: prestamosOperativos.length,
-        },
-        prestamos: prestamosConCuotaObjetivo,
-        cuotaObjetivo: clienteCuotaObjetivo,
-        prestamoObjetivoId,
-        cuotaObjetivoId,
-        // Deprecado: mantener para compatibilidad temporal
-        cuotaObjetivoPrestamoId: cuotaObjetivoId,
-        registroSintetico: true,
-        origenGestion: 'CIERRE_PENDIENTE',
-        recaudadoDelDia: pagosPorCliente[cliente.id] || 0,
-        estadoVisita: null,
-        notasVisita: null,
-      });
-    }
-  }
+  agregarVisitasCierrePendiente(visitasDelDia, datos, fechaKey, indices);
 
   // Quitar los saldados sin gestion real: si se quedaran, sumarian a la meta
   // de la ruta un cobro que no existe. La regla esta en
@@ -1338,12 +497,21 @@ function buildCuotaObjetivoDesdeReprogramacion(
   };
 }
 
+type CuotaOperativaONula = CuotaOperativa | null;
+type MontoONulo = Prisma.Decimal | number | null;
+
+type EstadoGestionProyectada =
+  | 'PAGO_REGISTRADO'
+  | 'AUSENTE'
+  | 'REPROGRAMADO'
+  | 'PENDIENTE';
+
 export function resolveEstadoGestionCierrePendiente(
   v: {
     estadoVisita?: string | null;
-    recaudadoDelDia?: Prisma.Decimal | number | null;
+    recaudadoDelDia?: MontoONulo;
   } | null,
-): 'PAGO_REGISTRADO' | 'AUSENTE' | 'REPROGRAMADO' | 'PENDIENTE' {
+): EstadoGestionProyectada {
   const estadoVisita = String(v?.estadoVisita || '').toLowerCase();
   const recaudado = Number(v?.recaudadoDelDia || 0);
 
@@ -1450,17 +618,17 @@ function resolveEstadoGestionPrestamo(
     prestamos?: unknown[] | null;
     prestamoObjetivoId?: string | null;
     cuotaObjetivoPrestamoId?: string | null;
-    recaudadoDelDia?: Prisma.Decimal | number | null;
+    recaudadoDelDia?: MontoONulo;
   } | null,
   prestamo: {
     id?: string;
     estadoGestion?: string | null;
     estadoVisita?: string | null;
-    proximaCuota?: CuotaOperativa | null;
-    recaudadoDelDia?: Prisma.Decimal | number | null;
-    recaudadoHoy?: Prisma.Decimal | number | null;
+    proximaCuota?: CuotaOperativaONula;
+    recaudadoDelDia?: MontoONulo;
+    recaudadoHoy?: MontoONulo;
   } | null,
-): 'PAGO_REGISTRADO' | 'AUSENTE' | 'REPROGRAMADO' | 'PENDIENTE' {
+): EstadoGestionProyectada {
   const estadoPrestamo = normalizeGestionValue(
     prestamo?.estadoGestion ||
       prestamo?.estadoVisita ||
@@ -1489,7 +657,7 @@ function resolveEstadoGestionPrestamo(
       0,
   );
 
-  const estadosPago = [
+  const estadosPago = new Set([
     'pagado',
     'pago',
     'pago_registrado',
@@ -1497,12 +665,12 @@ function resolveEstadoGestionPrestamo(
     'cobrado',
     'cobranza',
     'gestionado',
-  ];
+  ]);
 
   if (
     recaudadoPrestamo > 0 ||
-    estadosPago.includes(estadoPrestamo) ||
-    estadosPago.includes(estadoVisita)
+    estadosPago.has(estadoPrestamo) ||
+    estadosPago.has(estadoVisita)
   ) {
     return 'PAGO_REGISTRADO';
   }
@@ -1511,16 +679,16 @@ function resolveEstadoGestionPrestamo(
     return 'AUSENTE';
   }
 
-  const estadosReprogramado = [
+  const estadosReprogramado = new Set([
     'reprogramado',
     'reprogramada',
     'reprogramacion',
     'reprogramacion de pago',
-  ];
+  ]);
 
   if (
-    estadosReprogramado.includes(estadoPrestamo) ||
-    estadosReprogramado.includes(estadoVisita)
+    estadosReprogramado.has(estadoPrestamo) ||
+    estadosReprogramado.has(estadoVisita)
   ) {
     return 'REPROGRAMADO';
   }
@@ -1567,20 +735,39 @@ function computeCuotaObjetivo(prestamo: PrestamoOperativo, fechaKey: string) {
     return ak.localeCompare(bk);
   });
 
+  const { cuotaObjetivo, cuotasVencidasPendientes } = elegirCuotaObjetivo(
+    sortedCuotas,
+    fechaKey,
+  );
+
+  if (!cuotaObjetivo) return null;
+
+  return describirCuotaObjetivo(
+    cuotaObjetivo,
+    cuotasVencidasPendientes,
+    fechaKey,
+  );
+}
+
+/**
+ * Elige la cuota que representa al crédito y separa las vencidas impagas,
+ * que alimentan `montoMoraAcumulada`.
+ */
+function elegirCuotaObjetivo(
+  sortedCuotas: CuotaOperativa[],
+  fechaKey: string,
+) {
   const cuotasHastaFecha = sortedCuotas.filter((cuota) => {
     return getCuotaFechaEfectivaKeyRuta(cuota) <= fechaKey;
   });
 
   const cuotaNoPagadaVencida = cuotasHastaFecha.find((cuota) => {
-    return !['PAGADA', 'PAGADO', 'ANULADA', 'ANULADO'].includes(
+    return !CUOTA_ESTADOS_TERMINALES.includes(
       String(cuota.estado || '').toUpperCase(),
     );
   });
 
-  const cuotaPagadaHistorica =
-    cuotasHastaFecha.length > 0
-      ? cuotasHastaFecha[cuotasHastaFecha.length - 1]
-      : null;
+  const cuotaPagadaHistorica = cuotasHastaFecha.at(-1) ?? null;
 
   const cuotaFutura = sortedCuotas.find((cuota) => {
     return getCuotaFechaEfectivaKeyRuta(cuota) > fechaKey;
@@ -1589,14 +776,27 @@ function computeCuotaObjetivo(prestamo: PrestamoOperativo, fechaKey: string) {
   const cuotaObjetivo =
     cuotaNoPagadaVencida || cuotaPagadaHistorica || cuotaFutura || null;
 
-  if (!cuotaObjetivo) return null;
+  const cuotasVencidasPendientes = sortedCuotas.filter((cuota) => {
+    const estadoCuota = String(cuota?.estado || '').toUpperCase();
+    if (CUOTA_ESTADOS_TERMINALES.includes(estadoCuota)) {
+      return false;
+    }
 
+    return getCuotaFechaEfectivaKeyRuta(cuota) <= fechaKey;
+  });
+
+  return { cuotaObjetivo, cuotasVencidasPendientes };
+}
+
+function describirCuotaObjetivo(
+  cuotaObjetivo: CuotaOperativa,
+  cuotasVencidasPendientes: CuotaOperativa[],
+  fechaKey: string,
+) {
   const estado = String(cuotaObjetivo.estado || '').toUpperCase();
-  const estadoTerminal = ['PAGADA', 'PAGADO', 'ANULADA', 'ANULADO'].includes(
-    estado,
-  );
-  const pagada = ['PAGADA', 'PAGADO'].includes(estado);
-  const anulada = ['ANULADA', 'ANULADO'].includes(estado);
+  const estadoTerminal = CUOTA_ESTADOS_TERMINALES.includes(estado);
+  const pagada = CUOTA_ESTADOS_PAGADA.includes(estado);
+  const anulada = CUOTA_ESTADOS_ANULADA.includes(estado);
 
   const fechaEfectivaKey = getCuotaFechaEfectivaKeyRuta(cuotaObjetivo);
   const esCuotaFuturaEnFechaOperativa = fechaEfectivaKey > fechaKey;
@@ -1604,14 +804,6 @@ function computeCuotaObjetivo(prestamo: PrestamoOperativo, fechaKey: string) {
 
   const montoCuota = Number(cuotaObjetivo.monto || 0);
   const montoPagado = Number(cuotaObjetivo.montoPagado || 0);
-  const cuotasVencidasPendientes = sortedCuotas.filter((cuota) => {
-    const estadoCuota = String(cuota?.estado || '').toUpperCase();
-    if (['PAGADA', 'PAGADO', 'ANULADA', 'ANULADO'].includes(estadoCuota)) {
-      return false;
-    }
-
-    return getCuotaFechaEfectivaKeyRuta(cuota) <= fechaKey;
-  });
   const montoMoraAcumulada = cuotasVencidasPendientes.reduce(
     (sum: number, cuota) =>
       sum +
@@ -1627,23 +819,17 @@ function computeCuotaObjetivo(prestamo: PrestamoOperativo, fechaKey: string) {
   const puedePagar = saldoExigibleEnFechaOperativa > 0;
   const puedeReprogramar = !estadoTerminal && !esCuotaFuturaEnFechaOperativa;
 
-  const motivoBloqueoPago = pagada
-    ? 'La cuota objetivo ya está pagada.'
-    : anulada
-      ? 'La cuota objetivo está anulada.'
-      : esCuotaFuturaEnFechaOperativa
-        ? 'La cuota encontrada es futura para esta jornada.'
-        : saldoCuota <= 0
-          ? 'La cuota no tiene saldo pendiente.'
-          : null;
-
-  const motivoBloqueoReprogramacion = pagada
-    ? 'La cuota objetivo ya está pagada.'
-    : anulada
-      ? 'La cuota objetivo está anulada.'
-      : esCuotaFuturaEnFechaOperativa
-        ? 'No se recomienda reprogramar una cuota futura desde una jornada pasada.'
-        : null;
+  const { pago: motivoBloqueoPago, reprogramacion: motivoBloqueoReprogramacion } =
+    motivosBloqueoCuota({
+      yaPagada: pagada,
+      anulada,
+      esFutura: esCuotaFuturaEnFechaOperativa,
+      mensajeFuturaPago: 'La cuota encontrada es futura para esta jornada.',
+      mensajeFuturaReprogramacion:
+        'No se recomienda reprogramar una cuota futura desde una jornada pasada.',
+      mensajeSinSaldo:
+        saldoCuota <= 0 ? 'La cuota no tiene saldo pendiente.' : null,
+    });
 
   return {
     id: cuotaObjetivo.id,
@@ -1667,4 +853,1185 @@ function computeCuotaObjetivo(prestamo: PrestamoOperativo, fechaKey: string) {
     motivoBloqueoPago,
     motivoBloqueoReprogramacion,
   };
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// Fases de `proyectarVisitas`, extraídas para que cada una tenga un solo
+// motivo de cambio. El orden de las llamadas dentro de `proyectarVisitas`
+// es el mismo que tenía el cuerpo original: índices → visitas del día →
+// reprogramaciones → recaudo → enriquecimiento → sintéticas → respuesta.
+// ════════════════════════════════════════════════════════════════════════
+
+type PagoDeLaJornada = DatosVisitas['pagosDeHoy'][number];
+type ResumenPagosPorPrestamo =
+  DatosVisitas['resumenPagosPorPrestamo'][number];
+type ReprogramacionDeJornada =
+  DatosVisitas['reprogramacionesJornada'][number];
+type RegistroVisitaDeLaJornada = DatosVisitas['registrosVisitas'][number];
+type AsignacionDeLaJornada = DatosVisitas['asignaciones'][number];
+type ClienteDeLaJornada = AsignacionDeLaJornada['cliente'];
+type PrestamoDeLaJornada = NonNullable<
+  ClienteDeLaJornada['prestamos']
+>[number];
+type ClienteCierrePendiente = NonNullable<
+  ReturnType<DatosVisitas['clienteRegularizado']>
+>;
+type PrestamoCierrePendiente = ClienteCierrePendiente['prestamos'][number];
+type CuotaReprogramada = NonNullable<
+  ReturnType<typeof buildCuotaObjetivoDesdeReprogramacion>
+>;
+type CuotaObjetivoDePago = NonNullable<
+  ReturnType<typeof cuotaObjetivoDesdePago>
+>;
+type IndicesDeLaJornada = ReturnType<typeof indicesDePagosDelDia>;
+
+const CUOTA_ESTADOS_PAGADA = ['PAGADA', 'PAGADO'];
+const CUOTA_ESTADOS_ANULADA = ['ANULADO', 'ANULADA'];
+const CUOTA_ESTADOS_TERMINALES = [
+  'PAGADA',
+  'PAGADO',
+  'ANULADA',
+  'ANULADO',
+];
+
+/**
+ * Los índices que las distintas fases de la proyección consultan una y otra
+ * vez: lo pagado por cliente y por crédito, quién cobró cada crédito y el
+ * último pago y total histórico por crédito.
+ */
+function indicesDePagosDelDia(
+  pagosDeHoy: PagoDeLaJornada[],
+  resumenPagosPorPrestamo: ResumenPagosPorPrestamo[],
+) {
+  // Mapear pagos por cliente para asignar a visitas
+  const pagosPorCliente: Record<string, number> = {};
+  pagosDeHoy.forEach((p) => {
+    pagosPorCliente[p.clienteId] =
+      (pagosPorCliente[p.clienteId] || 0) + Number(p.montoTotal || 0);
+  });
+
+  /**
+   * Lo mismo pero por CRÉDITO, que es como lo necesita la pantalla.
+   *
+   * El agrupado de arriba es por cliente, y la pantalla del cobrador trabaja
+   * por obligación: un cliente puede tener dos créditos en la misma ruta y
+   * haber pagado solo uno.
+   *
+   * Por eso el frontend se descargaba el historial COMPLETO de pagos y
+   * rehacía esta cuenta en el navegador. Medido al entrar como cobrador con
+   * 64.088 pagos en la base: 5.918 KB en 52 peticiones, de las cuales 26 eran
+   * `/payments?page=N&limit=200` —`obtenerPagos({ limit: 5000 })` pide al
+   * servidor de 200 en 200—. En el teléfono del cobrador, con datos móviles,
+   * eso es el historial entero de la financiera cada vez que abre la app.
+   *
+   * Los pagos de hoy de esta ruta ya estaban cargados aquí (`pagosDeHoy`,
+   * con los filtros correctos, incluido el caso del cierre pendiente): esto
+   * solo los agrupa de otra forma. No añade ninguna consulta.
+   */
+  const recaudadoHoyPorPrestamo: Record<string, number> = {};
+  pagosDeHoy.forEach((p) => {
+    if (!p.prestamoId) return;
+    recaudadoHoyPorPrestamo[p.prestamoId] =
+      (recaudadoHoyPorPrestamo[p.prestamoId] || 0) + Number(p.montoTotal || 0);
+  });
+
+  /**
+   * Quien cobro hoy cada credito.
+   *
+   * Se queda con el ULTIMO pago del dia: si hubo varios, el que cierra la
+   * visita es el que se cuenta en pantalla.
+   */
+  const cobradoPorPorPrestamo: Record<
+    string,
+    { id: string; nombre: string; rol: string }
+  > = {};
+  pagosDeHoy.forEach((p) => {
+    if (!p.prestamoId) return;
+
+    /*
+     * El pago que recibio la oficina.
+     *
+     * Su `cobradorId` es el cobrador de la RUTA —se fuerza asi para que el
+     * recaudo y la meta lo cuenten, que el cliente pago su cuota— de modo
+     * que por ese campo no se distingue de un cobro en la calle, y la
+     * tarjeta se quedaba muda: el cobrador veia al cliente pagado sin saber
+     * que el dinero esta en CAJA-OFICINA y no lo tiene que pedir.
+     *
+     * `OFICINA` no es el id de ningun usuario: es un centinela para que
+     * `cobradoPorOtro` —que compara contra `visita.cobradorId`— se active.
+     * El id real de quien registro queda en la `Transaccion`
+     * (`creadoPorId`), que es donde se audita.
+     */
+    if (String(p.origenGestion || '').toUpperCase() === ORIGEN_OFICINA) {
+      cobradoPorPorPrestamo[p.prestamoId] = {
+        id: ORIGEN_OFICINA,
+        nombre: 'la oficina',
+        rol: ORIGEN_OFICINA,
+      };
+      return;
+    }
+
+    if (!p.cobrador) return;
+    const nombre =
+      `${p.cobrador.nombres || ''} ${p.cobrador.apellidos || ''}`.trim();
+    if (!nombre) return;
+    cobradoPorPorPrestamo[p.prestamoId] = {
+      id: p.cobrador.id,
+      nombre,
+      rol: String(p.cobrador.rol || ''),
+    };
+  });
+
+  const fechaUltimoPagoPorPrestamo: Record<string, number> = {};
+  const totalPagadoPorPrestamo: Record<string, number> = {};
+  for (const fila of resumenPagosPorPrestamo) {
+    const t = new Date(fila.ultimoPago).getTime();
+    if (!Number.isNaN(t)) fechaUltimoPagoPorPrestamo[fila.prestamoId] = t;
+    totalPagadoPorPrestamo[fila.prestamoId] = Number(fila.totalPagado || 0);
+  }
+
+  return {
+    pagosPorCliente,
+    recaudadoHoyPorPrestamo,
+    cobradoPorPorPrestamo,
+    fechaUltimoPagoPorPrestamo,
+    totalPagadoPorPrestamo,
+  };
+}
+
+/**
+ * Las visitas del día que salen de las asignaciones de la ruta: una por
+ * cliente, con sus créditos operativos y la cuota objetivo de cada uno.
+ */
+function construirVisitasDesdeAsignaciones(
+  asignaciones: AsignacionDeLaJornada[],
+  fechaKey: string,
+  datos: DatosVisitas,
+  indices: IndicesDeLaJornada,
+): VisitaDelDia[] {
+  const visitasDelDia: VisitaDelDia[] = [];
+  const clientesProcesados = new Set<string>();
+
+  for (const asignacion of asignaciones) {
+    const cliente = asignacion.cliente;
+
+    // Si el cliente ya fue agregado a la lista de hoy (evitar duplicados por múltiples asignaciones)
+    if (clientesProcesados.has(cliente.id)) continue;
+
+    const visita = construirVisitaDesdeAsignacion(
+      asignacion,
+      fechaKey,
+      datos,
+      indices,
+    );
+    if (!visita) continue;
+
+    visitasDelDia.push(visita);
+    clientesProcesados.add(cliente.id);
+  }
+
+  return visitasDelDia;
+}
+
+function construirVisitaDesdeAsignacion(
+  asignacion: AsignacionDeLaJornada,
+  fechaKey: string,
+  datos: DatosVisitas,
+  indices: IndicesDeLaJornada,
+): VisitaDelDia | null {
+  const cliente = asignacion.cliente;
+
+  // Step 0: Check if this client has any payment today
+  const tienePagoHoy = Number(indices.pagosPorCliente[cliente.id] || 0) > 0;
+
+  // Step 1: Get prestamos that are operationally valid OR are paid but have a payment today
+  const prestamosConPrestamoOperativo = prestamosOperativosDelCliente(
+    cliente.prestamos ?? [],
+    tienePagoHoy,
+  );
+
+  // Step 2: For each prestamo, resolve cuota objetivo and validate obligacion operativa
+  const prestamosOperativos = prestamosConPrestamoOperativo
+    .map((prestamo) => resolverPrestamoOperativo(prestamo, fechaKey, tienePagoHoy))
+    .filter((entrada): entrada is NonNullable<typeof entrada> =>
+      Boolean(entrada),
+    );
+
+  // Step 3: If no operational prestamos AND no payment today, don't add to visitas
+  if (prestamosOperativos.length === 0 && !tienePagoHoy) return null;
+
+  const prestamosConCuotaObjetivo = prestamosOperativos.map(
+    ({ prestamo, cuotaObjetivoBase }) => {
+      /*
+       * El total de la deuda del crédito.
+       *
+       * Cuando las cuotas vienen acotadas por fecha -el camino del
+       * LISTADO, ver `cuotasHastaLaFecha`-, sumar el arreglo daría MENOS
+       * de lo que el cliente debe, porque faltan las cuotas futuras. En
+       * ese caso la cifra sale del `SUM` de la base, que es exacta. En el
+       * camino del cobrador, que trae todas las cuotas, no hay mapa y se
+       * suma el arreglo como siempre.
+       */
+      const montoTotalCuotas =
+        datos.totalCuotasPorPrestamo?.get(prestamo.id) ??
+        prestamo.cuotas.reduce((sum, c) => sum + Number(c.monto), 0);
+      return prestamoConCuotaObjetivo({
+        prestamo,
+        cuotaObjetivoBase,
+        estadoRevision: getEstadoRevisionOperacion(prestamo),
+        recaudadoHoy: indices.recaudadoHoyPorPrestamo[prestamo.id] || 0,
+        cobradoPor: indices.cobradoPorPorPrestamo[prestamo.id] || null,
+        fechaUltimoPago: indices.fechaUltimoPagoPorPrestamo[prestamo.id] || 0,
+        recaudadoTotal: indices.totalPagadoPorPrestamo[prestamo.id] || 0,
+        montoTotalCuotas,
+      });
+    },
+  );
+
+  // Una primera elección: el primer préstamo con cuotaObjetivo.
+  //
+  // Aquí no se prioriza por pagable/reprogramable, y no hace falta: la
+  // priorización SÍ ocurre, más abajo. La pasada que reasigna el objetivo
+  // busca `montoMetaOperativaPendiente > 0`, que se rellena desde
+  // `cuotaObjetivo.saldoExigibleEnFechaOperativa`, y eso es exactamente
+  // `puedePagar || puedeReprogramar`: las dos banderas exigen ese mismo
+  // saldo mayor que cero. Si lo encuentra, sobrescribe `prestamoObjetivoId`.
+  //
+  // Antes había aquí un `find` que buscaba `puedePagar || puedeReprogramar`
+  // en este objeto, que no lleva esas dos claves, así que no acertaba nunca
+  // y el resultado salía siempre del segundo `find`. Era redundante además
+  // de muerto. Lo fija la prueba "se elige el credito que todavia debe".
+  const prestamoObjetivo =
+    prestamosConCuotaObjetivo.find((p) => p.cuotaObjetivo) || null;
+
+  const clienteCuotaObjetivo = prestamoObjetivo?.cuotaObjetivo || null;
+  const prestamoObjetivoId = prestamoObjetivo?.id || null;
+  const cuotaObjetivoId = clienteCuotaObjetivo?.id || null;
+
+  return {
+    asignacionId: asignacion.id,
+    ordenVisita: asignacion.ordenVisita,
+    cliente: {
+      id: cliente.id,
+      codigo: cliente.codigo,
+      dni: cliente.dni,
+      nombres: cliente.nombres,
+      apellidos: cliente.apellidos,
+      telefono: cliente.telefono,
+      direccion: cliente.direccion,
+      nivelRiesgo: cliente.nivelRiesgo,
+      prestamosActivos: prestamosOperativos.length,
+    },
+    prestamos: prestamosConCuotaObjetivo,
+    cuotaObjetivo: clienteCuotaObjetivo,
+    prestamoObjetivoId,
+    cuotaObjetivoId,
+    // Deprecado: mantener para compatibilidad temporal
+    cuotaObjetivoPrestamoId: cuotaObjetivoId,
+  };
+}
+
+function prestamosOperativosDelCliente(
+  prestamos: PrestamoDeLaJornada[],
+  tienePagoHoy: boolean,
+) {
+  const operativos = prestamos.filter((prestamo) =>
+    isPrestamoOperativoRuta(prestamo),
+  );
+
+  // Si el cliente pagó hoy, incluir también sus préstamos ya pagados
+  if (!tienePagoHoy) return operativos;
+
+  const prestamosPagados = prestamos.filter(
+    (prestamo) =>
+      normalizeUpper(prestamo?.estado) === 'PAGADO' &&
+      !operativos.some((p) => p.id === prestamo.id),
+  );
+  return [...operativos, ...prestamosPagados];
+}
+
+function resolverPrestamoOperativo(
+  prestamo: PrestamoDeLaJornada,
+  fechaKey: string,
+  tienePagoHoy: boolean,
+): { prestamo: PrestamoDeLaJornada; cuotaObjetivoBase: CuotaOperativa } | null {
+  const cuotaObjetivoBase = cuotaObjetivoBaseOperativa(prestamo, fechaKey);
+  if (!cuotaObjetivoBase) return null;
+
+  const esValida =
+    isObligacionOperativaRuta(
+      { prestamo, cuota: cuotaObjetivoBase },
+      fechaKey,
+    ) ||
+    (tienePagoHoy && normalizeUpper(prestamo?.estado) === 'PAGADO');
+
+  if (!esValida) return null;
+
+  return { prestamo, cuotaObjetivoBase };
+}
+
+function cuotaObjetivoBaseOperativa(
+  prestamo: PrestamoDeLaJornada,
+  fechaKey: string,
+): CuotaOperativaONula {
+  // Se declara el tipo para que las dos ramas del `||` no formen una
+  // union: la de la izquierda ya es `CuotaOperativa` y la de la derecha es
+  // la cuota tal como la trae Prisma. Sin esto, leer abajo los campos que
+  // estas reglas manejan (`montoCuota`, `montoNominal`,
+  // `saldoExigibleEnFechaOperativa`) no compilaba, y era lo que tapaba el
+  // `as any` de mas abajo.
+  const resuelta = resolveCuotaObjetivoOperativa(prestamo, fechaKey);
+  if (resuelta) return resuelta;
+
+  const cuotas = prestamo.cuotas ?? [];
+  if (cuotas.length === 0) return null;
+
+  return (
+    [...cuotas]
+      .sort((a, b) =>
+        getCuotaFechaEfectivaKeyRuta(a).localeCompare(
+          getCuotaFechaEfectivaKeyRuta(b),
+        ),
+      )
+      .find(
+        (c) =>
+          getCuotaFechaEfectivaKeyRuta(c) <= fechaKey &&
+          !CUOTA_ESTADOS_ANULADA.includes(
+            // `estadoActual` no existe en la cuota de Prisma, asi
+            // que el `|| c.estadoActual` que habia aqui nunca entraba.
+            normalizeUpper(c.estado),
+          ),
+      ) ?? null
+  );
+}
+
+function indexarRegistrosVisita(registrosVisitas: RegistroVisitaDeLaJornada[]) {
+  const visitasMap = new Map(registrosVisitas.map((r) => [r.clienteId, r]));
+  // El tipo del valor se DERIVA de la consulta que lo llena, igual que `visitasMap`
+  // de la linea de arriba, que ya lo inferia por construirse con datos.
+  const visitasMapPorPrestamo = new Map<string, RegistroVisitaDeLaJornada>();
+  registrosVisitas.forEach((registro) => {
+    const clienteId = String(registro?.clienteId || '');
+    const prestamoId = String(registro?.prestamoId || '');
+    if (clienteId && prestamoId) {
+      visitasMapPorPrestamo.set(`${clienteId}:${prestamoId}`, registro);
+    }
+  });
+  return { visitasMap, visitasMapPorPrestamo };
+}
+
+function indexarReprogramacionesJornada(
+  reprogramacionesJornada: ReprogramacionDeJornada[],
+  asignaciones: AsignacionDeLaJornada[],
+  fechaKey: string,
+) {
+  const clientesRutaIds = new Set(
+    asignaciones.map((a) => a?.cliente?.id || a?.clienteId).filter(Boolean),
+  );
+
+  // El tipo del valor se DERIVA de la consulta que lo llena, con
+  // `(typeof reprogramacionesJornada)[number]`. Era `Map<string, any>`, y de ahi salia
+  // el `any` de las dos variables del objetivo mas abajo.
+  const reprogramacionPorPrestamo = new Map<string, ReprogramacionDeJornada>();
+
+  reprogramacionesJornada.forEach((aprobacion) => {
+    const datos = objetoDeJson(aprobacion?.datosSolicitud);
+    const clienteId = textoDeJson(datos.clienteId) ?? '';
+    const fechaGestion =
+      textoDeJson(datos.fechaOperativaRuta) ??
+      textoDeJson(datos.fechaGestionOriginal) ??
+      '';
+
+    if (
+      !clienteId ||
+      !clientesRutaIds.has(clienteId) ||
+      fechaGestion !== fechaKey
+    ) {
+      return;
+    }
+
+    const prestamoId = resolverPrestamoIdDeReprogramacion(
+      aprobacion,
+      asignaciones,
+    );
+
+    if (prestamoId && !reprogramacionPorPrestamo.has(prestamoId)) {
+      reprogramacionPorPrestamo.set(prestamoId, aprobacion);
+    }
+  });
+
+  return reprogramacionPorPrestamo;
+}
+
+function resolverPrestamoIdDeReprogramacion(
+  aprobacion: ReprogramacionDeJornada | null,
+  asignaciones: AsignacionDeLaJornada[],
+): string | null {
+  const datos = objetoDeJson(aprobacion?.datosSolicitud);
+
+  const prestamoIdDirecto = (textoDeJson(datos.prestamoId) ?? '').trim();
+  if (prestamoIdDirecto) return prestamoIdDirecto;
+
+  const cuotaId = (
+    textoDeJson(datos.cuotaId) ||
+    aprobacion?.referenciaId ||
+    ''
+  ).trim();
+  if (!cuotaId) return null;
+
+  for (const asignacion of asignaciones) {
+    const prestamos = asignacion?.cliente?.prestamos || [];
+
+    for (const prestamo of prestamos) {
+      const cuotas = prestamo?.cuotas || [];
+
+      const pertenece = cuotas.some(
+        (cuota) => String(cuota?.id || '') === cuotaId,
+      );
+
+      if (pertenece) {
+        return String(prestamo.id);
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Las visitas sintéticas de reprogramaciones aprobadas cuyo cliente no
+ * aparece entre las visitas del día por la vía normal.
+ */
+function agregarVisitasReprogramadas(
+  visitasDelDia: VisitaDelDia[],
+  reprogramacionPorPrestamo: Map<string, ReprogramacionDeJornada>,
+  asignaciones: AsignacionDeLaJornada[],
+  pagosPorCliente: Record<string, number>,
+) {
+  const clientesEnVisitasIniciales = new Set(
+    visitasDelDia.map((v) => v?.cliente?.id || v?.clienteId),
+  );
+
+  for (const [
+    prestamoId,
+    reprogramacion,
+  ] of reprogramacionPorPrestamo.entries()) {
+    const nueva = construirVisitaReprogramada(
+      visitasDelDia,
+      clientesEnVisitasIniciales,
+      prestamoId,
+      reprogramacion,
+      asignaciones,
+      pagosPorCliente,
+    );
+    if (!nueva) continue;
+
+    visitasDelDia.push(nueva.visita);
+    clientesEnVisitasIniciales.add(nueva.clienteId);
+  }
+}
+
+function construirVisitaReprogramada(
+  visitasDelDia: VisitaDelDia[],
+  clientesEnVisitas: Set<unknown>,
+  prestamoId: string,
+  reprogramacion: ReprogramacionDeJornada,
+  asignaciones: AsignacionDeLaJornada[],
+  pagosPorCliente: Record<string, number>,
+): { visita: VisitaDelDia; clienteId: string } | null {
+  const cuotaReprogramada = buildCuotaObjetivoDesdeReprogramacion(
+    reprogramacion,
+    prestamoId,
+  );
+  if (!cuotaReprogramada) return null;
+
+  const datosReprogramacion = objetoDeJson(reprogramacion?.datosSolicitud);
+  const clienteId = textoDeJson(datosReprogramacion.clienteId) ?? '';
+  if (!clienteId || !prestamoId) return null;
+
+  const clienteTieneVisita = visitasDelDia.some((v) => {
+    if (String(v?.cliente?.id || v?.clienteId || '') !== clienteId)
+      return false;
+    return (v?.prestamos || []).some(
+      (p) => String(p?.id || '') === prestamoId,
+    );
+  });
+
+  if (clienteTieneVisita) return null;
+
+  const asignacion = asignaciones.find(
+    (a) => String(a?.cliente?.id || a?.clienteId || '') === clienteId,
+  );
+  const cliente = asignacion?.cliente;
+  if (!cliente) return null;
+
+  const clienteTienePagoHoy = Number(pagosPorCliente[cliente.id] || 0) > 0;
+  const prestamosOperativosReprogramacion = (cliente.prestamos || []).filter(
+    (prestamo) =>
+      isPrestamoOperativoRuta(prestamo) ||
+      (clienteTienePagoHoy && normalizeUpper(prestamo?.estado) === 'PAGADO'),
+  );
+  const prestamosConCuotaObjetivoReprogramacion =
+    prestamosOperativosReprogramacion.map((p) =>
+      prestamoReprogramadoEnVista(p, prestamoId, cuotaReprogramada),
+    );
+
+  return {
+    clienteId,
+    visita: {
+      asignacionId: asignacion.id,
+      ordenVisita: asignacion.ordenVisita,
+      cliente: {
+        id: cliente.id,
+        codigo: cliente.codigo,
+        dni: cliente.dni,
+        nombres: cliente.nombres,
+        apellidos: cliente.apellidos,
+        telefono: cliente.telefono,
+        direccion: cliente.direccion,
+        nivelRiesgo: cliente.nivelRiesgo,
+        prestamosActivos: prestamosOperativosReprogramacion.length,
+      },
+      prestamos: prestamosConCuotaObjetivoReprogramacion,
+      cuotaObjetivo: cuotaReprogramada,
+      prestamoObjetivoId: prestamoId || null,
+      cuotaObjetivoId: cuotaReprogramada.id,
+      cuotaObjetivoPrestamoId: cuotaReprogramada.id,
+      registroSintetico: true,
+      origenGestion: 'REPROGRAMACION',
+      recaudadoDelDia: pagosPorCliente[cliente.id] || 0,
+      estadoVisita: 'reprogramado',
+      notasVisita: `Reprogramación aprobada: ${
+        textoDeJson(objetoDeJson(reprogramacion?.datosSolicitud).motivo) ||
+        'Sin motivo'
+      }`,
+    },
+  };
+}
+
+function prestamoReprogramadoEnVista(
+  p: PrestamoDeLaJornada,
+  prestamoId: string,
+  cuotaReprogramada: CuotaReprogramada,
+) {
+  const estadoRevision = getEstadoRevisionOperacion(p);
+  const isObjetivo = String(p?.id || '') === prestamoId;
+  return {
+    id: p.id,
+    numeroPrestamo: p.numeroPrestamo,
+    monto: Number(p.monto || 0),
+    saldoPendiente: Number(p.saldoPendiente || 0),
+    frecuenciaPago: p.frecuenciaPago,
+    cantidadCuotas: p.cantidadCuotas,
+    estado: p.estado,
+    estadoAprobacion: estadoRevision.estadoAprobacion,
+    estadoEfectivoProvisional: estadoRevision.estadoEfectoProvisional,
+    esProvisional: estadoRevision.esProvisional,
+    esRevertido: estadoRevision.esRevertido,
+    etiquetaRevision: estadoRevision.etiquetaRevision,
+    montoMetaOperativaPendiente: isObjetivo ? 0 : undefined,
+    proximaCuota: isObjetivo
+      ? {
+          id: cuotaReprogramada.id,
+          numeroCuota: cuotaReprogramada.numeroCuota,
+          fechaVencimiento: cuotaReprogramada.fechaVencimiento,
+          monto: cuotaReprogramada.montoCuota,
+          montoTotalDeuda: cuotaReprogramada.montoCuota,
+          montoNominal: 0,
+          estado: 'REPROGRAMADA',
+        }
+      : null,
+    cuotaObjetivo: isObjetivo ? cuotaReprogramada : null,
+  };
+}
+
+/**
+ * Separa el recaudo del día en sus tres cortes: contable (pagos con fecha
+ * del día), regularizado (pagos de jornadas viejas aplicados a esta fecha
+ * operativa) y operativo (la unión de los dos).
+ */
+function clasificarRecaudoDelDia(
+  pagosDeHoy: PagoDeLaJornada[],
+  fechaKey: string,
+  fInicio: Date,
+  fFin: Date,
+) {
+  // El tipo se deriva del arreglo que los alimenta en vez de escribirse a mano:
+  // si la consulta deja de traer un campo, el compilador lo dice aqui.
+  const esPagoEnRango = (p: PagoDeLaJornada) => {
+    const fechaPago = new Date(p.fechaPago);
+    return fechaPago >= fInicio && fechaPago <= fFin;
+  };
+
+  const esRegularizadoParaJornada = (p: PagoDeLaJornada) => {
+    return (
+      p.fechaOperativaRuta === fechaKey &&
+      p.origenGestion === 'CIERRE_PENDIENTE'
+    );
+  };
+
+  const suma = (pagos: PagoDeLaJornada[]) =>
+    pagos.reduce((sum, p) => sum + Number(p.montoTotal || 0), 0);
+
+  const pagosContables = pagosDeHoy.filter(esPagoEnRango);
+  const pagosRegularizados = pagosDeHoy.filter(
+    (p) => esRegularizadoParaJornada(p) && !esPagoEnRango(p),
+  );
+  const pagosOperativos = pagosDeHoy.filter(
+    (p) => esPagoEnRango(p) || esRegularizadoParaJornada(p),
+  );
+
+  return {
+    recaudoContable: suma(pagosContables),
+    recaudoRegularizado: suma(pagosRegularizados),
+    recaudoOperativo: suma(pagosOperativos),
+    pagosOperativos,
+    pagosContables,
+    pagosRegularizados,
+  };
+}
+
+function sumarPagosPorMetodo(
+  pagos: PagoDeLaJornada[],
+  metodo: 'EFECTIVO' | 'TRANSFERENCIA',
+) {
+  return pagos.reduce((sum, p) => {
+    const metodoPago = String(p.metodoPago || 'EFECTIVO').toUpperCase();
+    if (metodoPago !== metodo) return sum;
+    return sum + Number(p.montoTotal || 0);
+  }, 0);
+}
+
+/**
+ * La cuota objetivo que representa al crédito en la visita cuando el pago
+ * del día ya la cubrió: se reconstruye desde el detalle del pago, no desde
+ * la cuota de la proyección.
+ */
+function cuotaObjetivoDesdePago(pago: PagoDeLaJornada, fechaKey: string) {
+  const detalle = Array.isArray(pago?.detalles)
+    ? [...pago.detalles]
+        .filter((d) => d?.cuota)
+        .sort(
+          (a, b) =>
+            Number(a?.cuota?.numeroCuota || 0) -
+            Number(b?.cuota?.numeroCuota || 0),
+        )[0]
+    : null;
+  const cuota = detalle?.cuota;
+  if (!cuota) return null;
+
+  const fechaEfectivaKey = getCuotaFechaEfectivaKeyRuta(cuota);
+  const montoCuota = Number(cuota.monto || 0);
+  const estado = String(cuota.estado || '').toUpperCase();
+  const pagada = CUOTA_ESTADOS_PAGADA.includes(estado);
+  const anulada = CUOTA_ESTADOS_ANULADA.includes(estado);
+  const estadoTerminal = pagada || anulada;
+  const montoPagado = Math.max(
+    Number(cuota.montoPagado || 0),
+    Number(detalle?.monto || 0),
+  );
+  const saldoCuota = estadoTerminal
+    ? 0
+    : Math.max(0, montoCuota - montoPagado);
+  const esCuotaFuturaEnFechaOperativa = fechaEfectivaKey > fechaKey;
+  const saldoExigibleEnFechaOperativa =
+    estadoTerminal || esCuotaFuturaEnFechaOperativa ? 0 : saldoCuota;
+  const cubiertaPorPagoJornada = saldoExigibleEnFechaOperativa <= 0;
+  const puedePagar = saldoExigibleEnFechaOperativa > 0;
+  const puedeReprogramar =
+    !estadoTerminal &&
+    !esCuotaFuturaEnFechaOperativa &&
+    saldoExigibleEnFechaOperativa > 0;
+
+  const { pago: motivoBloqueoPago, reprogramacion: motivoBloqueoReprogramacion } =
+    motivosBloqueoCuota({
+      yaPagada: pagada || cubiertaPorPagoJornada,
+      anulada,
+      esFutura: esCuotaFuturaEnFechaOperativa,
+      mensajeFuturaPago: 'La cuota encontrada es futura para esta jornada.',
+      mensajeFuturaReprogramacion:
+        'No se recomienda reprogramar una cuota futura desde una jornada pasada.',
+    });
+
+  return {
+    id: cuota.id,
+    numeroCuota: cuota.numeroCuota,
+    estadoActual: cuota.estado,
+    fechaVencimiento: cuota.fechaVencimiento,
+    fechaVencimientoProrroga: cuota.fechaVencimientoProrroga || null,
+    fechaEfectiva: fechaEfectivaKey,
+    montoCuota,
+    montoPagado,
+    saldoCuota,
+    saldoExigibleEnFechaOperativa,
+    enMoraEnFechaOperativa: fechaEfectivaKey < fechaKey && !estadoTerminal,
+    puedePagar,
+    puedeReprogramar,
+    esCuotaFuturaEnFechaOperativa,
+    esCuotaPagadaHistorica: pagada && fechaEfectivaKey <= fechaKey,
+    cubiertaPorPagoJornada,
+    motivoBloqueoPago,
+    motivoBloqueoReprogramacion,
+  };
+}
+
+/**
+ * Los motivos por los que la pantalla deshabilita pagar o reprogramar la
+ * cuota objetivo. Las dos lecturas comparten las dos primeras causas
+ * (ya pagada, anulada) y difieren en la de cuota futura y en el motivo
+ * extra de "sin saldo" que solo aplica al pago.
+ */
+function motivosBloqueoCuota(o: {
+  yaPagada: boolean;
+  anulada: boolean;
+  esFutura: boolean;
+  mensajeFuturaPago: string;
+  mensajeFuturaReprogramacion: string;
+  mensajeSinSaldo?: string | null;
+}): { pago: string | null; reprogramacion: string | null } {
+  let comun: string | null = null;
+  if (o.yaPagada) comun = 'La cuota objetivo ya está pagada.';
+  else if (o.anulada) comun = 'La cuota objetivo está anulada.';
+
+  return {
+    pago:
+      comun ??
+      (o.esFutura ? o.mensajeFuturaPago : (o.mensajeSinSaldo ?? null)),
+    reprogramacion:
+      comun ?? (o.esFutura ? o.mensajeFuturaReprogramacion : null),
+  };
+}
+
+// Los dos guardan lo que devuelve `cuotaObjetivoDesdePago`: el tipo se saca de
+// ahi con `NonNullable<ReturnType<...>>`, no se vuelve a escribir.
+function indexarCuotasPagadas(
+  pagosOperativos: PagoDeLaJornada[],
+  fechaKey: string,
+) {
+  const cuotaPagadaPorPrestamo = new Map<string, CuotaObjetivoDePago>();
+  const cuotaPagadaPorCliente = new Map<string, CuotaObjetivoDePago>();
+  pagosOperativos.forEach((p) => {
+    const cuotaObjetivoPago = cuotaObjetivoDesdePago(p, fechaKey);
+    if (!cuotaObjetivoPago) return;
+
+    const prestamoId = String(p?.prestamoId || '');
+    const clienteId = String(p?.clienteId || '');
+    if (prestamoId) {
+      cuotaPagadaPorPrestamo.set(prestamoId, cuotaObjetivoPago);
+    }
+    if (clienteId) {
+      cuotaPagadaPorCliente.set(clienteId, cuotaObjetivoPago);
+    }
+  });
+  return { cuotaPagadaPorPrestamo, cuotaPagadaPorCliente };
+}
+
+type ObjetivoReprogramacion = {
+  reprogramacion: ReprogramacionDeJornada | null;
+  cuota: CuotaReprogramada | null;
+};
+
+/**
+ * La pasada que reparte las reprogramaciones aprobadas de la jornada sobre
+ * las visitas ya armadas: marca el crédito reprogramado y, cuando el
+ * objetivo de la visita es ese crédito, lo convierte en el objetivo.
+ */
+function aplicarReprogramacionesAVisitas(
+  visitasDelDia: VisitaDelDia[],
+  reprogramacionPorPrestamo: Map<string, ReprogramacionDeJornada>,
+) {
+  for (const v of visitasDelDia) {
+    aplicarReprogramacionesAUnaVisita(v, reprogramacionPorPrestamo);
+  }
+}
+
+function aplicarReprogramacionesAUnaVisita(
+  v: VisitaDelDia,
+  reprogramacionPorPrestamo: Map<string, ReprogramacionDeJornada>,
+) {
+  // Van en un objeto y no como dos `let`, por dos razones.
+  //
+  // Una: `let x = null` sin anotacion es un `any` EVOLUTIVO para TypeScript y
+  // `noImplicitAny` no lo marca, asi que quitar el `: any` a secas lo habria
+  // escondido en vez de arreglarlo.
+  //
+  // Dos: con `let x: T | null = null` el compilador los estrecha a `null` en el sitio
+  // donde se leen, porque la asignacion ocurre dentro de un callback que no puede
+  // seguir. Una propiedad de objeto conserva su tipo declarado. Es el mismo dato, sin
+  // un solo cast.
+  const objetivo: ObjetivoReprogramacion = {
+    reprogramacion: null,
+    cuota: null,
+  };
+
+  if (Array.isArray(v.prestamos)) {
+    v.prestamos = v.prestamos.map((prestamo) =>
+      aplicarReprogramacionAPrestamo(v, prestamo, reprogramacionPorPrestamo, objetivo),
+    );
+  }
+
+  const prestamoOperativo = buscarPrestamoOperativoConMeta(
+    v.prestamos,
+    reprogramacionPorPrestamo,
+  );
+
+  if (prestamoOperativo?.cuotaObjetivo) {
+    v.estadoVisita = null;
+    v.notasVisita = null;
+    v.cuotaObjetivo = prestamoOperativo.cuotaObjetivo;
+    v.cuotaObjetivoId = prestamoOperativo.cuotaObjetivo.id || null;
+    v.cuotaObjetivoPrestamoId = prestamoOperativo.cuotaObjetivo.id || null;
+    v.prestamoObjetivoId = prestamoOperativo.id || null;
+    return;
+  }
+
+  if (objetivo.cuota) {
+    v.estadoVisita = 'reprogramado';
+    v.notasVisita = `Reprogramación aprobada: ${
+      textoDeJson(
+        objetoDeJson(objetivo.reprogramacion?.datosSolicitud).motivo,
+      ) || 'Sin motivo'
+    }`;
+    v.cuotaObjetivo = objetivo.cuota;
+    v.cuotaObjetivoId = objetivo.cuota.id;
+    v.cuotaObjetivoPrestamoId = objetivo.cuota.id;
+    v.prestamoObjetivoId =
+      objetivo.cuota.prestamoId || v.prestamoObjetivoId || null;
+  }
+}
+
+function aplicarReprogramacionAPrestamo(
+  v: VisitaDelDia,
+  prestamo: PrestamoDeVisita,
+  reprogramacionPorPrestamo: Map<string, ReprogramacionDeJornada>,
+  objetivo: ObjetivoReprogramacion,
+) {
+  const prestamoId = String(prestamo?.id || '');
+  // `?? null` porque `Map.get` devuelve `undefined` cuando no esta, y luego se
+  // compara contra `null`. Con `any` las dos cosas eran iguales; declarado, no.
+  const reprogramacion = prestamoId
+    ? (reprogramacionPorPrestamo.get(prestamoId) ?? null)
+    : null;
+  const cuotaReprogramada = buildCuotaObjetivoDesdeReprogramacion(
+    reprogramacion,
+    prestamoId,
+  );
+  if (!cuotaReprogramada) {
+    return {
+      ...prestamo,
+      estadoGestion: prestamo.estadoGestion || 'PENDIENTE',
+    };
+  }
+
+  if (prestamoId === String(v?.prestamoObjetivoId || '')) {
+    objetivo.reprogramacion = reprogramacion;
+    objetivo.cuota = cuotaReprogramada;
+  }
+
+  return {
+    ...prestamo,
+    estadoGestion: 'REPROGRAMADO',
+    estadoVisita: 'reprogramado',
+    notasVisita: `Reprogramación aprobada: ${
+      textoDeJson(objetoDeJson(reprogramacion?.datosSolicitud).motivo) ||
+      'Sin motivo'
+    }`,
+    montoMetaOperativaPendiente: 0,
+    cuotaObjetivo: cuotaReprogramada,
+    proximaCuota: {
+      id: cuotaReprogramada.id,
+      numeroCuota: cuotaReprogramada.numeroCuota,
+      fechaVencimiento: cuotaReprogramada.fechaVencimiento,
+      monto: cuotaReprogramada.montoCuota,
+      montoTotalDeuda: cuotaReprogramada.montoCuota,
+      montoNominal: 0,
+      estado: 'REPROGRAMADA',
+    },
+  };
+}
+
+function buscarPrestamoOperativoConMeta(
+  prestamos: PrestamoDeVisita[] | undefined,
+  reprogramacionPorPrestamo: Map<string, ReprogramacionDeJornada>,
+) {
+  if (!Array.isArray(prestamos)) return null;
+
+  const sinReprogramacion = (prestamo: PrestamoDeVisita) =>
+    !reprogramacionPorPrestamo.has(String(prestamo?.id || ''));
+
+  return (
+    prestamos.find((prestamo) => {
+      if (!sinReprogramacion(prestamo)) return false;
+      const objetivo = prestamo?.cuotaObjetivo;
+      const meta = Number(prestamo?.montoMetaOperativaPendiente || 0);
+      return (
+        meta > 0 && (objetivo?.puedePagar || objetivo?.puedeReprogramar)
+      );
+    }) ||
+    prestamos.find((prestamo) => {
+      if (!sinReprogramacion(prestamo)) return false;
+      return Number(prestamo?.montoMetaOperativaPendiente || 0) > 0;
+    }) ||
+    null
+  );
+}
+
+interface ContextoEnriquecimientoVisitas {
+  pagosPorCliente: Record<string, number>;
+  cuotaPagadaPorPrestamo: Map<string, CuotaObjetivoDePago>;
+  cuotaPagadaPorCliente: Map<string, CuotaObjetivoDePago>;
+  visitasMap: Map<string, RegistroVisitaDeLaJornada>;
+  visitasMapPorPrestamo: Map<string, RegistroVisitaDeLaJornada>;
+  reprogramacionPorPrestamo: Map<string, ReprogramacionDeJornada>;
+}
+
+/**
+ * Enriquece cada visita con su recaudo individual del día y el estado de
+ * visita que dejó el registro del cobrador (pagado, ausente, reprogramado).
+ */
+function enriquecerVisitasDelDia(
+  visitasDelDia: VisitaDelDia[],
+  ctx: ContextoEnriquecimientoVisitas,
+) {
+  for (const v of visitasDelDia) {
+    enriquecerUnaVisita(v, ctx);
+  }
+}
+
+function enriquecerUnaVisita(v: VisitaDelDia, ctx: ContextoEnriquecimientoVisitas) {
+  const cid = v.cliente?.id || v.clienteId || '';
+  v.recaudadoDelDia = ctx.pagosPorCliente[cid] || 0;
+
+  if (Number(v.recaudadoDelDia || 0) > 0) {
+    aplicarCuotaPagadaDelDia(v, cid, ctx);
+  }
+
+  const registro = ctx.visitasMap.get(cid);
+  if (registro) {
+    aplicarRegistroVisitaDelDia(v, cid, registro, ctx);
+  }
+}
+
+function aplicarCuotaPagadaDelDia(
+  v: VisitaDelDia,
+  cid: string,
+  ctx: ContextoEnriquecimientoVisitas,
+) {
+  const prestamoId = String(v.prestamoObjetivoId || '');
+  const cuotaPagada =
+    (prestamoId ? ctx.cuotaPagadaPorPrestamo.get(prestamoId) : null) ||
+    ctx.cuotaPagadaPorCliente.get(String(cid || ''));
+
+  if (!cuotaPagada) return;
+
+  v.cuotaObjetivo = cuotaPagada;
+  v.cuotaObjetivoId = cuotaPagada.id;
+  v.cuotaObjetivoPrestamoId = cuotaPagada.id;
+
+  if (Array.isArray(v.prestamos)) {
+    v.prestamos = v.prestamos.map((prestamo) => {
+      if (
+        prestamo?.id === prestamoId ||
+        ctx.cuotaPagadaPorPrestamo.get(String(prestamo?.id || ''))?.id ===
+          cuotaPagada.id
+      ) {
+        return { ...prestamo, cuotaObjetivo: cuotaPagada };
+      }
+      return prestamo;
+    });
+  }
+}
+
+function aplicarRegistroVisitaDelDia(
+  v: VisitaDelDia,
+  cid: string,
+  registro: RegistroVisitaDeLaJornada,
+  ctx: ContextoEnriquecimientoVisitas,
+) {
+  const prestamoId = String(v.prestamoObjetivoId || '');
+  const registroPorPrestamo = prestamoId
+    ? ctx.visitasMapPorPrestamo.get(`${String(cid || '')}:${prestamoId}`)
+    : null;
+  const estadoCliente = String(registro.estadoVisita || '').toLowerCase();
+  const registroAplicable =
+    registroPorPrestamo || (estadoCliente === 'ausente' ? registro : null);
+  if (!registroAplicable) return;
+
+  v.estadoVisita = registroAplicable.estadoVisita;
+  v.notasVisita = registroAplicable.notas;
+
+  if (
+    String(registroAplicable.estadoVisita || '').toLowerCase() ===
+    'reprogramado'
+  ) {
+    aplicarCuotaReprogramadaDelRegistro(v, prestamoId, ctx);
+  }
+}
+
+function aplicarCuotaReprogramadaDelRegistro(
+  v: VisitaDelDia,
+  prestamoId: string,
+  ctx: ContextoEnriquecimientoVisitas,
+) {
+  // `?? null` porque `Map.get` devuelve `undefined` cuando no esta, y luego se
+  // compara contra `null`. Con `any` las dos cosas eran iguales; declarado, no.
+  const reprogramacion = prestamoId
+    ? (ctx.reprogramacionPorPrestamo.get(prestamoId) ?? null)
+    : null;
+  const cuotaReprogramada = buildCuotaObjetivoDesdeReprogramacion(
+    reprogramacion,
+    prestamoId,
+  );
+  if (!cuotaReprogramada) return;
+
+  v.cuotaObjetivo = cuotaReprogramada;
+  v.cuotaObjetivoId = cuotaReprogramada.id;
+  v.cuotaObjetivoPrestamoId = cuotaReprogramada.id;
+  v.prestamoObjetivoId =
+    cuotaReprogramada.prestamoId || v.prestamoObjetivoId || null;
+
+  if (Array.isArray(v.prestamos)) {
+    v.prestamos = v.prestamos.map((prestamo) => {
+      if (prestamo?.id === cuotaReprogramada.prestamoId) {
+        return { ...prestamo, cuotaObjetivo: cuotaReprogramada };
+      }
+      return prestamo;
+    });
+  }
+}
+
+/**
+ * Las visitas sintéticas de cierre pendiente: clientes con pagos
+ * regularizados cuya visita no aparece entre las del día.
+ */
+function agregarVisitasCierrePendiente(
+  visitasDelDia: VisitaDelDia[],
+  datos: DatosVisitas,
+  fechaKey: string,
+  indices: IndicesDeLaJornada,
+) {
+  const clientesEnVisitas = new Set(
+    visitasDelDia.map((v) => v.cliente?.id || v.clienteId),
+  );
+
+  const clientesIdsPagoSintetico = [
+    ...new Set(
+      datos.pagosDeHoy
+        .filter(
+          (p) =>
+            p.clienteId &&
+            !clientesEnVisitas.has(p.clienteId) &&
+            p.fechaOperativaRuta === fechaKey &&
+            p.origenGestion === 'CIERRE_PENDIENTE',
+        )
+        .map((p) => p.clienteId)
+        .filter(Boolean),
+    ),
+  ];
+
+  for (const clienteId of clientesIdsPagoSintetico) {
+    const visita = construirVisitaCierrePendiente(
+      datos,
+      clienteId,
+      fechaKey,
+      indices,
+    );
+    if (visita) visitasDelDia.push(visita);
+  }
+}
+
+function construirVisitaCierrePendiente(
+  datos: DatosVisitas,
+  clienteId: string,
+  fechaKey: string,
+  indices: IndicesDeLaJornada,
+): VisitaDelDia | null {
+  const cliente = datos.clienteRegularizado(clienteId);
+  if (!cliente) return null;
+
+  const prestamosOperativos = (cliente.prestamos ?? [])
+    .filter((p) => isPrestamoOperativoRuta(p))
+    .map((p) => resolverPrestamoOperativoCierre(p, fechaKey))
+    .filter((entrada): entrada is NonNullable<typeof entrada> =>
+      Boolean(entrada),
+    );
+
+  if (prestamosOperativos.length === 0) return null;
+
+  const prestamosConCuotaObjetivo = prestamosOperativos.map(
+    ({ prestamo, cuotaObjetivoBase }) =>
+      prestamoConCuotaObjetivo({
+        prestamo,
+        cuotaObjetivoBase,
+        estadoRevision: getEstadoRevisionOperacion(prestamo),
+        recaudadoHoy: indices.recaudadoHoyPorPrestamo[prestamo.id] || 0,
+        cobradoPor: indices.cobradoPorPorPrestamo[prestamo.id] || null,
+        fechaUltimoPago: indices.fechaUltimoPagoPorPrestamo[prestamo.id] || 0,
+        recaudadoTotal: indices.totalPagadoPorPrestamo[prestamo.id] || 0,
+        montoTotalCuotas: prestamo.cuotas.reduce(
+          (sum, c) => sum + Number(c.monto),
+          0,
+        ),
+        adicionales: {
+          registroSintetico: true,
+          origenGestion: 'CIERRE_PENDIENTE',
+        },
+      }),
+  );
+
+  // Igual que en el bloque gemelo de más arriba: esta es una primera
+  // elección, y la priorización por saldo exigible ocurre después, en la
+  // pasada que busca `montoMetaOperativaPendiente > 0`. Aquí había un `find`
+  // por `puedePagar || puedeReprogramar` que no acertaba nunca, porque este
+  // objeto no lleva esas dos claves.
+  const prestamoObjetivo =
+    prestamosConCuotaObjetivo.find((p) => p.cuotaObjetivo) || null;
+
+  const clienteCuotaObjetivo = prestamoObjetivo?.cuotaObjetivo || null;
+  const prestamoObjetivoId = prestamoObjetivo?.id || null;
+  const cuotaObjetivoId = clienteCuotaObjetivo?.id || null;
+
+  return {
+    asignacionId: null,
+    ordenVisita: 9999,
+    cliente: {
+      id: cliente.id,
+      codigo: cliente.codigo,
+      dni: cliente.dni,
+      nombres: cliente.nombres,
+      apellidos: cliente.apellidos,
+      telefono: cliente.telefono,
+      direccion: cliente.direccion,
+      nivelRiesgo: cliente.nivelRiesgo,
+      prestamosActivos: prestamosOperativos.length,
+    },
+    prestamos: prestamosConCuotaObjetivo,
+    cuotaObjetivo: clienteCuotaObjetivo,
+    prestamoObjetivoId,
+    cuotaObjetivoId,
+    // Deprecado: mantener para compatibilidad temporal
+    cuotaObjetivoPrestamoId: cuotaObjetivoId,
+    registroSintetico: true,
+    origenGestion: 'CIERRE_PENDIENTE',
+    recaudadoDelDia: indices.pagosPorCliente[cliente.id] || 0,
+    estadoVisita: null,
+    notasVisita: null,
+  };
+}
+
+function resolverPrestamoOperativoCierre(
+  prestamo: PrestamoCierrePendiente,
+  fechaKey: string,
+): { prestamo: PrestamoCierrePendiente; cuotaObjetivoBase: CuotaOperativa } | null {
+  const cuotaObjetivoBase = resolveCuotaObjetivoOperativa(prestamo, fechaKey);
+  if (!cuotaObjetivoBase) return null;
+  if (
+    !isObligacionOperativaRuta(
+      { prestamo, cuota: cuotaObjetivoBase },
+      fechaKey,
+    )
+  ) {
+    return null;
+  }
+  return { prestamo, cuotaObjetivoBase };
 }

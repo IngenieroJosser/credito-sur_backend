@@ -139,68 +139,9 @@ export class SyncConflictsService {
     let extraError: string | null = null;
 
     if (accion === 'RESOLVER') {
-      // Intentar reprocesar CON LA IDENTIDAD DEL CREADOR del conflicto, no la
-      // de quien resuelve. Antes se reenviaba con el token del que hacía clic:
-      // un rol bajo podía guardar (report-failed) una operación privilegiada y,
-      // al resolverla un admin, se ejecutaba con privilegios de admin (deputy
-      // confundido / falsificación de petición almacenada). Al correr como el
-      // creador, la operación queda limitada a lo que ese usuario podía hacer.
-      const creador = conflict.creadoPorId
-        ? await this.prisma.usuario.findUnique({
-            where: { id: conflict.creadoPorId },
-            select: { id: true, nombres: true, rol: true, estado: true },
-          })
-        : null;
-
-      if (!creador || creador.estado !== 'ACTIVO') {
-        throw new BadRequestException(
-          'No se puede reprocesar: el usuario que originó el conflicto no existe o está inactivo.',
-        );
-      }
-
-      // Token efímero del creador. permisos vacío: los endpoints por rol
-      // (@Roles) se cubren; si alguno exige un permiso fino, el replay se
-      // deniega (a prueba de fallos), nunca se eleva.
-      const tokenCreador =
-        'Bearer ' +
-        this.jwtService.sign({
-          sub: creador.id,
-          nombres: creador.nombres,
-          rol: creador.rol,
-          permisos: [],
-        });
-
-      try {
-        let endpoint = conflict.endpoint;
-        // Asegurar que empiece con barra
-        if (!endpoint.startsWith('/')) endpoint = '/' + endpoint;
-
-        // Se quita /api/v1 del endpoint si viene incluido y se arma una petición HTTP
-        // contra el propio backend
-        const baseUrl =
-          this.configService.get<string>('API_URL') ||
-          'http://localhost:3000/api/v1';
-
-        const fullUrl = `${baseUrl}${endpoint.replace('/api/v1', '')}`;
-
-        const res = await fetch(fullUrl, {
-          method: conflict.operacion,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: tokenCreador, // Se reprocesa como el CREADOR del conflicto, no como quien resuelve.
-          },
-          body: JSON.stringify(conflict.datos),
-        });
-
-        if (!res.ok) {
-          const body = await res.text();
-          throw new Error(`Error ${res.status}: ${body}`);
-        }
-
-        success = true;
-      } catch (err) {
-        extraError = mensajeDeError(err, 'Fallo automatizado');
-      }
+      const resultado = await this.reprocesarComoCreador(conflict);
+      success = resultado.success;
+      extraError = resultado.extraError;
     } else {
       success = true; // Descartado siempre es éxito en la operación lógica
     }
@@ -246,6 +187,82 @@ export class SyncConflictsService {
     });
 
     return resuelto;
+  }
+
+  // Intentar reprocesar CON LA IDENTIDAD DEL CREADOR del conflicto, no la
+  // de quien resuelve. Antes se reenviaba con el token del que hacía clic:
+  // un rol bajo podía guardar (report-failed) una operación privilegiada y,
+  // al resolverla un admin, se ejecutaba con privilegios de admin (deputy
+  // confundido / falsificación de petición almacenada). Al correr como el
+  // creador, la operación queda limitada a lo que ese usuario podía hacer.
+  private async reprocesarComoCreador(conflict: {
+    creadoPorId: string | null;
+    endpoint: string;
+    operacion: string;
+    datos: unknown;
+  }): Promise<{ success: boolean; extraError: string | null }> {
+    const creador = conflict.creadoPorId
+      ? await this.prisma.usuario.findUnique({
+          where: { id: conflict.creadoPorId },
+          select: { id: true, nombres: true, rol: true, estado: true },
+        })
+      : null;
+
+    if (!creador || creador.estado !== 'ACTIVO') {
+      throw new BadRequestException(
+        'No se puede reprocesar: el usuario que originó el conflicto no existe o está inactivo.',
+      );
+    }
+
+    // Token efímero del creador. permisos vacío: los endpoints por rol
+    // (@Roles) se cubren; si alguno exige un permiso fino, el replay se
+    // deniega (a prueba de fallos), nunca se eleva.
+    const tokenCreador =
+      'Bearer ' +
+      this.jwtService.sign({
+        sub: creador.id,
+        nombres: creador.nombres,
+        rol: creador.rol,
+        permisos: [],
+      });
+
+    try {
+      await this.ejecutarReplay(conflict, tokenCreador);
+      return { success: true, extraError: null };
+    } catch (err) {
+      return { success: false, extraError: mensajeDeError(err, 'Fallo automatizado') };
+    }
+  }
+
+  private async ejecutarReplay(
+    conflict: { endpoint: string; operacion: string; datos: unknown },
+    tokenCreador: string,
+  ): Promise<void> {
+    let endpoint = conflict.endpoint;
+    // Asegurar que empiece con barra
+    if (!endpoint.startsWith('/')) endpoint = '/' + endpoint;
+
+    // Se quita /api/v1 del endpoint si viene incluido y se arma una petición HTTP
+    // contra el propio backend
+    const baseUrl =
+      this.configService.get<string>('API_URL') ||
+      'http://localhost:3000/api/v1';
+
+    const fullUrl = `${baseUrl}${endpoint.replace('/api/v1', '')}`;
+
+    const res = await fetch(fullUrl, {
+      method: conflict.operacion,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: tokenCreador, // Se reprocesa como el CREADOR del conflicto, no como quien resuelve.
+      },
+      body: JSON.stringify(conflict.datos),
+    });
+
+    if (!res.ok) {
+      const body = await res.text();
+      throw new Error(`Error ${res.status}: ${body}`);
+    }
   }
 
   async remove(id: string, actor?: { id: string; rol?: RolUsuario }) {

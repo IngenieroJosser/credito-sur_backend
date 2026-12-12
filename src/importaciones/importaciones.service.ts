@@ -157,6 +157,11 @@ function esFrecuenciaPago(valor: string): valor is FrecuenciaPago {
   return (Object.values(FrecuenciaPago) as string[]).includes(valor);
 }
 
+function origenDeImportacion(integral: unknown, historico: unknown) {
+  if (integral) return 'IMPORTACION_INTEGRAL';
+  return historico ? 'EXPEDIENTE_HISTORICO' : 'CONFIRMACION';
+}
+
 export interface ContextoPersistenciaHistorica {
   tx: TransaccionPrisma;
   expedienteId: string;
@@ -2023,11 +2028,7 @@ export class ImportacionesService {
             preciosContadoCreados,
           },
           cambios: {
-            origen: txIntegral
-              ? 'IMPORTACION_INTEGRAL'
-              : apertura
-                ? 'EXPEDIENTE_HISTORICO'
-                : 'CONFIRMACION',
+            origen: origenDeImportacion(txIntegral, apertura),
           },
         },
       });
@@ -3231,11 +3232,7 @@ export class ImportacionesService {
             creditosActualizados,
           },
           cambios: {
-            origen: txIntegral
-              ? 'IMPORTACION_INTEGRAL'
-              : historico
-                ? 'EXPEDIENTE_HISTORICO'
-                : 'CONFIRMACION',
+            origen: origenDeImportacion(txIntegral, historico),
             expedienteHistoricoId: historico?.expedienteId ?? null,
           },
         },

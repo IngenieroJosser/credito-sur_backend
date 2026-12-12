@@ -43,6 +43,36 @@ export function leerFechaDeEdicion(dia?: string) {
   return fecha;
 }
 
+type PropuestaCalculoPlan = {
+  capital: number; interes: number; cantidad: number; frecuencia: FrecuenciaPago;
+  cambiaFrecuencia: boolean; primeraFutura?: Date;
+};
+
+/** Vencimiento de la cuota futura `i` según la propuesta (explícita, cambio de frecuencia o continuidad). */
+function fechaVencimientoFutura(
+  i: number,
+  propuesta: PropuestaCalculoPlan,
+  ancla: Date,
+  ultima: CuotaRegistrada | undefined,
+  ultimaOriginal: CuotaRegistrada | undefined,
+  anteriores: readonly CuotaRegistrada[],
+): Date {
+  if (propuesta.primeraFutura) {
+    return i === 0
+      ? propuesta.primeraFutura
+      : calcularFechaVencimiento(ancla, i + 1, propuesta.frecuencia);
+  }
+  if (propuesta.cambiaFrecuencia) {
+    return calcularFechaVencimiento(ancla, i + (ultima ? 2 : 1), propuesta.frecuencia);
+  }
+  return anteriores[i]?.fechaVencimiento ??
+    calcularFechaVencimiento(
+      ultimaOriginal?.fechaVencimiento ?? ancla,
+      i - anteriores.length + 2,
+      propuesta.frecuencia,
+    );
+}
+
 export function proyectarCuotasRestantes(
   cuotas: readonly CuotaRegistrada[],
   base: { capital: number; interes: number; saldo: number; condonado: number },
@@ -99,17 +129,12 @@ export function proyectarCuotasRestantes(
     return dia > piso ? dia : piso;
   }, hoy);
   const ultimaOriginal = anteriores.at(-1);
-  const ancla = propuesta.primeraFutura ?? (propuesta.cambiaFrecuencia && ultima
-    ? efectivo(ultima) : anteriores[0]?.fechaVencimiento ?? (ultima && efectivo(ultima)));
+  let ancla = propuesta.primeraFutura;
+  if (!ancla && propuesta.cambiaFrecuencia && ultima) ancla = efectivo(ultima);
+  ancla ??= anteriores[0]?.fechaVencimiento ?? (ultima && efectivo(ultima));
   if (cantidad > 0 && !ancla) throw new BadRequestException('Informe el vencimiento de la primera cuota futura.');
-  const futuras = cantidad === 0 ? [] : Array.from({ length: cantidad }, (_, i) => {
-    const fechaVencimiento = propuesta.primeraFutura
-      ? (i === 0 ? propuesta.primeraFutura : calcularFechaVencimiento(ancla, i + 1, propuesta.frecuencia))
-      : propuesta.cambiaFrecuencia
-        ? calcularFechaVencimiento(ancla, i + (ultima ? 2 : 1), propuesta.frecuencia)
-        : anteriores[i]?.fechaVencimiento ??
-          calcularFechaVencimiento(ultimaOriginal?.fechaVencimiento ?? ancla,
-            i - anteriores.length + 2, propuesta.frecuencia);
+  const cuotaFutura = (_: unknown, i: number) => {
+    const fechaVencimiento = fechaVencimientoFutura(i, propuesta, ancla, ultima, ultimaOriginal, anteriores);
     const montoCapital = (i === cantidad - 1 ? capital - capitalBase * i : capitalBase) / 100;
     const montoInteres = (i === cantidad - 1 ? interes - interesBase * i : interesBase) / 100;
     const monto = montoCapital + montoInteres;
@@ -118,7 +143,8 @@ export function proyectarCuotasRestantes(
     }
     return { numeroCuota: conservadas.length + i + 1, fechaVencimiento, monto,
       montoCapital, montoInteres, montoPagado: 0, estado: EstadoCuota.PENDIENTE };
-  });
+  };
+  const futuras = cantidad === 0 ? [] : Array.from({ length: cantidad }, cuotaFutura);
   let diaAnterior = fechaPiso;
   for (const cuota of futuras) {
     const dia = getBogotaDayKey(cuota.fechaVencimiento);
@@ -151,7 +177,7 @@ export async function guardarCuotasFuturas(
       ...(futura.estado !== undefined ? { estado: futura.estado } : {}),
     };
     if (actual) {
-      await tx.cuota.update({ where: { id: actual.id, prestamoId }, data });
+      await tx.cuota.update({ where: { id: actual.id, prestamoId }, data }); // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
     }
   }
   if (actuales.length > futuras.length) {

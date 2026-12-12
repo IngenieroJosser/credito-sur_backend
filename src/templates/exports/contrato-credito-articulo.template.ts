@@ -21,7 +21,10 @@ import {
   formatBogotaFecha,
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
-import { rutaDelLogoCorporativo, PALETA_PDF } from './maquinaria-export';
+import {
+  PALETA_PDF,
+  dibujarMarcaDeAgua,
+} from './maquinaria-export';
 
 // ─── Constantes de empresa ────────────────────────────────────────────────────
 
@@ -160,20 +163,7 @@ export async function generarContratoPDF(
   let y = MT;
 
   // ── Watermark ───────────────────────────────────────────────────────────────
-  const drawWatermark = () => {
-    try {
-      const lp = rutaDelLogoCorporativo();
-      if (lp) {
-        doc.save();
-        doc.opacity(0.05);
-        doc.image(lp, (PW - 280) / 2, (PH - 280) / 2, { width: 280 });
-        doc.restore();
-      }
-    } catch {
-      // El watermark es decorativo: si el logo no se puede dibujar
-      // (falta el archivo, o el PDF ya se cerro), el reporte sale igual.
-    }
-  };
+  const drawWatermark = () => dibujarMarcaDeAgua(doc, { opacidad: 0.05, ancho: 280 });
 
   // ── Helpers de dibujo ───────────────────────────────────────────────────────
 

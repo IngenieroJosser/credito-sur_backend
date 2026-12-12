@@ -52,6 +52,15 @@ export interface RegistrarAsientoDto {
 
 // ─── Parámetros de métodos de alto nivel ────────────────────────────────────
 
+function codigoCuentaCaja(
+  caja: Pick<Caja, 'codigo' | 'tipo'>,
+  metodoPago: MetodoPago,
+) {
+  if (caja.codigo === 'CAJA-BANCO') return '1.1.2';
+  if (caja.tipo !== TipoCaja.RUTA) return '1.1.1';
+  return metodoPago === MetodoPago.TRANSFERENCIA ? '1.2.1.T' : '1.2.1.E';
+}
+
 export interface RegistrarPagoParams {
   pagoId: string;
   cajaReceptora: Pick<Caja, 'id' | 'codigo' | 'tipo'>;
@@ -476,10 +485,7 @@ export class LedgerService {
     const montoTotal =
       params.montoCapital + params.montoInteres + params.montoMora;
     const caja = params.cajaReceptora;
-    const accountCodeCaja = caja.codigo === 'CAJA-BANCO' ? '1.1.2'
-      : caja.tipo === TipoCaja.RUTA
-        ? params.metodoPago === MetodoPago.TRANSFERENCIA ? '1.2.1.T' : '1.2.1.E'
-        : '1.1.1';
+    const accountCodeCaja = codigoCuentaCaja(caja, params.metodoPago);
 
     const lines: JournalLineDto[] = [
       {

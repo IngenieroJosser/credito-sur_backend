@@ -20,7 +20,11 @@
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
 import { formatBogotaFechaHora } from '../../utils/date-utils';
-import { rutaDelLogoCorporativo, PALETA_PDF } from './maquinaria-export';
+import {
+  PALETA_PDF,
+  dibujarMarcaDeAgua,
+  dibujarPieDePagina,
+} from './maquinaria-export';
 
 export interface RutaCobradorRow {
   nro: number;
@@ -298,35 +302,11 @@ export async function generarPDFRutaCobrador(
   const PH = doc.page.height; // 612
 
   // ── Watermark (sin cambios respecto al original) ──────────────────────────
-  const drawWatermark = () => {
-    try {
-      const lp = rutaDelLogoCorporativo();
-      if (lp) {
-        doc.save();
-        doc.opacity(0.08);
-        doc.image(lp, (PW - 300) / 2, (PH - 300) / 2, { width: 300 });
-        doc.restore();
-      }
-    } catch {
-      // El watermark es decorativo: si el logo no se puede dibujar
-      // (falta el archivo, o el PDF ya se cerro), el reporte sale igual.
-    }
-  };
+  const drawWatermark = () => dibujarMarcaDeAgua(doc);
 
   let pageNumber = 1;
 
-  const drawFooter = () => {
-    doc
-      .fontSize(7)
-      .font('Helvetica')
-      .fillColor(C.GRIS_MED)
-      .text(
-        `Pág. ${pageNumber}  •  Generado: ${formatBogotaFechaHora(new Date())}`,
-        0,
-        PH - 25,
-        { align: 'right', width: PW - 30 },
-      );
-  };
+  const drawFooter = () => dibujarPieDePagina(doc, pageNumber, C.GRIS_MED);
 
   // ── Header (igual que el original) ────────────────────────────────────────
   const drawHeader = (): number => {

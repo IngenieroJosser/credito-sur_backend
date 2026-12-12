@@ -7,7 +7,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
+import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import {
   codigoDeError,
   mensajeDeError,
@@ -50,7 +50,6 @@ import {
   GastosTotales,
 } from '../templates/exports/gastos-export.template';
 import { LedgerService, ReferenceTypeContable } from './ledger.service';
-import { TransaccionPrisma } from '../prisma/prisma.service';
 import { randomUUID } from 'crypto';
 import { unoDeLosPermitidos } from '../common/texto.util';
 
@@ -1598,9 +1597,9 @@ export class AccountingService {
       );
     }
 
-    const esCajaSistema = AccountingService.CODIGOS_DEFAULT.some(
-      (codigo) => codigo === caja.codigo,
-    );
+    const esCajaSistema = (
+      AccountingService.CODIGOS_DEFAULT as readonly string[]
+    ).includes(caja.codigo);
 
     // Las cajas por defecto NO pueden desactivarse ni renombrarse, solo cambiar responsable
     if (esCajaSistema) {
@@ -1675,7 +1674,9 @@ export class AccountingService {
     if (!caja) throw new NotFoundException('Caja no encontrada');
 
     if (
-      AccountingService.CODIGOS_DEFAULT.some((codigo) => codigo === caja.codigo)
+      (AccountingService.CODIGOS_DEFAULT as readonly string[]).includes(
+        caja.codigo,
+      )
     ) {
       throw new ForbiddenException(
         `La caja "${caja.nombre}" es una caja del sistema y no puede eliminarse. Solo puede reasignarse su responsable.`,
@@ -4401,46 +4402,10 @@ export class AccountingService {
     fechaFin?: string;
     esProvisional?: boolean;
   }) {
-    const {
-      rutaId,
-      estado,
-      page = 1,
-      limit = 50,
-      fechaInicio,
-      fechaFin,
-      esProvisional,
-    } = filtros;
+    const { page = 1, limit = 50 } = filtros;
     const skip = (page - 1) * limit;
 
-    const where: Prisma.GastoWhereInput = {};
-    if (rutaId) where.rutaId = rutaId;
-    if (estado) {
-      // Mismo caso: texto de la query hacia un enum de Prisma.
-      const estadoValido = unoDeLosPermitidos(
-        estado,
-        Object.values(EstadoAprobacion),
-      );
-      if (estadoValido) where.estadoAprobacion = estadoValido;
-    }
-    if (esProvisional !== undefined) where.esProvisional = esProvisional;
-    if (fechaInicio || fechaFin) {
-      where.fechaGasto = {};
-      if (fechaInicio) {
-        // Misma lectura que el resto del módulo: AAAA-MM-DD es día Bogotá,
-        // no medianoche UTC (que aquí sería el día anterior).
-        const startKey = /^\d{4}-\d{2}-\d{2}$/.test(fechaInicio)
-          ? fechaInicio
-          : getBogotaDayKey(new Date(fechaInicio));
-        where.fechaGasto.gte =
-          getBogotaStartEndOfDayFromKey(startKey).startDate;
-      }
-      if (fechaFin) {
-        const endKey = /^\d{4}-\d{2}-\d{2}$/.test(fechaFin)
-          ? fechaFin
-          : getBogotaDayKey(new Date(fechaFin));
-        where.fechaGasto.lte = getBogotaStartEndOfDayFromKey(endKey).endDate;
-      }
-    }
+    const where = this.whereDeGastos(filtros);
 
     const [gastos, total] = await Promise.all([
       this.prisma.gasto.findMany({
@@ -4465,38 +4430,7 @@ export class AccountingService {
      * (`creadoPorId`), que referencia el gasto por id directo o con el
      * prefijo 'PROVISIONAL:' mientras espera aprobacion.
      */
-    const idsGasto = gastos.map((g) => g.id);
-    const registradosPor = new Map<
-      string,
-      { id: string; nombres: string; apellidos: string }
-    >();
-    if (idsGasto.length) {
-      const transaccionesGasto = await this.prisma.transaccion.findMany({
-        where: {
-          tipo: 'EGRESO',
-          tipoReferencia: { in: ['GASTO', 'GASTO_PROVISIONAL'] },
-          referenciaId: {
-            in: [
-              ...idsGasto,
-              ...idsGasto.map((id) => `PROVISIONAL:${id}`),
-            ],
-          },
-        },
-        select: {
-          referenciaId: true,
-          creadoPor: {
-            select: { id: true, nombres: true, apellidos: true },
-          },
-        },
-      });
-      for (const tx of transaccionesGasto) {
-        if (!tx.referenciaId || !tx.creadoPor) continue;
-        const gastoId = tx.referenciaId.replace(/^PROVISIONAL:/, '');
-        if (!registradosPor.has(gastoId)) {
-          registradosPor.set(gastoId, tx.creadoPor);
-        }
-      }
-    }
+    const registradosPor = await this.registradosPorDeGastos(gastos);
 
     return {
       data: gastos.map((g) => ({
@@ -4519,6 +4453,86 @@ export class AccountingService {
       })),
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
+  }
+
+  private whereDeGastos(filtros: {
+    rutaId?: string;
+    estado?: string;
+    fechaInicio?: string;
+    fechaFin?: string;
+    esProvisional?: boolean;
+  }): Prisma.GastoWhereInput {
+    const { rutaId, estado, fechaInicio, fechaFin, esProvisional } = filtros;
+    const where: Prisma.GastoWhereInput = {};
+    if (rutaId) where.rutaId = rutaId;
+    if (estado) {
+      // Mismo caso: texto de la query hacia un enum de Prisma.
+      const estadoValido = unoDeLosPermitidos(
+        estado,
+        Object.values(EstadoAprobacion),
+      );
+      if (estadoValido) where.estadoAprobacion = estadoValido;
+    }
+    if (esProvisional !== undefined) where.esProvisional = esProvisional;
+    Object.assign(where, this.rangoFechasGasto(fechaInicio, fechaFin));
+    return where;
+  }
+
+  /** AAAA-MM-DD es día Bogotá, no medianoche UTC (que sería el día anterior). */
+  private rangoFechasGasto(
+    fechaInicio?: string,
+    fechaFin?: string,
+  ): Prisma.GastoWhereInput {
+    if (!fechaInicio && !fechaFin) return {};
+    const fechaGasto: Prisma.DateTimeFilter = {};
+    if (fechaInicio) {
+      const startKey = /^\d{4}-\d{2}-\d{2}$/.test(fechaInicio)
+        ? fechaInicio
+        : getBogotaDayKey(new Date(fechaInicio));
+      fechaGasto.gte = getBogotaStartEndOfDayFromKey(startKey).startDate;
+    }
+    if (fechaFin) {
+      const endKey = /^\d{4}-\d{2}-\d{2}$/.test(fechaFin)
+        ? fechaFin
+        : getBogotaDayKey(new Date(fechaFin));
+      fechaGasto.lte = getBogotaStartEndOfDayFromKey(endKey).endDate;
+    }
+    return { fechaGasto };
+  }
+
+  private async registradosPorDeGastos(
+    gastos: Array<{ id: string }>,
+  ): Promise<Map<string, { id: string; nombres: string; apellidos: string }>> {
+    const idsGasto = gastos.map((g) => g.id);
+    const registradosPor = new Map<
+      string,
+      { id: string; nombres: string; apellidos: string }
+    >();
+    if (!idsGasto.length) return registradosPor;
+
+    const transaccionesGasto = await this.prisma.transaccion.findMany({
+      where: {
+        tipo: 'EGRESO',
+        tipoReferencia: { in: ['GASTO', 'GASTO_PROVISIONAL'] },
+        referenciaId: {
+          in: [...idsGasto, ...idsGasto.map((id) => `PROVISIONAL:${id}`)],
+        },
+      },
+      select: {
+        referenciaId: true,
+        creadoPor: {
+          select: { id: true, nombres: true, apellidos: true },
+        },
+      },
+    });
+    for (const tx of transaccionesGasto) {
+      if (!tx.referenciaId || !tx.creadoPor) continue;
+      const gastoId = tx.referenciaId.replace(/^PROVISIONAL:/, '');
+      if (!registradosPor.has(gastoId)) {
+        registradosPor.set(gastoId, tx.creadoPor);
+      }
+    }
+    return registradosPor;
   }
 
   async exportAccountingReport(
@@ -5618,6 +5632,45 @@ export class AccountingService {
     const q = <T>(sql: string, ...args: unknown[]) =>
       this.prisma.$queryRawUnsafe(sql, ...args) as Promise<T[]>;
 
+    const { cambiosCuotas, omitidos } =
+      await this.regularizarCentavosDeCuotas(q, dryRun);
+    const { revisados, lineasArregladas, omitidos: asientosOmitidos } =
+      await this.regularizarCentavosDeAsientos(q, dryRun);
+
+    if (!dryRun) {
+      await this.auditarContable(this.prisma, {
+        usuarioId,
+        accion: 'REGULARIZACION_CENTAVOS_APLICADA',
+        entidad: 'Sistema',
+        entidadId: null,
+        datosNuevos: {
+          creditos: cambiosCuotas.length,
+          asientosRevisados: revisados,
+          lineasArregladas,
+        },
+      });
+    }
+
+    return {
+      aplicado: !dryRun,
+      cuotas: {
+        creditos: cambiosCuotas.length,
+        detalle: cambiosCuotas,
+        omitidos,
+      },
+      asientos: {
+        revisados,
+        lineasArregladas,
+        omitidosPorQuedarDescuadrados: asientosOmitidos.length,
+      },
+      usuarioId,
+    };
+  }
+
+  private async regularizarCentavosDeCuotas(
+    q: <T>(sql: string, ...args: unknown[]) => Promise<T[]>,
+    dryRun: boolean,
+  ) {
     // ── Cuotas ────────────────────────────────────────────────────────────
     const prestamos = await q<{ id: string }>(`
       SELECT DISTINCT c."prestamoId" AS id
@@ -5717,6 +5770,13 @@ export class AccountingService {
       });
     }
 
+    return { cambiosCuotas, omitidos };
+  }
+
+  private async regularizarCentavosDeAsientos(
+    q: <T>(sql: string, ...args: unknown[]) => Promise<T[]>,
+    dryRun: boolean,
+  ) {
     // ── Líneas de asiento ─────────────────────────────────────────────────
     const asientos = await q<{ id: string }>(`
       SELECT e.id
@@ -5779,33 +5839,10 @@ export class AccountingService {
       lineasArregladas += lineas.length;
     }
 
-    if (!dryRun) {
-      await this.auditarContable(this.prisma, {
-        usuarioId,
-        accion: 'REGULARIZACION_CENTAVOS_APLICADA',
-        entidad: 'Sistema',
-        entidadId: null,
-        datosNuevos: {
-          creditos: cambiosCuotas.length,
-          asientosRevisados: asientos.length,
-          lineasArregladas,
-        },
-      });
-    }
-
     return {
-      aplicado: !dryRun,
-      cuotas: {
-        creditos: cambiosCuotas.length,
-        detalle: cambiosCuotas,
-        omitidos,
-      },
-      asientos: {
-        revisados: asientos.length,
-        lineasArregladas,
-        omitidosPorQuedarDescuadrados: asientosOmitidos.length,
-      },
-      usuarioId,
+      revisados: asientos.length,
+      lineasArregladas,
+      omitidos: asientosOmitidos,
     };
   }
 

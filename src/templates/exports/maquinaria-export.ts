@@ -1,7 +1,10 @@
 import * as ExcelJS from 'exceljs';
-import * as fs from 'fs';
-import * as path from 'path';
-import { formatBogotaFecha } from '../../utils/date-utils';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  formatBogotaFecha,
+  formatBogotaFechaHora,
+} from '../../utils/date-utils';
 
 /**
  * La maquinaria que comparten las plantillas de exportación.
@@ -41,6 +44,45 @@ export function rutaDelLogoCorporativo(): string | null {
   if (fs.existsSync(compilado)) return compilado;
   if (fs.existsSync(fuente)) return fuente;
   return null;
+}
+
+/** El lienzo mínimo que pide el pie de página. */
+type LienzoPdfConTexto = LienzoPdf & {
+  fontSize: (n: number) => LienzoPdfConTexto;
+  font: (f: string) => LienzoPdfConTexto;
+  fillColor: (c: string) => LienzoPdfConTexto;
+  text: (
+    t: string,
+    x: number,
+    y: number,
+    o?: {
+      align?: 'left' | 'center' | 'right' | 'justify';
+      width?: number;
+    },
+  ) => unknown;
+};
+
+/**
+ * El pie de página de los reportes: «Pág. N • Generado: <fecha Bogotá>»,
+ * alineado a la derecha. Lo comparten once plantillas; antes cada una
+ * cargaba su propia copia.
+ */
+export function dibujarPieDePagina(
+  doc: LienzoPdfConTexto,
+  pageNumber: number,
+  color: string,
+  opciones: { margenDerecho?: number; texto?: string } = {},
+): void {
+  const W = doc.page.width;
+  const H = doc.page.height;
+  doc.fontSize(7).font('Helvetica').fillColor(color);
+  doc.text(
+    opciones.texto ??
+      `Pág. ${pageNumber}  •  Generado: ${formatBogotaFechaHora(new Date())}`,
+    0,
+    H - 25,
+    { align: 'right', width: W - (opciones.margenDerecho ?? 30) },
+  );
 }
 
 /** El mínimo de PDFKit que hace falta aquí, para no arrastrar sus tipos. */
@@ -107,7 +149,7 @@ export function dibujarMarcaDeAgua(
 export function fmtFechaExport(valor: Date | string): string {
   if (!valor) return '';
   const fecha = valor instanceof Date ? valor : new Date(valor);
-  return isNaN(fecha.getTime()) ? String(valor) : formatBogotaFecha(fecha);
+  return Number.isNaN(fecha.getTime()) ? String(valor) : formatBogotaFecha(fecha);
 }
 
 /** Un importe en pesos, sin centavos, con los separadores de Colombia. */

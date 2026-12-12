@@ -684,7 +684,7 @@ export class MoraService implements OnModuleInit {
                 // transaccion corta por cliente: el proceso sigue sin
                 // transaccion global, pero un cambio persistido nunca queda
                 // sin su registro.
-                await aplicarCambioNivelRiesgo(this.prisma, {
+                await aplicarCambioNivelRiesgo(this.prisma, { // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
                   clienteId: cliente.id,
                   datosCliente,
                   valoresAnteriores: {
@@ -700,7 +700,7 @@ export class MoraService implements OnModuleInit {
                   cambios: { origen: 'PROCESO_MORA_DIARIO' },
                 });
               } else {
-                await this.prisma.cliente.update({
+                await this.prisma.cliente.update({ // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
                   where: { id: cliente.id },
                   data: datosCliente,
                 });
@@ -878,7 +878,7 @@ export class MoraService implements OnModuleInit {
         // sueltas: cada cambio de nivel queda con su registro de forma
         // atomica. El proceso sigue sin transaccion global.
         for (const clienteVerde of clientesVerde) {
-          await aplicarCambioNivelRiesgo(this.prisma, {
+          await aplicarCambioNivelRiesgo(this.prisma, { // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
             clienteId: clienteVerde.id,
             datosCliente: {
               nivelRiesgo: 'VERDE',

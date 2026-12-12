@@ -30,7 +30,11 @@ import {
   proyectarCuotasRestantes,
 } from './edicion-plan-con-historial';
 
-async function preparar(
+type CreditoArticulo = NonNullable<
+  Awaited<ReturnType<typeof cargarCreditoArticulo>>
+>;
+
+async function cargarCreditoArticulo(
   tx: TransaccionPrisma,
   id: string,
   condiciones: SimularCorreccionArticuloHistoricoDto,
@@ -61,31 +65,203 @@ async function preparar(
       'Esta corrección es para artículos de carga histórica.',
     );
   }
-  const movimiento = await tx.transaccion.findFirst({
-    where: { referenciaId: id },
-    select: { id: true },
-  });
-  const asiento = await tx.journalEntry.findFirst({
-    where: { referenceId: id },
-    select: { id: true },
-  });
-  const reprogramacion = await tx.aprobacion.findFirst({
-    where: {
-      referenciaId: { in: [id, ...credito.cuotas.map((c) => c.id)] },
-      OR: [
-        {
-          tipoAprobacion: { in: ['PRORROGA_PAGO', 'REPROGRAMACION_CUOTA'] },
-          estado: { in: ['PENDIENTE', 'APROBADO'] },
-        },
-        { tipoAprobacion: 'PAGO_TRANSFERENCIA', estado: 'PENDIENTE' },
-      ],
-    },
-    select: { id: true },
-  });
+  return credito;
+}
+
+async function cargarMarcasCredito(
+  tx: TransaccionPrisma,
+  credito: CreditoArticulo,
+) {
+  const id = credito.id;
+  const [movimiento, asiento, reprogramacion] = await Promise.all([
+    tx.transaccion.findFirst({
+      where: { referenciaId: id },
+      select: { id: true },
+    }),
+    tx.journalEntry.findFirst({
+      where: { referenceId: id },
+      select: { id: true },
+    }),
+    tx.aprobacion.findFirst({
+      where: {
+        referenciaId: { in: [id, ...credito.cuotas.map((c) => c.id)] },
+        OR: [
+          {
+            tipoAprobacion: { in: ['PRORROGA_PAGO', 'REPROGRAMACION_CUOTA'] },
+            estado: { in: ['PENDIENTE', 'APROBADO'] },
+          },
+          { tipoAprobacion: 'PAGO_TRANSFERENCIA', estado: 'PENDIENTE' },
+        ],
+      },
+      select: { id: true },
+    }),
+  ]);
+  return { movimiento, asiento, reprogramacion };
+}
+
+const num = (n: Prisma.Decimal | null) => (n === null ? null : Number(n));
+
+function contextoFinanciero(
+  credito: CreditoArticulo,
+  marcas: { movimiento: unknown; asiento: unknown; reprogramacion: unknown },
+) {
   const { cuotas, pagos } = credito;
-  const num = (n: Prisma.Decimal | number) => Number(n);
-  const nullable = (n: Prisma.Decimal | null) =>
-    n === null ? null : Number(n);
+  return {
+    ficha: {
+      monto: Number(credito.monto),
+      precio: num(credito.precioVentaArticulo),
+      inicial: Number(credito.cuotaInicial),
+      saldo: Number(credito.saldoPendiente),
+      pagado: Number(credito.totalPagado),
+      capitalPagado: Number(credito.capitalPagado),
+      margen: num(credito.margenArticulo),
+    },
+    costo: num(credito.costoArticulo),
+    tieneContabilidadDirecta: Boolean(
+      marcas.movimiento || marcas.asiento || credito.precioProductoId,
+    ),
+    tieneInteresOMora: [
+      credito.interesTotal,
+      credito.interesCondonado,
+      credito.interesPagado,
+      credito.interesMoraPagado,
+      ...cuotas.flatMap((c) => [c.montoInteres, c.montoInteresMora]),
+    ].some((n) => Number(n) !== 0),
+    cuotas: cuotas.map((c) => ({
+      id: c.id,
+      numero: c.numeroCuota,
+      vence: c.fechaVencimiento.toISOString(),
+      monto: Number(c.monto),
+      capital: Number(c.montoCapital),
+      pagado: Number(c.montoPagado),
+      estado: c.estado,
+      fechaPago: c.fechaPago?.toISOString() ?? null,
+    })),
+    pagos: pagos.map((p) => ({
+      monto: Number(p.montoTotal),
+      valido:
+        p.fechaPago >= credito.cargaHistoricaEn! && // validado no nulo en cargarCreditoArticulo
+        p.detalles.every(
+          (d) =>
+            Number(d.monto) === Number(d.montoCapital) &&
+            Number(d.montoInteres) === 0 &&
+            Number(d.montoInteresMora) === 0,
+        ),
+      detalles: p.detalles.map((d) => ({
+        cuotaId: d.cuotaId,
+        capital: Number(d.montoCapital),
+      })),
+    })),
+  };
+}
+
+function resolverCalendario(
+  credito: CreditoArticulo,
+  plan: ReturnType<typeof prepararCorreccionFinanciera>,
+  condiciones: SimularCorreccionArticuloHistoricoDto,
+  hoy: string,
+) {
+  const calendarioEntrada = condiciones.calendario;
+  const inicio =
+    leerFechaDeEdicion(calendarioEntrada?.fechaInicio) ?? credito.fechaInicio;
+  const primerCobro = leerFechaDeEdicion(calendarioEntrada?.fechaPrimerCobro);
+  const primeraFutura = leerFechaDeEdicion(
+    calendarioEntrada?.fechaSiguienteCuota,
+  );
+  const primera = primerCobro ?? primeraFutura;
+  const frecuencia =
+    calendarioEntrada?.frecuenciaPago ?? credito.frecuenciaPago;
+  const cantidad =
+    calendarioEntrada?.cantidadCuotas ?? credito.cantidadCuotas;
+  if (
+    calendarioEntrada &&
+    (!Number.isInteger(cantidad) ||
+      cantidad < 1 ||
+      cantidad > 1000 ||
+      (primerCobro && primeraFutura) ||
+      (primera && getBogotaDayKey(primera) < getBogotaDayKey(inicio)))
+  ) {
+    throw new BadRequestException(
+      'Revise la cantidad de cuotas y sus vencimientos.',
+    );
+  }
+  const conPago = new Set(
+    credito.pagos.flatMap((p) => p.detalles.map((d) => d.cuotaId)),
+  );
+  const calendario = calendarioEntrada
+    ? proyectarCuotasRestantes(
+        credito.cuotas.map((c, i) => ({
+          ...c,
+          monto: plan.cambios[i].despues.monto,
+          montoCapital: plan.cambios[i].despues.capital,
+          montoInteres: 0,
+          montoInteresMora: 0,
+          montoPagado: plan.cambios[i].despues.pagado,
+          estado: plan.cambios[i].despues.estado as EstadoCuota,
+          detalles: Number(conPago.has(c.id)),
+        })),
+        {
+          capital: plan.despues.monto,
+          interes: 0,
+          condonado: 0,
+          saldo: plan.despues.saldo,
+        },
+        {
+          capital: plan.despues.monto,
+          interes: 0,
+          cantidad,
+          frecuencia,
+          cambiaFrecuencia: frecuencia !== credito.frecuenciaPago,
+          primeraFutura: primera,
+        },
+        hoy,
+      )
+    : null;
+  if (
+    calendario?.conservadas.length &&
+    (calendarioEntrada?.fechaInicio || primerCobro)
+  ) {
+    throw new BadRequestException(
+      'El inicio y el primer cobro tienen historial. Indique el próximo vencimiento del tramo futuro.',
+    );
+  }
+  if (!calendario) return null;
+  return {
+    conservadas: calendario.conservadas.length,
+    futuras: calendario.futuras,
+    cantidad,
+    frecuencia,
+    inicio,
+    plazo: calendarioEntrada?.plazoMeses ?? credito.plazoMeses,
+    primerCobro: calendario.conservadas.length
+      ? credito.fechaPrimerCobro
+      : calendario.futuras[0]?.fechaVencimiento,
+  };
+}
+
+function estadoNuevoDelPlan(
+  estadoAnterior: EstadoPrestamo,
+  plan: ReturnType<typeof prepararCorreccionFinanciera>,
+  hoy: string,
+) {
+  if (estadoAnterior === EstadoPrestamo.BORRADOR) return estadoAnterior;
+  return plan.cambios.some(
+    (c) =>
+      c.despues.pagado < c.despues.monto &&
+      getBogotaDayKey(new Date(c.despues.vence)) < hoy,
+  )
+    ? EstadoPrestamo.EN_MORA
+    : EstadoPrestamo.ACTIVO;
+}
+
+async function preparar(
+  tx: TransaccionPrisma,
+  id: string,
+  condiciones: SimularCorreccionArticuloHistoricoDto,
+) {
+  const credito = await cargarCreditoArticulo(tx, id, condiciones);
+  const marcas = await cargarMarcasCredito(tx, credito);
+  const { cuotas, pagos } = credito;
   const hoy = getBogotaDayKey();
   const estadoAnterior = credito.estado;
   try {
@@ -93,60 +269,14 @@ async function preparar(
       {
         tipo: credito.tipoPrestamo,
         estado: estadoAnterior,
-        fechaCarga: credito.cargaHistoricaEn.toISOString(),
+        fechaCarga: credito.cargaHistoricaEn!.toISOString(),
         ajustesConocidos: Boolean(
-          reprogramacion ||
+          marcas.reprogramacion ||
           credito.extensiones.length ||
           cuotas.some((c) => c.extensionId || c.fechaVencimientoProrroga),
         ),
       },
-      {
-        ficha: {
-          monto: num(credito.monto),
-          precio: nullable(credito.precioVentaArticulo),
-          inicial: num(credito.cuotaInicial),
-          saldo: num(credito.saldoPendiente),
-          pagado: num(credito.totalPagado),
-          capitalPagado: num(credito.capitalPagado),
-          margen: nullable(credito.margenArticulo),
-        },
-        costo: nullable(credito.costoArticulo),
-        tieneContabilidadDirecta: Boolean(
-          movimiento || asiento || credito.precioProductoId,
-        ),
-        tieneInteresOMora: [
-          credito.interesTotal,
-          credito.interesCondonado,
-          credito.interesPagado,
-          credito.interesMoraPagado,
-          ...cuotas.flatMap((c) => [c.montoInteres, c.montoInteresMora]),
-        ].some((n) => num(n) !== 0),
-        cuotas: cuotas.map((c) => ({
-          id: c.id,
-          numero: c.numeroCuota,
-          vence: c.fechaVencimiento.toISOString(),
-          monto: num(c.monto),
-          capital: num(c.montoCapital),
-          pagado: num(c.montoPagado),
-          estado: c.estado,
-          fechaPago: c.fechaPago?.toISOString() ?? null,
-        })),
-        pagos: pagos.map((p) => ({
-          monto: num(p.montoTotal),
-          valido:
-            p.fechaPago >= credito.cargaHistoricaEn! &&
-            p.detalles.every(
-              (d) =>
-                num(d.monto) === num(d.montoCapital) &&
-                num(d.montoInteres) === 0 &&
-                num(d.montoInteresMora) === 0,
-            ),
-          detalles: p.detalles.map((d) => ({
-            cuotaId: d.cuotaId,
-            capital: num(d.montoCapital),
-          })),
-        })),
-      },
+      contextoFinanciero(credito, marcas),
       {
         precio: condiciones.precio,
         inicial: condiciones.inicial,
@@ -154,93 +284,13 @@ async function preparar(
       },
       hoy,
     );
-    const calendarioEntrada = condiciones.calendario;
-    const inicio =
-      leerFechaDeEdicion(calendarioEntrada?.fechaInicio) ?? credito.fechaInicio;
-    const primerCobro = leerFechaDeEdicion(calendarioEntrada?.fechaPrimerCobro);
-    const primeraFutura = leerFechaDeEdicion(
-      calendarioEntrada?.fechaSiguienteCuota,
+    const propuestaCalendario = resolverCalendario(
+      credito,
+      plan,
+      condiciones,
+      hoy,
     );
-    const primera = primerCobro ?? primeraFutura;
-    const frecuencia =
-      calendarioEntrada?.frecuenciaPago ?? credito.frecuenciaPago;
-    const cantidad =
-      calendarioEntrada?.cantidadCuotas ?? credito.cantidadCuotas;
-    if (
-      calendarioEntrada &&
-      (!Number.isInteger(cantidad) ||
-        cantidad < 1 ||
-        cantidad > 1000 ||
-        (primerCobro && primeraFutura) ||
-        (primera && getBogotaDayKey(primera) < getBogotaDayKey(inicio)))
-    ) {
-      throw new BadRequestException(
-        'Revise la cantidad de cuotas y sus vencimientos.',
-      );
-    }
-    const conPago = new Set(
-      pagos.flatMap((p) => p.detalles.map((d) => d.cuotaId)),
-    );
-    const calendario = calendarioEntrada
-      ? proyectarCuotasRestantes(
-          cuotas.map((c, i) => ({
-            ...c,
-            monto: plan.cambios[i].despues.monto,
-            montoCapital: plan.cambios[i].despues.capital,
-            montoInteres: 0,
-            montoInteresMora: 0,
-            montoPagado: plan.cambios[i].despues.pagado,
-            estado: plan.cambios[i].despues.estado as EstadoCuota,
-            detalles: Number(conPago.has(c.id)),
-          })),
-          {
-            capital: plan.despues.monto,
-            interes: 0,
-            condonado: 0,
-            saldo: plan.despues.saldo,
-          },
-          {
-            capital: plan.despues.monto,
-            interes: 0,
-            cantidad,
-            frecuencia,
-            cambiaFrecuencia: frecuencia !== credito.frecuenciaPago,
-            primeraFutura: primera,
-          },
-          hoy,
-        )
-      : null;
-    if (
-      calendario?.conservadas.length &&
-      (calendarioEntrada?.fechaInicio || primerCobro)
-    ) {
-      throw new BadRequestException(
-        'El inicio y el primer cobro tienen historial. Indique el próximo vencimiento del tramo futuro.',
-      );
-    }
-    const propuestaCalendario = calendario
-      ? {
-          conservadas: calendario.conservadas.length,
-          futuras: calendario.futuras,
-          cantidad,
-          frecuencia,
-          inicio,
-          plazo: calendarioEntrada?.plazoMeses ?? credito.plazoMeses,
-          primerCobro: calendario.conservadas.length
-            ? credito.fechaPrimerCobro
-            : calendario.futuras[0]?.fechaVencimiento,
-        }
-      : null;
-    const estadoNuevo =
-      estadoAnterior === EstadoPrestamo.BORRADOR
-        ? estadoAnterior
-        : plan.cambios.some(
-              (c) =>
-                c.despues.pagado < c.despues.monto &&
-                getBogotaDayKey(new Date(c.despues.vence)) < hoy,
-            )
-          ? EstadoPrestamo.EN_MORA
-          : EstadoPrestamo.ACTIVO;
+    const estadoNuevo = estadoNuevoDelPlan(estadoAnterior, plan, hoy);
     const huella = huellaSnapshot({
       id,
       version: credito.version,
@@ -280,6 +330,87 @@ async function preparar(
   }
 }
 
+const ESTADOS_CUOTA_CORRECCION: Record<string, EstadoCuota> = {
+  PENDIENTE: EstadoCuota.PENDIENTE,
+  PAGADA: EstadoCuota.PAGADA,
+  PARCIAL: EstadoCuota.PARCIAL,
+};
+
+type PlanCorreccion = ReturnType<typeof prepararCorreccionFinanciera>;
+
+async function aplicarCambiosCuotas(
+  tx: TransaccionPrisma,
+  prestamoId: string,
+  cambios: PlanCorreccion['cambios'],
+) {
+  for (const { antes, despues } of cambios) {
+    if (
+      antes.monto === despues.monto &&
+      antes.pagado === despues.pagado &&
+      antes.estado === despues.estado
+    )
+      continue;
+    await tx.cuota.update({ // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
+      where: { id: antes.id, prestamoId },
+      data: {
+        monto: despues.monto,
+        montoCapital: despues.capital,
+        montoPagado: despues.pagado,
+        estado:
+          ESTADOS_CUOTA_CORRECCION[despues.estado] ?? EstadoCuota.VENCIDA,
+      },
+    });
+  }
+}
+
+async function registrarAuditoriaCorreccion(
+  tx: TransaccionPrisma,
+  actor: UsuarioAutenticado,
+  prestamoId: string,
+  revision: Awaited<ReturnType<typeof preparar>>,
+  condiciones: SimularCorreccionArticuloHistoricoDto,
+  confirmar: ConfirmarCorreccionArticuloHistoricoDto,
+) {
+  const { plan, estadoAnterior, estadoNuevo, propuestaCalendario } = revision;
+  await tx.registroAuditoria.create({
+    data: {
+      usuarioId: actor.id,
+      rolUsuario: actor.rol,
+      accion: 'CORREGIR_ARTICULO_HISTORICO',
+      entidad: 'Prestamo',
+      entidadId: prestamoId,
+      valoresAnteriores: {
+        ...plan.antes,
+        notas: revision.notasAnteriores,
+        estado: estadoAnterior,
+        condiciones: revision.condicionesAnteriores,
+        cuotas: plan.cambios.map((c) => ({ ...c.antes })),
+      },
+      valoresNuevos: {
+        ...plan.despues,
+        notas: condiciones.notas ?? revision.notasAnteriores,
+        estado: estadoNuevo,
+        cuotas: plan.cambios
+          .slice(0, propuestaCalendario?.conservadas ?? plan.cambios.length)
+          .map((c) => ({ ...c.despues })),
+        ...(propuestaCalendario
+          ? {
+              calendario: JSON.parse(
+                JSON.stringify(propuestaCalendario),
+              ) as Prisma.InputJsonValue,
+            }
+          : {}),
+      },
+      cambios: {
+        motivo: confirmar.motivo,
+        tipoCambio: 'CORRECCION',
+        huella: revision.huella,
+        pagosReales: plan.pagosPosterioresConservados,
+      },
+    },
+  });
+}
+
 export async function corregirArticuloHistorico(
   prisma: PrismaService,
   id: string,
@@ -307,37 +438,8 @@ export async function corregirArticuloHistorico(
             'El crédito o la propuesta cambió. Vuelva a simular antes de confirmar.',
           );
         }
-        const {
-          plan,
-          estadoAnterior,
-          estadoNuevo,
-          version,
-          propuestaCalendario,
-        } = revision;
-        for (const { antes, despues } of plan.cambios) {
-          if (
-            antes.monto === despues.monto &&
-            antes.pagado === despues.pagado &&
-            antes.estado === despues.estado
-          )
-            continue;
-          await tx.cuota.update({
-            where: { id: antes.id, prestamoId: id },
-            data: {
-              monto: despues.monto,
-              montoCapital: despues.capital,
-              montoPagado: despues.pagado,
-              estado:
-                'PENDIENTE' === despues.estado
-                  ? EstadoCuota.PENDIENTE
-                  : despues.estado === 'PAGADA'
-                    ? EstadoCuota.PAGADA
-                    : despues.estado === 'PARCIAL'
-                      ? EstadoCuota.PARCIAL
-                      : EstadoCuota.VENCIDA,
-            },
-          });
-        }
+        const { plan, estadoNuevo, version, propuestaCalendario } = revision;
+        await aplicarCambiosCuotas(tx, id, plan.cambios);
         if (propuestaCalendario) {
           await guardarCuotasFuturas(
             tx,
@@ -373,46 +475,14 @@ export async function corregirArticuloHistorico(
             estadoSincronizacion: EstadoSincronizacion.PENDIENTE,
           },
         });
-        await tx.registroAuditoria.create({
-          data: {
-            usuarioId: actor.id,
-            rolUsuario: actor.rol,
-            accion: 'CORREGIR_ARTICULO_HISTORICO',
-            entidad: 'Prestamo',
-            entidadId: id,
-            valoresAnteriores: {
-              ...plan.antes,
-              notas: revision.notasAnteriores,
-              estado: estadoAnterior,
-              condiciones: revision.condicionesAnteriores,
-              cuotas: plan.cambios.map((c) => ({ ...c.antes })),
-            },
-            valoresNuevos: {
-              ...plan.despues,
-              notas: condiciones.notas ?? revision.notasAnteriores,
-              estado: estadoNuevo,
-              cuotas: plan.cambios
-                .slice(
-                  0,
-                  propuestaCalendario?.conservadas ?? plan.cambios.length,
-                )
-                .map((c) => ({ ...c.despues })),
-              ...(propuestaCalendario
-                ? {
-                    calendario: JSON.parse(
-                      JSON.stringify(propuestaCalendario),
-                    ) as Prisma.InputJsonValue,
-                  }
-                : {}),
-            },
-            cambios: {
-              motivo: confirmar.motivo,
-              tipoCambio: 'CORRECCION',
-              huella: revision.huella,
-              pagosReales: plan.pagosPosterioresConservados,
-            },
-          },
-        });
+        await registrarAuditoriaCorreccion(
+          tx,
+          actor,
+          id,
+          revision,
+          condiciones,
+          confirmar,
+        );
         return revision;
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },

@@ -1,45 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma, RolUsuario } from '@prisma/client';
 import { LedgerService } from '../accounting/ledger.service';
 import { dependenciaSinUsar } from '../common/testing/dobles';
 import { MoraService } from '../loans/mora.service';
-import { PrismaService } from '../prisma/prisma.service';
+import { describeConBaseAislada } from '../common/testing/base-aislada';
 import { PaymentsService } from './payments.service';
 import { aplicarCobro } from './aplicacion-de-cobro';
 import { reversarCargoProrroga } from '../loans/reversar-cargo-prorroga';
 
-const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
-
-(urlPruebas ? describe : describe.skip)(
+describeConBaseAislada(
   'Reversión no destructiva en PostgreSQL aislado',
-  () => {
-    let db: PrismaService;
-    const anterior = process.env.DATABASE_URL;
-
-    beforeAll(async () => {
-      const url = new URL(urlPruebas!);
-      if (
-        url.protocol !== 'postgresql:' ||
-        url.hostname !== '127.0.0.1' ||
-        !url.port ||
-        url.port === '5432' ||
-        url.pathname !== '/fase3_pruebas'
-      ) {
-        throw new Error(
-          'Esta prueba requiere PostgreSQL aislado en fase3_pruebas.',
-        );
-      }
-      process.env.DATABASE_URL = url.href;
-      db = new PrismaService(new EventEmitter2());
-      await db.$connect();
-    });
-
-    afterAll(async () => {
-      await db?.$disconnect();
-      if (anterior === undefined) delete process.env.DATABASE_URL;
-      else process.env.DATABASE_URL = anterior;
-    });
+  'reversión de pagos',
+  (db) => {
 
     it.each([0, 5000])(
       'revierte el cargo impagado con %i de mora anterior cobrada, sin mover la fecha',
@@ -691,5 +663,4 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
         }
       },
     );
-  },
-);
+  });

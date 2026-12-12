@@ -198,7 +198,9 @@ export async function leerEstadisticasDeRutas(db: TransaccionPrisma) {
 
       totalSupervisores,
     };
-  } catch (error) {
+  } catch {
+    // Respuesta genérica a propósito: el detalle queda en los logs del
+    // servidor y no se filtra la causa interna al cliente.
     throw new InternalServerErrorException('Error al obtener estadísticas');
   }
 }

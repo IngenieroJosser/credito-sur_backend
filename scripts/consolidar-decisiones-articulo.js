@@ -1,36 +1,52 @@
 const { parseArgs } = require('node:util');
 const { leerArchivo, guardarFueraDeGit } = require('./preparar-historicos');
 
+const claveOpcion = (e) =>
+  [e.precioTotal, e.capital, e.abonadoPosterior, e.saldoAlCorte, e.cuotas].join('/');
+
+const montoEsperadoCuota = (unico, i, ultima) =>
+  i === ultima ? unico.ultimaCuota : unico.valorCuota;
+
+// La lectura coincide con lo persistido si el plan completo es identico:
+// mismos importes de cabecera y cada cuota con su monto esperado.
+function coincideConPersistido(actual, unico) {
+  const ultima = actual.cuotas.length - 1;
+  return Boolean(unico) && !actual.pagos.length &&
+    unico.precioTotal === actual.precio &&
+    unico.capital === actual.financiado &&
+    unico.abonadoPosterior === actual.pagado &&
+    unico.saldoAlCorte === actual.saldo &&
+    unico.cuotas === actual.cuotas.length &&
+    actual.cuotas.every((c, i) => c.monto === montoEsperadoCuota(unico, i, ultima));
+}
+
+function tipoDecision(opciones) {
+  if (opciones.length === 0) return 'FALTA_EVIDENCIA';
+  if (opciones.length === 1) return 'OPCION_UNICA_DIFIERE_DE_LO_PERSISTIDO';
+  if (new Set(opciones.map(e => e.capital)).size === 1) return 'SOLO_INTERPRETACION_DE_ABONOS';
+  if (new Set(opciones.map(e => e.criterio)).size === 1) return 'SOLO_INTERPRETACION_DE_MONTO';
+  return 'MONTO_Y_ABONOS';
+}
+
 function consolidar({ filas }) {
   const grupos = new Map();
   const resueltosSinCambio = [];
   for (const fila of filas) {
     if (fila.tipo !== 'CREDITO_ARTICULO' || fila.clasificacion !== 'REQUIERE_CONFIRMACION') continue;
     const posibles = fila.escenarios.filter(e => e.saldoAlCorte !== null && e.saldoAlCorte >= 0);
-    const opciones = [...new Map(posibles.map(e => [
-      [e.precioTotal, e.capital, e.abonadoPosterior, e.saldoAlCorte, e.cuotas].join('/'), e,
-    ])).values()];
+    const opciones = [...new Map(posibles.map(e => [claveOpcion(e), e])).values()];
     const actual = fila.actual;
     const caso = {
       fila: fila.fila, referencia: fila.referenciaFuente, numero: actual?.numero ?? null,
       actual: actual ? { capital: actual.financiado, saldo: actual.saldo, pagado: actual.pagado, cuotas: actual.cuotas.length } : null,
       opciones,
     };
-    const unico = opciones.length === 1 && opciones[0];
-    if (actual && unico && !actual.pagos.length && unico.precioTotal === actual.precio &&
-        unico.capital === actual.financiado && unico.abonadoPosterior === actual.pagado &&
-        unico.saldoAlCorte === actual.saldo && unico.cuotas === actual.cuotas.length &&
-        actual.cuotas.every((c, i) => c.monto === (
-          i === actual.cuotas.length - 1 ? unico.ultimaCuota : unico.valorCuota
-        ))) {
+    const unico = opciones.length === 1 ? opciones[0] : null;
+    if (actual && coincideConPersistido(actual, unico)) {
       resueltosSinCambio.push(caso);
       continue;
     }
-    const tipo = opciones.length === 0 ? 'FALTA_EVIDENCIA'
-      : opciones.length === 1 ? 'OPCION_UNICA_DIFIERE_DE_LO_PERSISTIDO'
-      : new Set(opciones.map(e => e.capital)).size === 1 ? 'SOLO_INTERPRETACION_DE_ABONOS'
-      : new Set(opciones.map(e => e.criterio)).size === 1 ? 'SOLO_INTERPRETACION_DE_MONTO'
-      : 'MONTO_Y_ABONOS';
+    const tipo = tipoDecision(opciones);
     const grupo = grupos.get(tipo) ?? [];
     grupo.push(caso);
     grupos.set(tipo, grupo);

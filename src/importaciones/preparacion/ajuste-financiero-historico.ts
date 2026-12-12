@@ -101,8 +101,10 @@ export function prepararCorreccionFinanciera(
         (vencimiento <= hoyBogota && cuota - pagado > antes.monto - antes.pagado)) {
       throw new Error('La propuesta aumentaría deuda retroactiva en una cuota vencida o exigible.');
     }
-    const estado = pagado === cuota ? 'PAGADA' : pagado > 0 ? 'PARCIAL'
-      : antes.estado === 'VENCIDA' ? 'VENCIDA' : 'PENDIENTE';
+    let estado = 'PENDIENTE';
+    if (pagado === cuota) estado = 'PAGADA';
+    else if (pagado > 0) estado = 'PARCIAL';
+    else if (antes.estado === 'VENCIDA') estado = 'VENCIDA';
     return { antes, despues: { ...antes, monto: cuota, capital: cuota, pagado, estado }, pagoReal, abonoHistorico };
   });
   const pagado = historico + real;

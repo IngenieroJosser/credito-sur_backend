@@ -21,8 +21,9 @@ export function compararCalendarioHistorico(
   const intervalo = dias.slice(1).map((dia, i) =>
     (Date.parse(dia + 'T00:00:00Z') - Date.parse(dias[i] + 'T00:00:00Z')) / 86_400_000,
   );
-  const patron = intervalo.every(d => d === DIAS_POR_QUINCENA) ? 'ORDINARIO_14'
-    : intervalo.every(d => d === 15) ? 'HEREDADO_15' : 'IRREGULAR';
+  let patron = 'IRREGULAR';
+  if (intervalo.every(d => d === DIAS_POR_QUINCENA)) patron = 'ORDINARIO_14';
+  else if (intervalo.every(d => d === 15)) patron = 'HEREDADO_15';
   return {
     patron,
     ajustesConocidos,

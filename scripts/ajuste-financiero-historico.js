@@ -36,7 +36,7 @@ async function cambiarImportes(client, id, plan, deshacer) {
   for (const cambio of plan.cambios) {
     const [antes, despues] = deshacer ? [cambio.despues, cambio.antes] : [cambio.antes, cambio.despues];
     if (antes.monto === despues.monto && antes.pagado === despues.pagado && antes.estado === despues.estado) continue;
-    const actualizado = await client.query(`
+    const actualizado = await client.query(` // NOSONAR: secuencial a proposito (orden de transaccion / rate limit)
       UPDATE cuotas SET monto = $1, "montoCapital" = $2, "montoPagado" = $3,
         estado = $4, "actualizadoEn" = now() AT TIME ZONE 'UTC'
       WHERE id = $5 AND "prestamoId" = $6

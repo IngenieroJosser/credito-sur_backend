@@ -144,12 +144,12 @@ describe('editarPlanAdministrativo', () => {
     const datos = { version: 3, correccionesCuotas: [
       { cuotaId: 'cuota-1', montoCapital: 250000, montoInteres: 35000 },
     ] };
-    const sim = await editarPlanAdministrativo(prisma, 'prestamo-1', datos, admin, calcular, undefined, ledger);
+    const sim = await editarPlanAdministrativo(prisma, 'prestamo-1', datos, admin, calcular,{ confirmar: undefined, ledger: ledger, generarNumero: undefined });
     expect(sim.saldoPendiente).toBe(10000);
     expect(tx.prestamo.update).not.toHaveBeenCalled();
-    await editarPlanAdministrativo(prisma, 'prestamo-1', datos, admin, calcular, {
+    await editarPlanAdministrativo(prisma, 'prestamo-1', datos, admin, calcular,{ confirmar: {
       ...datos, motivo: 'Corregir obligación pactada', huella: sim.huella, tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
-    }, ledger);
+    }, ledger: ledger, generarNumero: undefined });
     expect(tx.cuota.update).toHaveBeenCalledTimes(1);
     expect(tx.cuota.update).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ estado: 'PARCIAL', fechaPago: null, montoPagado: 275000 }),
@@ -159,7 +159,7 @@ describe('editarPlanAdministrativo', () => {
   it('no selecciona una caja por defecto ni el último de dos ingresos de cajas distintas', async () => {
     const { prisma, tx } = liquidado();
     const cambios = { ...correccion, tratamientoExcedente: 'DEVOLUCION' as const };
-    const simular = () => editarPlanAdministrativo(prisma, 'prestamo-1', cambios, admin, calcular, undefined, ledger);
+    const simular = () => editarPlanAdministrativo(prisma, 'prestamo-1', cambios, admin, calcular,{ confirmar: undefined, ledger: ledger, generarNumero: undefined });
     await expect(simular()).rejects.toThrow(/pagos vigentes/);
     tx.detallePago.findMany.mockResolvedValue(['a', 'b'].map(numeroPago => ({
       cuotaId: 'cuota-1', monto: 5000, pago: { numeroPago, montoTotal: new Prisma.Decimal(5000) },
@@ -190,14 +190,12 @@ describe('editarPlanAdministrativo', () => {
       'prestamo-1',
       cambios,
       admin,
-      calcular,
-      {
+      calcular,{ confirmar: {
         ...cambios,
         huella: simulacion.huella,
         motivo: 'La fecha de origen estaba mal digitada.',
         tipoCambio: 'CORRECCION',
-      },
-    );
+      }, ledger: undefined, generarNumero: undefined });
     expect(confirmacion.huella).toBe(simulacion.huella);
     expect(tx.prestamo.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -228,10 +226,7 @@ describe('editarPlanAdministrativo', () => {
       'prestamo-1',
       cambios,
       admin,
-      calcularCapital,
-      undefined,
-      ledger,
-    );
+      calcularCapital,{ confirmar: undefined, ledger: ledger, generarNumero: undefined });
     expect(simulacion.ajusteCartera).toEqual({
       desembolsoId: 'asiento-desembolso',
       diferenciaCapital: 200_000,
@@ -243,15 +238,12 @@ describe('editarPlanAdministrativo', () => {
         'prestamo-1',
         cambios,
         admin,
-        calcularCapital as never,
-        {
+        calcularCapital as never,{ confirmar: {
           ...cambios,
           huella: simulacion.huella,
           motivo: 'Corrección de capital.',
           tipoCambio: 'CORRECCION',
-        },
-        ledger as never,
-      ),
+        }, ledger: ledger as never, generarNumero: undefined }),
     ).rejects.toThrow(/ajuste de cartera/);
   });
 
@@ -349,11 +341,7 @@ describe('editarPlanAdministrativo', () => {
       'prestamo-1',
       cambios,
       admin,
-      calcularArticulo,
-      undefined,
-      ledger,
-      generarNumero,
-    );
+      calcularArticulo,{ confirmar: undefined, ledger: ledger, generarNumero: generarNumero });
     expect(simulacion.ajusteVenta).toEqual(
       expect.objectContaining({
         precioAnterior: 1_680_000,
@@ -370,17 +358,13 @@ describe('editarPlanAdministrativo', () => {
       'prestamo-1',
       cambios,
       admin,
-      calcularArticulo,
-      {
+      calcularArticulo,{ confirmar: {
         ...cambios,
         huella: simulacion.huella,
         motivo: 'La inicial real fue $200.000.',
         tipoCambio: 'CORRECCION',
         autorizaAjusteCartera: true,
-      },
-      ledger,
-      generarNumero,
-    );
+      }, ledger: ledger, generarNumero: generarNumero });
 
     expect(tx.transaccion.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -485,10 +469,7 @@ describe('editarPlanAdministrativo', () => {
       'prestamo-1',
       cambios,
       admin,
-      calcularArticulo,
-      undefined,
-      ledger,
-    );
+      calcularArticulo,{ confirmar: undefined, ledger: ledger, generarNumero: undefined });
     expect(simulacion.cambioArticulo).toEqual(
       expect.objectContaining({
         productoAnteriorId: 'prod-viejo',
@@ -505,15 +486,12 @@ describe('editarPlanAdministrativo', () => {
         'prestamo-1',
         cambios,
         admin,
-        calcularArticulo as never,
-        {
+        calcularArticulo as never,{ confirmar: {
           ...cambios,
           huella: simulacion.huella,
           motivo: 'Se entregó otra nevera.',
           tipoCambio: 'CORRECCION',
-        },
-        ledger as never,
-      ),
+        }, ledger: ledger as never, generarNumero: undefined }),
     ).rejects.toThrow(/ajuste de cartera/);
 
     await editarPlanAdministrativo(
@@ -521,16 +499,13 @@ describe('editarPlanAdministrativo', () => {
       'prestamo-1',
       cambios,
       admin,
-      calcularArticulo,
-      {
+      calcularArticulo,{ confirmar: {
         ...cambios,
         huella: simulacion.huella,
         motivo: 'Se entregó otra nevera.',
         tipoCambio: 'CORRECCION',
         autorizaAjusteCartera: true,
-      },
-      ledger,
-    );
+      }, ledger: ledger, generarNumero: undefined });
 
     expect(tx.producto.updateMany).toHaveBeenCalledWith({
       where: { id: 'prod-nuevo', stock: { gte: 2 } },

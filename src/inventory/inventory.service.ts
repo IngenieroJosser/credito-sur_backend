@@ -554,7 +554,7 @@ export class InventoryService {
             const nuevoValor = despues?.[campo];
             if (
               String(anteriorValor ?? '') !== String(nuevoValor ?? '') ||
-              Number(anteriorValor ?? NaN) !== Number(nuevoValor ?? NaN)
+              Number(anteriorValor ?? Number.NaN) !== Number(nuevoValor ?? Number.NaN)
             ) {
               cambios[campo] = {
                 anterior: anteriorValor ?? null,

@@ -306,7 +306,7 @@ describe('reporte de gastos', () => {
      * pagos- NO se movieron, que es la prueba de que la extraccion no
      * cambio nada mas.
      */
-    expect(data.length).toBe(2008166);
+    expect(data).toHaveLength(2008166);
     expect(huellaPdf(data)).toBe('0ee13fede668675c8a57eed2');
   });
 
@@ -335,7 +335,7 @@ describe('historial de pagos', () => {
       FECHA,
     );
     expect(filename).toBe(HUELLA_PAGOS.nombrePdf);
-    expect(data.length).toBe(HUELLA_PAGOS.pdfBytes);
+    expect(data).toHaveLength(HUELLA_PAGOS.pdfBytes);
     expect(huellaPdf(data)).toBe(HUELLA_PAGOS.pdf);
   });
 });
@@ -385,7 +385,7 @@ describe('inventario', () => {
       FECHA,
     );
     expect(filename).toBe(HUELLA_INVENTARIO.nombrePdf);
-    expect(data.length).toBe(HUELLA_INVENTARIO.pdfBytes);
+    expect(data).toHaveLength(HUELLA_INVENTARIO.pdfBytes);
     expect(huellaPdf(data)).toBe(HUELLA_INVENTARIO.pdf);
   });
 });

@@ -1494,6 +1494,48 @@ export async function generarPlantillaClientesCreditos(
   await protegerAutomaticas(wsArticulo);
 
   // ── Hojas de apoyo ────────────────────────────────────────────────────────
+  completarHojasDeApoyo(
+    workbook,
+    datos,
+    wsClientes,
+    wsDinero,
+    wsArticulo,
+    inventarioIntegral,
+    ultimaReferenciaArticulo,
+  );
+
+  escribirGuiaEnInicio(
+    wsInicio,
+    opciones.integral,
+    datos.rutas.length > 0,
+  );
+
+  // Nivel 1 de compresión DEFLATE: reduce notablemente el tiempo de CPU al generar el .xlsx
+  const buffer = await workbook.xlsx.writeBuffer({
+    zip: { compression: 'DEFLATE', compressionOptions: { level: 1 } },
+  });
+  return comoBuffer(
+    buffer,
+    opciones.integral
+      ? 'plantilla-integral-credisur.xlsx'
+      : 'plantilla-clientes-creditos.xlsx',
+  );
+}
+
+/**
+ * Hojas de apoyo y listas de valores del libro: catálogos en «Valores»,
+ * resoluciones de códigos de artículo y los desplegables de las tres hojas
+ * de captura. Todo lo que no se escribe a mano pero la plantilla necesita.
+ */
+function completarHojasDeApoyo(
+  workbook: ExcelJS.Workbook,
+  datos: DatosReferenciaPlantilla,
+  wsClientes: ExcelJS.Worksheet,
+  wsDinero: ExcelJS.Worksheet,
+  wsArticulo: ExcelJS.Worksheet,
+  inventarioIntegral: ExcelJS.Worksheet | undefined,
+  ultimaReferenciaArticulo: number,
+) {
   const valores = hojaValores(workbook, datos);
   hojasDeReferencia(workbook, datos);
   valores.getCell('K1').value = 'Clientes existentes y del libro';
@@ -1616,11 +1658,20 @@ export async function generarPlantillaClientesCreditos(
       `Valores!$H$2:$H$${codigosExistentes + (inventarioIntegral ? FILAS_PREPARADAS : 0) + 1}`,
     );
   }
+}
 
-  // ── Guía de ejemplos y avisos, dentro de Inicio ───────────────────────────
-  // El libro de operación solo muestra cinco hojas (Inicio, Artículos, Clientes,
-  // Créditos de dinero y Créditos de artículo). La guía y el aviso de rutas van
-  // en Inicio, debajo de las instrucciones, para no sumar una pestaña más.
+/**
+ * Guía de ejemplos y avisos, dentro de Inicio.
+ *
+ * El libro de operación solo muestra cinco hojas (Inicio, Artículos, Clientes,
+ * Créditos de dinero y Créditos de artículo). La guía y el aviso de rutas van
+ * en Inicio, debajo de las instrucciones, para no sumar una pestaña más.
+ */
+function escribirGuiaEnInicio(
+  wsInicio: ExcelJS.Worksheet,
+  integral: boolean | undefined,
+  hayRutas: boolean,
+) {
   wsInicio.getColumn(2).width = 90;
   const filaAviso = wsInicio.rowCount + 2;
 
@@ -1632,7 +1683,7 @@ export async function generarPlantillaClientesCreditos(
    * ninguna: la columna no le ofrece nada, llena quinientas filas y recibe
    * quinientos errores. El archivo se lo dice antes de que empiece.
    */
-  if (datos.rutas.length === 0) {
+  if (!hayRutas) {
     wsInicio.getCell(`A${filaAviso}`).value =
       'ANTES DE LLENAR ESTO: cree sus rutas en el sistema';
     wsInicio.getCell(`A${filaAviso}`).font = {
@@ -1656,7 +1707,7 @@ export async function generarPlantillaClientesCreditos(
   // Cada ejemplo nombra las columnas tal como salen en la hoja. Antes esta
   // guía hablaba de columnas que ya no existen —código de importación, nivel
   // de riesgo, tipo de crédito, plazo— y mandaba a llenar cosas que no están.
-  const bloques: Array<[string, string]> = opciones.integral
+  const bloques: Array<[string, string]> = integral
     ? [
         ['Ejemplos', ''],
         [
@@ -1776,7 +1827,7 @@ export async function generarPlantillaClientesCreditos(
     wsInicio.getCell(`A${fila}`).value = campo;
     wsInicio.getCell(`A${fila}`).font = { bold: !valor };
     wsInicio.getCell(`B${fila}`).value = valor;
-    if (opciones.integral) {
+    if (integral) {
       wsInicio.getCell(`B${fila}`).alignment = {
         wrapText: true,
         vertical: 'middle',
@@ -1784,15 +1835,4 @@ export async function generarPlantillaClientesCreditos(
       if (valor) wsInicio.getRow(fila).height = 28;
     }
   });
-
-  // Nivel 1 de compresión DEFLATE: reduce notablemente el tiempo de CPU al generar el .xlsx
-  const buffer = await workbook.xlsx.writeBuffer({
-    zip: { compression: 'DEFLATE', compressionOptions: { level: 1 } },
-  });
-  return comoBuffer(
-    buffer,
-    opciones.integral
-      ? 'plantilla-integral-credisur.xlsx'
-      : 'plantilla-clientes-creditos.xlsx',
-  );
 }

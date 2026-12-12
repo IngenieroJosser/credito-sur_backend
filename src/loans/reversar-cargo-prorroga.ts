@@ -30,7 +30,7 @@ export async function reversarCargoProrroga(
   if (!motivo || motivo.length > 500)
     throw new BadRequestException('Indique un motivo de hasta 500 caracteres.');
 
-  return prisma.$transaction(async (tx) => {
+  return await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${prestamoId} FOR UPDATE`;
     const prestamo = await tx.prestamo.findFirst({
       where: { id: prestamoId, eliminadoEn: null },

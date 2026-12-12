@@ -209,6 +209,10 @@ function makeService(prisma: DobleDePrisma) {
 }
 
 describe('AccountingService financial ledger controls', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
   it('filters costs by account nature independently of the cash line', async () => {
     const prisma = buildPrismaMock();
     await makeService(prisma).getMovimientosLedger({ vistaEgreso: 'COSTOS', cajaId: 'oficina' });
@@ -226,9 +230,6 @@ describe('AccountingService financial ledger controls', () => {
     expect(prisma.journalEntry.count).toHaveBeenCalledWith({
       where: { lines: { some: { cajaId: { not: null }, creditAmount: { gt: 0 } } } },
     });
-  });
-  beforeEach(() => {
-    jest.clearAllMocks();
   });
 
   it('filtra movimientos ledger por el día completo en zona Bogotá y expone la caja afectada', async () => {

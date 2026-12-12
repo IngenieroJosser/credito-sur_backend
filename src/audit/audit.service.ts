@@ -143,290 +143,300 @@ export class AuditService {
 
     const tareas: Array<Promise<void>> = [];
 
-    if (idsPorEntidad.has('CLIENTE')) {
-      tareas.push(
-        this.prisma.cliente
-          .findMany({
-            where: { id: { in: idsDe('CLIENTE') } },
-            select: { id: true, nombres: true, apellidos: true, dni: true },
-          })
-          .then((filas) =>
-            guardar(
-              'CLIENTE',
-              filas.map((f) => [
-                f.id,
-                `${nombreCompleto(f.nombres, f.apellidos) ?? ''}${f.dni ? ` (C.C. ${f.dni})` : ''}`.trim(),
-              ]),
+    // Una entrada por tipo de entidad: la consulta es la misma forma
+    // (findMany por ids + guardar nombre visible) y solo cambian el
+    // modelo, los campos y el formato del nombre.
+    const cargadores: Array<{ clave: string; cargar: () => Promise<void> }> = [
+      {
+        clave: 'CLIENTE',
+        cargar: () =>
+          this.prisma.cliente
+            .findMany({
+              where: { id: { in: idsDe('CLIENTE') } },
+              select: { id: true, nombres: true, apellidos: true, dni: true },
+            })
+            .then((filas) =>
+              guardar(
+                'CLIENTE',
+                filas.map((f) => {
+                  const nombre = nombreCompleto(f.nombres, f.apellidos) ?? '';
+                  const sufijoDni = f.dni ? ` (C.C. ${f.dni})` : '';
+                  return [f.id, `${nombre}${sufijoDni}`.trim()];
+                }),
+              ),
             ),
-          ),
-      );
-    }
-    if (idsPorEntidad.has('USUARIO')) {
-      tareas.push(
-        this.prisma.usuario
-          .findMany({
-            where: { id: { in: idsDe('USUARIO') } },
-            select: { id: true, nombres: true, apellidos: true, correo: true },
-          })
-          .then((filas) =>
-            guardar(
-              'USUARIO',
-              filas.map((f) => [
-                f.id,
-                nombreCompleto(f.nombres, f.apellidos) ?? f.correo,
-              ]),
+      },
+      {
+        clave: 'USUARIO',
+        cargar: () =>
+          this.prisma.usuario
+            .findMany({
+              where: { id: { in: idsDe('USUARIO') } },
+              select: { id: true, nombres: true, apellidos: true, correo: true },
+            })
+            .then((filas) =>
+              guardar(
+                'USUARIO',
+                filas.map((f) => [
+                  f.id,
+                  nombreCompleto(f.nombres, f.apellidos) ?? f.correo,
+                ]),
+              ),
             ),
-          ),
-      );
-    }
-    if (idsPorEntidad.has('PRESTAMO')) {
-      tareas.push(
-        this.prisma.prestamo
-          .findMany({
-            where: { id: { in: idsDe('PRESTAMO') } },
-            select: { id: true, numeroPrestamo: true },
-          })
-          .then((filas) =>
-            guardar(
-              'PRESTAMO',
-              filas.map((f) => [f.id, `Crédito ${f.numeroPrestamo}`]),
-            ),
-          ),
-      );
-    }
-    if (idsPorEntidad.has('PAGO')) {
-      tareas.push(
-        this.prisma.pago
-          .findMany({
-            where: { id: { in: idsDe('PAGO') } },
-            select: { id: true, numeroPago: true },
-          })
-          .then((filas) =>
-            guardar(
-              'PAGO',
-              filas.map((f) => [f.id, `Pago ${f.numeroPago}`]),
-            ),
-          ),
-      );
-    }
-    if (idsPorEntidad.has('PRODUCTO')) {
-      tareas.push(
-        this.prisma.producto
-          .findMany({
-            where: { id: { in: idsDe('PRODUCTO') } },
-            select: { id: true, nombre: true },
-          })
-          .then((filas) =>
-            guardar(
-              'PRODUCTO',
-              filas.map((f) => [f.id, f.nombre]),
-            ),
-          ),
-      );
-    }
-    if (idsPorEntidad.has('RUTA')) {
-      tareas.push(
-        this.prisma.ruta
-          .findMany({
-            where: { id: { in: idsDe('RUTA') } },
-            select: { id: true, nombre: true },
-          })
-          .then((filas) =>
-            guardar(
-              'RUTA',
-              filas.map((f) => [f.id, `Ruta ${f.nombre}`]),
-            ),
-          ),
-      );
-    }
-    if (idsPorEntidad.has('CAJA')) {
-      tareas.push(
-        this.prisma.caja
-          .findMany({
-            where: { id: { in: idsDe('CAJA') } },
-            select: { id: true, nombre: true },
-          })
-          .then((filas) =>
-            guardar(
-              'CAJA',
-              filas.map((f) => [f.id, `Caja ${f.nombre}`]),
-            ),
-          ),
-      );
-    }
-    if (idsPorEntidad.has('GASTO')) {
-      tareas.push(
-        this.prisma.gasto
-          .findMany({
-            where: { id: { in: idsDe('GASTO') } },
-            select: { id: true, numeroGasto: true, descripcion: true },
-          })
-          .then((filas) =>
-            guardar(
-              'GASTO',
-              filas.map((f) => [
-                f.id,
-                `Gasto ${f.numeroGasto} — ${f.descripcion}`,
-              ]),
-            ),
-          ),
-      );
-    }
-    if (idsPorEntidad.has('TRANSACCION')) {
-      tareas.push(
-        this.prisma.transaccion
-          .findMany({
-            where: { id: { in: idsDe('TRANSACCION') } },
-            select: { id: true, numeroTransaccion: true, descripcion: true },
-          })
-          .then((filas) =>
-            guardar(
-              'TRANSACCION',
-              filas.map((f) => [
-                f.id,
-                `${f.numeroTransaccion} — ${f.descripcion}`,
-              ]),
-            ),
-          ),
-      );
-    }
-    if (idsPorEntidad.has('APROBACION')) {
-      tareas.push(
-        this.prisma.aprobacion
-          .findMany({
-            where: { id: { in: idsDe('APROBACION') } },
-            select: { id: true, tipoAprobacion: true },
-          })
-          .then((filas) =>
-            guardar(
-              'APROBACION',
-              filas.map((f) => [f.id, `Solicitud ${f.tipoAprobacion}`]),
-            ),
-          ),
-      );
-    }
-    if (idsPorEntidad.has('CUOTA')) {
-      tareas.push(
-        this.prisma.cuota
-          .findMany({
-            where: { id: { in: idsDe('CUOTA') } },
-            select: { id: true, numeroCuota: true, prestamoId: true },
-          })
-          .then(async (filas) => {
-            const prestamoIds = [...new Set(filas.map((f) => f.prestamoId))];
-            const prestamos = await this.prisma.prestamo.findMany({
-              where: { id: { in: prestamoIds } },
+      },
+      {
+        clave: 'PRESTAMO',
+        cargar: () =>
+          this.prisma.prestamo
+            .findMany({
+              where: { id: { in: idsDe('PRESTAMO') } },
               select: { id: true, numeroPrestamo: true },
-            });
-            const numeroPorPrestamo = new Map(
-              prestamos.map((p) => [p.id, p.numeroPrestamo]),
-            );
-            guardar(
-              'CUOTA',
-              filas.map((f) => [
-                f.id,
-                `Cuota ${f.numeroCuota} del crédito ${numeroPorPrestamo.get(f.prestamoId) ?? ''}`.trim(),
-              ]),
-            );
-          }),
-      );
-    }
-    if (idsPorEntidad.has('REGISTROVISITA')) {
-      tareas.push(
-        this.prisma.registroVisita
-          .findMany({
-            where: { id: { in: idsDe('REGISTROVISITA') } },
-            select: {
-              id: true,
-              fechaVisita: true,
-              cliente: { select: { nombres: true, apellidos: true } },
-            },
-          })
-          .then((filas) =>
-            guardar(
-              'REGISTROVISITA',
-              filas.map((f) => [
-                f.id,
-                `Visita ${f.fechaVisita} — ${nombreCompleto(f.cliente?.nombres, f.cliente?.apellidos) ?? ''}`.trim(),
-              ]),
+            })
+            .then((filas) =>
+              guardar(
+                'PRESTAMO',
+                filas.map((f) => [f.id, `Crédito ${f.numeroPrestamo}`]),
+              ),
             ),
-          ),
-      );
-    }
-    if (idsPorEntidad.has('RUTAJORNADA')) {
-      tareas.push(
-        this.prisma.rutaJornada
-          .findMany({
-            where: { id: { in: idsDe('RUTAJORNADA') } },
-            select: {
-              id: true,
-              fechaOperativa: true,
-              ruta: { select: { nombre: true } },
-            },
-          })
-          .then((filas) =>
-            guardar(
-              'RUTAJORNADA',
-              filas.map((f) => [
-                f.id,
-                `Jornada ${f.fechaOperativa} — ${f.ruta?.nombre ?? ''}`.trim(),
-              ]),
+      },
+      {
+        clave: 'PAGO',
+        cargar: () =>
+          this.prisma.pago
+            .findMany({
+              where: { id: { in: idsDe('PAGO') } },
+              select: { id: true, numeroPago: true },
+            })
+            .then((filas) =>
+              guardar(
+                'PAGO',
+                filas.map((f) => [f.id, `Pago ${f.numeroPago}`]),
+              ),
             ),
-          ),
-      );
-    }
-    if (idsPorEntidad.has('ALERTACLIENTE')) {
-      tareas.push(
-        this.prisma.alertaCliente
-          .findMany({
-            where: { id: { in: idsDe('ALERTACLIENTE') } },
-            select: { id: true, descripcion: true },
-          })
-          .then((filas) =>
-            guardar(
-              'ALERTACLIENTE',
-              filas.map((f) => [
-                f.id,
-                f.descripcion.length > 80
-                  ? `${f.descripcion.slice(0, 80)}…`
-                  : f.descripcion,
-              ]),
+      },
+      {
+        clave: 'PRODUCTO',
+        cargar: () =>
+          this.prisma.producto
+            .findMany({
+              where: { id: { in: idsDe('PRODUCTO') } },
+              select: { id: true, nombre: true },
+            })
+            .then((filas) =>
+              guardar(
+                'PRODUCTO',
+                filas.map((f) => [f.id, f.nombre]),
+              ),
             ),
-          ),
-      );
-    }
-    if (idsPorEntidad.has('IMPORTACIONLOTE')) {
-      tareas.push(
-        this.prisma.importacionLote
-          .findMany({
-            where: { id: { in: idsDe('IMPORTACIONLOTE') } },
-            select: { id: true, nombreArchivo: true },
-          })
-          .then((filas) =>
-            guardar(
-              'IMPORTACIONLOTE',
-              filas.map((f) => [f.id, `Importación ${f.nombreArchivo}`]),
+      },
+      {
+        clave: 'RUTA',
+        cargar: () =>
+          this.prisma.ruta
+            .findMany({
+              where: { id: { in: idsDe('RUTA') } },
+              select: { id: true, nombre: true },
+            })
+            .then((filas) =>
+              guardar(
+                'RUTA',
+                filas.map((f) => [f.id, `Ruta ${f.nombre}`]),
+              ),
             ),
-          ),
-      );
-    }
-    if (idsPorEntidad.has('SYNCCONFLICT')) {
-      tareas.push(
-        this.prisma.syncConflict
-          .findMany({
-            where: { id: { in: idsDe('SYNCCONFLICT') } },
-            select: { id: true, entidad: true, operacion: true },
-          })
-          .then((filas) =>
-            guardar(
-              'SYNCCONFLICT',
-              filas.map((f) => [
-                f.id,
-                `Conflicto ${f.operacion ?? ''} de ${f.entidad ?? ''}`.trim(),
-              ]),
+      },
+      {
+        clave: 'CAJA',
+        cargar: () =>
+          this.prisma.caja
+            .findMany({
+              where: { id: { in: idsDe('CAJA') } },
+              select: { id: true, nombre: true },
+            })
+            .then((filas) =>
+              guardar(
+                'CAJA',
+                filas.map((f) => [f.id, `Caja ${f.nombre}`]),
+              ),
             ),
-          ),
-      );
+      },
+      {
+        clave: 'GASTO',
+        cargar: () =>
+          this.prisma.gasto
+            .findMany({
+              where: { id: { in: idsDe('GASTO') } },
+              select: { id: true, numeroGasto: true, descripcion: true },
+            })
+            .then((filas) =>
+              guardar(
+                'GASTO',
+                filas.map((f) => [
+                  f.id,
+                  `Gasto ${f.numeroGasto} — ${f.descripcion}`,
+                ]),
+              ),
+            ),
+      },
+      {
+        clave: 'TRANSACCION',
+        cargar: () =>
+          this.prisma.transaccion
+            .findMany({
+              where: { id: { in: idsDe('TRANSACCION') } },
+              select: { id: true, numeroTransaccion: true, descripcion: true },
+            })
+            .then((filas) =>
+              guardar(
+                'TRANSACCION',
+                filas.map((f) => [
+                  f.id,
+                  `${f.numeroTransaccion} — ${f.descripcion}`,
+                ]),
+              ),
+            ),
+      },
+      {
+        clave: 'APROBACION',
+        cargar: () =>
+          this.prisma.aprobacion
+            .findMany({
+              where: { id: { in: idsDe('APROBACION') } },
+              select: { id: true, tipoAprobacion: true },
+            })
+            .then((filas) =>
+              guardar(
+                'APROBACION',
+                filas.map((f) => [f.id, `Solicitud ${f.tipoAprobacion}`]),
+              ),
+            ),
+      },
+      {
+        clave: 'CUOTA',
+        cargar: () =>
+          this.prisma.cuota
+            .findMany({
+              where: { id: { in: idsDe('CUOTA') } },
+              select: { id: true, numeroCuota: true, prestamoId: true },
+            })
+            .then(async (filas) => {
+              const prestamoIds = [...new Set(filas.map((f) => f.prestamoId))];
+              const prestamos = await this.prisma.prestamo.findMany({
+                where: { id: { in: prestamoIds } },
+                select: { id: true, numeroPrestamo: true },
+              });
+              const numeroPorPrestamo = new Map<string, string>(
+                prestamos.map((p) => [p.id, p.numeroPrestamo]),
+              );
+              guardar(
+                'CUOTA',
+                filas.map((f) => {
+                  const numero = numeroPorPrestamo.get(f.prestamoId) ?? '';
+                  return [f.id, `Cuota ${f.numeroCuota} del crédito ${numero}`.trim()];
+                }),
+              );
+            }),
+      },
+      {
+        clave: 'REGISTROVISITA',
+        cargar: () =>
+          this.prisma.registroVisita
+            .findMany({
+              where: { id: { in: idsDe('REGISTROVISITA') } },
+              select: {
+                id: true,
+                fechaVisita: true,
+                cliente: { select: { nombres: true, apellidos: true } },
+              },
+            })
+            .then((filas) =>
+              guardar(
+                'REGISTROVISITA',
+                filas.map((f) => [
+                  f.id,
+                  `Visita ${f.fechaVisita} — ${nombreCompleto(f.cliente?.nombres, f.cliente?.apellidos) ?? ''}`.trim(),
+                ]),
+              ),
+            ),
+      },
+      {
+        clave: 'RUTAJORNADA',
+        cargar: () =>
+          this.prisma.rutaJornada
+            .findMany({
+              where: { id: { in: idsDe('RUTAJORNADA') } },
+              select: {
+                id: true,
+                fechaOperativa: true,
+                ruta: { select: { nombre: true } },
+              },
+            })
+            .then((filas) =>
+              guardar(
+                'RUTAJORNADA',
+                filas.map((f) => [
+                  f.id,
+                  `Jornada ${f.fechaOperativa} — ${f.ruta?.nombre ?? ''}`.trim(),
+                ]),
+              ),
+            ),
+      },
+      {
+        clave: 'ALERTACLIENTE',
+        cargar: () =>
+          this.prisma.alertaCliente
+            .findMany({
+              where: { id: { in: idsDe('ALERTACLIENTE') } },
+              select: { id: true, descripcion: true },
+            })
+            .then((filas) =>
+              guardar(
+                'ALERTACLIENTE',
+                filas.map((f) => [
+                  f.id,
+                  f.descripcion.length > 80
+                    ? `${f.descripcion.slice(0, 80)}…`
+                    : f.descripcion,
+                ]),
+              ),
+            ),
+      },
+      {
+        clave: 'IMPORTACIONLOTE',
+        cargar: () =>
+          this.prisma.importacionLote
+            .findMany({
+              where: { id: { in: idsDe('IMPORTACIONLOTE') } },
+              select: { id: true, nombreArchivo: true },
+            })
+            .then((filas) =>
+              guardar(
+                'IMPORTACIONLOTE',
+                filas.map((f) => [f.id, `Importación ${f.nombreArchivo}`]),
+              ),
+            ),
+      },
+      {
+        clave: 'SYNCCONFLICT',
+        cargar: () =>
+          this.prisma.syncConflict
+            .findMany({
+              where: { id: { in: idsDe('SYNCCONFLICT') } },
+              select: { id: true, entidad: true, operacion: true },
+            })
+            .then((filas) =>
+              guardar(
+                'SYNCCONFLICT',
+                filas.map((f) => [
+                  f.id,
+                  `Conflicto ${f.operacion ?? ''} de ${f.entidad ?? ''}`.trim(),
+                ]),
+              ),
+            ),
+      },
+    ];
+
+    for (const { clave, cargar } of cargadores) {
+      if (idsPorEntidad.has(clave)) tareas.push(cargar());
     }
 
     // Las consultas son independientes entre si; si una falla no se ocultan
@@ -447,7 +457,7 @@ export class AuditService {
     /*
      * "Eventos hoy" no puede salir del listado paginado: la página visible
      * es una ventana arbitraria y la fecha UTC del registro no es el día
-     * Bogotá. El conteo lo hace el servidor sobre TODO el historial con los
+     * Bogotá. El conteo lo hace el servidor sobre el historial completo con los
      * límites del día operativo (America/Bogota).
      */
     const { startDate: hoyInicio, endDate: hoyFin } =

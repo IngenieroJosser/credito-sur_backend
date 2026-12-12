@@ -67,6 +67,11 @@ function truncCop(
   return Math.trunc(Number(value) || 0);
 }
 
+function estadoCuotaProyectada(isOverdue: boolean, extensionId: unknown) {
+  if (isOverdue) return EstadoCuota.VENCIDA;
+  return extensionId ? EstadoCuota.PRORROGADA : EstadoCuota.PENDIENTE;
+}
+
 type PaymentActor =
   | {
       id?: string;
@@ -388,41 +393,6 @@ export class PaymentsService {
 
     this.logger.error('Error inesperado registrando pago', error);
     throw error;
-  }
-
-  private async ensureCajaBanco(tx: TransaccionPrisma) {
-    const existing = await tx.caja.findUnique({
-      where: { codigo: 'CAJA-BANCO' },
-      select: { id: true, nombre: true, saldoActual: true },
-    });
-    if (existing?.id) return existing;
-
-    const adminUser = await tx.usuario.findFirst({
-      where: {
-        rol: { in: ['SUPER_ADMINISTRADOR', 'ADMIN'] },
-        estado: 'ACTIVO',
-        eliminadoEn: null,
-      },
-      orderBy: { creadoEn: 'asc' },
-      select: { id: true },
-    });
-    if (!adminUser?.id) {
-      throw new BadRequestException(
-        'No existe un usuario ADMIN/SUPER_ADMIN activo para asignar la Caja Banco. Cree uno e intente nuevamente.',
-      );
-    }
-
-    return tx.caja.create({
-      data: {
-        codigo: 'CAJA-BANCO',
-        nombre: 'Caja Banco',
-        tipo: 'PRINCIPAL',
-        responsableId: adminUser.id,
-        saldoActual: 0,
-        activa: true,
-      },
-      select: { id: true, nombre: true, saldoActual: true },
-    });
   }
 
   constructor(
@@ -2601,13 +2571,434 @@ export class PaymentsService {
       ? getBogotaDayKey(due) < getBogotaDayKey(new Date())
       : false;
     return {
-      estado: isOverdue
-        ? EstadoCuota.VENCIDA
-        : cuota.extensionId
-          ? EstadoCuota.PRORROGADA
-          : EstadoCuota.PENDIENTE,
+      estado: estadoCuotaProyectada(isOverdue, cuota.extensionId),
       fechaPago: null,
     };
+  }
+
+  /**
+   * Verifica que el pago se pueda revertir y devuelve los totales
+   * conciliados contra el crédito. Cualquier inconsistencia aborta la
+   * transacción sin tocar nada.
+   */
+  private async verificarElegibilidadReversion(
+    tx: TransaccionPrisma,
+    pago: Prisma.PagoGetPayload<{}>,
+    prestamo: Prisma.PrestamoGetPayload<{}>,
+    detalles: Prisma.DetallePagoGetPayload<{}>[],
+  ) {
+    if (!detalles.length) {
+      throw new BadRequestException(
+        'El pago no tiene detalles de cuotas; no se puede reversar automáticamente.',
+      );
+    }
+    if (
+      pago.tipoRegistro === 'ABONO' &&
+      Number(prestamo.interesCondonado) > 0 &&
+      detalles.some((d) => d.interesCondonado == null)
+    ) {
+      throw new ConflictException(
+        'Este abono puede incluir interés condonado. Concilie su aplicación antes de reversarlo.',
+      );
+    }
+    const interesRestaurado = detalles.reduce(
+      (total, detalle) => total.plus(detalle.interesCondonado ?? 0),
+      new Prisma.Decimal(0),
+    );
+    if (
+      interesRestaurado.lt(0) ||
+      (interesRestaurado.gt(0) &&
+        (pago.tipoRegistro !== 'ABONO' ||
+          prestamo.interesCondonado.lt(interesRestaurado)))
+    ) {
+      throw new ConflictException(
+        'La condonación no concilia con el crédito.',
+      );
+    }
+
+    const abonoPosterior = await tx.detallePago.findFirst({
+      where: {
+        cuotaId: { in: detalles.map((d) => d.cuotaId) },
+        interesCondonado: { gt: 0 },
+        pago: {
+          id: { not: pago.id },
+          reversion: null,
+          versionAplicacion:
+            pago.versionAplicacion != null
+              ? { gt: pago.versionAplicacion }
+              : { not: null },
+        },
+      },
+      select: { pagoId: true },
+    });
+    if (abonoPosterior) {
+      throw new ConflictException(
+        'Revierta primero el abono posterior que modificó el interés de estas cuotas.',
+      );
+    }
+
+    const montoTotal = Number(pago.montoTotal || 0);
+    const capitalTotal = detalles.reduce(
+      (s: number, d) => s + Number(d.montoCapital || 0),
+      0,
+    );
+    const interesTotal = detalles.reduce(
+      (s: number, d) => s + Number(d.montoInteres || 0),
+      0,
+    );
+    const moraTotal = detalles.reduce(
+      (s: number, d) => s + Number(d.montoInteresMora || 0),
+      0,
+    );
+    if (
+      montoTotal <= 0 ||
+      capitalTotal + interesTotal + moraTotal !== montoTotal ||
+      detalles.reduce((s, d) => s + Number(d.monto), 0) !== montoTotal ||
+      Number(prestamo.totalPagado) < montoTotal ||
+      Number(prestamo.capitalPagado) < capitalTotal ||
+      Number(prestamo.interesPagado) < interesTotal ||
+      Number(prestamo.interesMoraPagado) < moraTotal
+    ) {
+      throw new ConflictException(
+        'El pago no concilia con los acumulados vigentes del crédito.',
+      );
+    }
+    return { interesRestaurado, montoTotal, capitalTotal, interesTotal, moraTotal };
+  }
+
+  /**
+   * Localiza el soporte contable del pago (asiento y/o movimiento de caja)
+   * y prepara las líneas de reversa y los deltas de caja. Verifica que el
+   * asiento original y la caja receptora concilien con el importe.
+   */
+  private async prepararSoporteReversion(
+    tx: TransaccionPrisma,
+    pago: Prisma.PagoGetPayload<{}>,
+  ) {
+    const originalTransaccion = await tx.transaccion.findFirst({
+      where: { tipoReferencia: 'PAGO', referenciaId: pago.numeroPago },
+    });
+    const originalEntry = await tx.journalEntry.findFirst({
+      where: { referenceType: 'PAGO', referenceId: pago.id },
+      include: { lines: true },
+    });
+    if (!originalEntry && !originalTransaccion) {
+      throw new ConflictException(
+        'No se encontró el soporte contable del pago.',
+      );
+    }
+    if (
+      originalTransaccion &&
+      (originalTransaccion.tipo !== TipoTransaccion.INGRESO ||
+        !originalTransaccion.monto.eq(pago.montoTotal))
+    ) {
+      throw new ConflictException(
+        'El movimiento original no coincide con el importe del pago.',
+      );
+    }
+    const cero = new Prisma.Decimal(0);
+    const deltasCaja = new Map<string, Prisma.Decimal>();
+    const lineasReversas = originalEntry?.lines.map((linea) => {
+      const cajaDelta = linea.cajaId
+        ? (
+            linea.cajaDelta ??
+            (linea.debitAmount ?? cero).minus(linea.creditAmount ?? cero)
+          ).neg()
+        : null;
+      if (linea.cajaId && cajaDelta) {
+        deltasCaja.set(
+          linea.cajaId,
+          (deltasCaja.get(linea.cajaId) ?? cero).plus(cajaDelta),
+        );
+      }
+      return {
+        accountCode: linea.accountCode,
+        debitAmount: linea.creditAmount,
+        creditAmount: linea.debitAmount,
+        cajaId: linea.cajaId,
+        cajaDelta,
+      };
+    });
+    if (originalEntry) {
+      const diferencia = originalEntry.lines.reduce(
+        (saldo, linea) =>
+          saldo.plus(linea.debitAmount ?? 0).minus(linea.creditAmount ?? 0),
+        cero,
+      );
+      const movimientoCaja = [...deltasCaja].filter(
+        ([, delta]) => !delta.isZero(),
+      );
+      if (
+        !diferencia.isZero() ||
+        movimientoCaja.length !== 1 ||
+        !movimientoCaja[0][1].eq(pago.montoTotal.neg()) ||
+        (originalTransaccion &&
+          movimientoCaja[0][0] !== originalTransaccion.cajaId)
+      ) {
+        throw new ConflictException(
+          'El asiento original y la caja receptora no concilian con el pago.',
+        );
+      }
+    }
+    return { originalTransaccion, originalEntry, lineasReversas, deltasCaja };
+  }
+
+  /** Descuenta cada detalle del pago de su cuota, bloqueando la fila. */
+  private async revertirCuotasDelPago(
+    tx: TransaccionPrisma,
+    pago: Prisma.PagoGetPayload<{}>,
+    detalles: Prisma.DetallePagoGetPayload<{}>[],
+  ) {
+    for (const detalle of detalles) {
+      await tx.$queryRaw`SELECT id FROM "cuotas" WHERE id = ${detalle.cuotaId} FOR UPDATE`; // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
+      const cuota = await tx.cuota.findUnique({ // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
+        where: { id: detalle.cuotaId },
+      });
+      if (!cuota)
+        throw new NotFoundException(`Cuota ${detalle.cuotaId} no encontrada`);
+
+      const nextPaid = cuota.montoPagado.minus(detalle.monto);
+      if (cuota.prestamoId !== pago.prestamoId || nextPaid.lt(0)) {
+        throw new ConflictException(
+          'El detalle no coincide con el monto aplicado a la cuota.',
+        );
+      }
+      const restitucion = detalle.interesCondonado;
+      if (
+        restitucion?.gt(0) &&
+        (!detalle.montoCuotaResultante?.eq(cuota.monto) ||
+          !detalle.pagadoCuotaResultante?.eq(cuota.montoPagado) ||
+          !detalle.interesCuotaResultante?.eq(cuota.montoInteres) ||
+          !cuota.monto.eq(cuota.montoCapital.plus(cuota.montoInteres)) ||
+          !cuota.montoInteresMora.isZero())
+      ) {
+        throw new ConflictException(
+          'La cuota cambió después del abono; concilie sus movimientos antes de reversarlo.',
+        );
+      }
+      const montoRestaurado = cuota.monto.plus(restitucion ?? 0);
+      const nextState = this.getCuotaStateAfterRevert(
+        cuota,
+        Number(nextPaid),
+        Number(montoRestaurado),
+      );
+      await tx.cuota.update({ // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
+        where: { id: cuota.id },
+        data: {
+          montoPagado: nextPaid,
+          estado: nextState.estado,
+          fechaPago: nextState.fechaPago,
+          ...(restitucion?.gt(0) && {
+            monto: montoRestaurado,
+            montoInteres: { increment: restitucion },
+          }),
+        },
+      });
+    }
+  }
+
+  /**
+   * Recalcula el estado del crédito tras la reversión y actualiza sus
+   * acumulados. Devuelve el saldo y el estado resultantes.
+   */
+  private async actualizarPrestamoTrasReversion(
+    tx: TransaccionPrisma,
+    pago: Prisma.PagoGetPayload<{}>,
+    prestamo: Prisma.PrestamoGetPayload<{}>,
+    totales: {
+      montoTotal: number;
+      capitalTotal: number;
+      interesTotal: number;
+      moraTotal: number;
+      interesRestaurado: Prisma.Decimal;
+    },
+  ) {
+    const { startDate: inicioHoy } = getBogotaStartEndOfDayFromKey(
+      getBogotaDayKey(new Date()),
+    );
+    const cuotasVencidas = await tx.cuota.count({
+      where: {
+        prestamoId: pago.prestamoId,
+        estado: {
+          in: [
+            EstadoCuota.PENDIENTE,
+            EstadoCuota.PARCIAL,
+            EstadoCuota.VENCIDA,
+            EstadoCuota.PRORROGADA,
+          ],
+        },
+        monto: { gt: tx.cuota.fields.montoPagado },
+        OR: [
+          { fechaVencimientoProrroga: { lt: inicioHoy } },
+          {
+            fechaVencimientoProrroga: null,
+            fechaVencimiento: { lt: inicioHoy },
+          },
+        ],
+      },
+    });
+    const saldoDespues = prestamo.saldoPendiente
+      .plus(pago.montoTotal)
+      .plus(totales.interesRestaurado);
+    const estadosProtegidos: readonly EstadoPrestamo[] = [
+      EstadoPrestamo.INCUMPLIDO,
+      EstadoPrestamo.PERDIDA,
+    ];
+    let estadoDespues: EstadoPrestamo = EstadoPrestamo.ACTIVO;
+    if (estadosProtegidos.includes(prestamo.estado)) estadoDespues = prestamo.estado;
+    else if (cuotasVencidas > 0) estadoDespues = EstadoPrestamo.EN_MORA;
+
+    await tx.prestamo.update({
+      where: { id: pago.prestamoId },
+      data: {
+        totalPagado: Number(prestamo.totalPagado) - totales.montoTotal,
+        capitalPagado: Number(prestamo.capitalPagado) - totales.capitalTotal,
+        interesPagado: Number(prestamo.interesPagado) - totales.interesTotal,
+        interesMoraPagado:
+          Number(prestamo.interesMoraPagado) - totales.moraTotal,
+        saldoPendiente: saldoDespues,
+        ...(totales.interesRestaurado.gt(0) && {
+          interesCondonado: { decrement: totales.interesRestaurado },
+        }),
+        estado: estadoDespues,
+        version: { increment: 1 },
+        estadoSincronizacion: 'PENDIENTE',
+      },
+    });
+    return { saldoDespues, estadoDespues };
+  }
+
+  /**
+   * Crea el movimiento de egreso, el asiento de reversa y aplica los
+   * deltas de caja. Devuelve los ids para `ReversionPago`.
+   */
+  private async registrarSoporteReversion(
+    tx: TransaccionPrisma,
+    pago: Prisma.PagoGetPayload<{}>,
+    soporte: {
+      originalTransaccion: Prisma.TransaccionGetPayload<{}> | null;
+      originalEntry: Prisma.JournalEntryGetPayload<{ include: { lines: true } }> | null;
+      lineasReversas:
+        | {
+            accountCode: string;
+            debitAmount: Prisma.Decimal | null;
+            creditAmount: Prisma.Decimal | null;
+            cajaId: string | null;
+            cajaDelta: Prisma.Decimal | null;
+          }[]
+        | undefined;
+      deltasCaja: Map<string, Prisma.Decimal>;
+    },
+    actorId: string,
+    motivo: string,
+    montoTotal: number,
+    reverseId: string,
+  ) {
+    const transaccionReversa = soporte.originalTransaccion
+      ? await tx.transaccion.create({
+          data: {
+            numeroTransaccion: this.generarNumeroTransaccion('TRX-REV'),
+            cajaId: soporte.originalTransaccion.cajaId,
+            tipo: TipoTransaccion.EGRESO,
+            monto: montoTotal,
+            descripcion: `Reverso pago ${pago.numeroPago}`,
+            notas: motivo,
+            creadoPorId: actorId,
+            tipoReferencia: 'REVERSO_PAGO',
+            referenciaId: pago.numeroPago,
+          },
+          select: { id: true },
+        })
+      : null;
+
+    let asientoReversaId: string | undefined;
+    if (soporte.originalEntry) {
+      const asiento = await tx.journalEntry.create({
+        data: {
+          referenceType: 'AJUSTE',
+          referenceId: reverseId,
+          description: `Reverso administrativo de pago ${pago.numeroPago}`,
+          createdBy: actorId,
+          lines: { create: soporte.lineasReversas },
+        },
+        select: { id: true },
+      });
+      asientoReversaId = asiento.id;
+
+      for (const [cajaId, delta] of soporte.deltasCaja) {
+        if (!delta.isZero())
+          await this.ledgerService.aplicarDeltaCajaSeguro( // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
+            tx,
+            cajaId,
+            Number(delta),
+          );
+      }
+    } else if (soporte.originalTransaccion) {
+      await this.ledgerService.aplicarDeltaCajaSeguro(
+        tx,
+        soporte.originalTransaccion.cajaId,
+        -montoTotal,
+      );
+    }
+    return {
+      transaccionReversaId: transaccionReversa?.id,
+      asientoReversaId,
+    };
+  }
+
+  /**
+   * Si el pago vino de una visita de ruta y ya no queda otro recaudo ese
+   * día para el cliente, la visita vuelve a pendiente (solo si el estado
+   * lo generó la cobranza, no una gestión manual posterior).
+   */
+  private async revertirVisitaRutaDelPago(
+    tx: TransaccionPrisma,
+    pago: Prisma.PagoGetPayload<{}>,
+  ) {
+    if (!pago.rutaId) return;
+    const fechaVisita = this.parseFechaOperativaPagoKey(
+      pago.fechaOperativaRuta ?? undefined,
+      pago.fechaPago,
+    );
+    const { startDate, endDate } =
+      getBogotaStartEndOfDayFromKey(fechaVisita);
+    const otroRecaudo = await tx.pago.findFirst({
+      where: {
+        rutaId: pago.rutaId,
+        clienteId: pago.clienteId,
+        reversion: null,
+        OR: [
+          { fechaOperativaRuta: fechaVisita },
+          {
+            fechaOperativaRuta: null,
+            fechaPago: { gte: startDate, lte: endDate },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+    if (otroRecaudo) return;
+    await tx.registroVisita.updateMany({
+      where: {
+        rutaId: pago.rutaId,
+        clienteId: pago.clienteId,
+        prestamoId: pago.prestamoId,
+        fechaVisita,
+        estadoVisita: { in: ['pagado', 'gestionado'] },
+        notas: {
+          in: [
+            'Gestión operativa completada por registro de pago.',
+            'Gestión operativa completada por registro de abono.',
+            'Ausencia anulada automáticamente por registro de pago.',
+            'Ausencia anulada automáticamente por registro de abono.',
+          ],
+        },
+      },
+      data: {
+        estadoVisita: 'pendiente',
+        notas: 'Recaudo revertido; consultar el pago original.',
+      },
+    });
   }
 
   async revertPaymentForRepair(params: {
@@ -2693,295 +3084,24 @@ export class PaymentsService {
       const detalles = await tx.detallePago.findMany({
         where: { pagoId: pago.id },
       });
-      if (!detalles.length) {
-        throw new BadRequestException(
-          'El pago no tiene detalles de cuotas; no se puede reversar automáticamente.',
-        );
-      }
-      if (
-        pago.tipoRegistro === 'ABONO' &&
-        Number(prestamo.interesCondonado) > 0 &&
-        detalles.some((d) => d.interesCondonado == null)
-      ) {
-        throw new ConflictException(
-          'Este abono puede incluir interés condonado. Concilie su aplicación antes de reversarlo.',
-        );
-      }
-      const interesRestaurado = detalles.reduce(
-        (total, detalle) => total.plus(detalle.interesCondonado ?? 0),
-        new Prisma.Decimal(0),
+
+      const totales = await this.verificarElegibilidadReversion(
+        tx,
+        pago,
+        prestamo,
+        detalles,
       );
-      if (
-        interesRestaurado.lt(0) ||
-        (interesRestaurado.gt(0) &&
-          (pago.tipoRegistro !== 'ABONO' ||
-            prestamo.interesCondonado.lt(interesRestaurado)))
-      ) {
-        throw new ConflictException(
-          'La condonación no concilia con el crédito.',
-        );
-      }
+      const { interesRestaurado, montoTotal, capitalTotal, interesTotal, moraTotal } = totales;
+      const soporte = await this.prepararSoporteReversion(tx, pago);
 
-      const abonoPosterior = await tx.detallePago.findFirst({
-        where: {
-          cuotaId: { in: detalles.map((d) => d.cuotaId) },
-          interesCondonado: { gt: 0 },
-          pago: {
-            id: { not: pago.id },
-            reversion: null,
-            versionAplicacion:
-              pago.versionAplicacion != null
-                ? { gt: pago.versionAplicacion }
-                : { not: null },
-          },
-        },
-        select: { pagoId: true },
-      });
-      if (abonoPosterior) {
-        throw new ConflictException(
-          'Revierta primero el abono posterior que modificó el interés de estas cuotas.',
-        );
-      }
+      await this.revertirCuotasDelPago(tx, pago, detalles);
+      const { saldoDespues, estadoDespues } =
+        await this.actualizarPrestamoTrasReversion(tx, pago, prestamo, totales);
 
-      const montoTotal = Number(pago.montoTotal || 0);
-      const capitalTotal = detalles.reduce(
-        (s: number, d) => s + Number(d.montoCapital || 0),
-        0,
-      );
-      const interesTotal = detalles.reduce(
-        (s: number, d) => s + Number(d.montoInteres || 0),
-        0,
-      );
-      const moraTotal = detalles.reduce(
-        (s: number, d) => s + Number(d.montoInteresMora || 0),
-        0,
-      );
-      if (
-        montoTotal <= 0 ||
-        capitalTotal + interesTotal + moraTotal !== montoTotal ||
-        detalles.reduce((s, d) => s + Number(d.monto), 0) !== montoTotal ||
-        Number(prestamo.totalPagado) < montoTotal ||
-        Number(prestamo.capitalPagado) < capitalTotal ||
-        Number(prestamo.interesPagado) < interesTotal ||
-        Number(prestamo.interesMoraPagado) < moraTotal
-      ) {
-        throw new ConflictException(
-          'El pago no concilia con los acumulados vigentes del crédito.',
+      const { transaccionReversaId, asientoReversaId } =
+        await this.registrarSoporteReversion(
+          tx, pago, soporte, actorId, motivo, montoTotal, reverseId,
         );
-      }
-      const originalTransaccion = await tx.transaccion.findFirst({
-        where: { tipoReferencia: 'PAGO', referenciaId: pago.numeroPago },
-      });
-      const originalEntry = await tx.journalEntry.findFirst({
-        where: { referenceType: 'PAGO', referenceId: pago.id },
-        include: { lines: true },
-      });
-      if (!originalEntry && !originalTransaccion) {
-        throw new ConflictException(
-          'No se encontró el soporte contable del pago.',
-        );
-      }
-      if (
-        originalTransaccion &&
-        (originalTransaccion.tipo !== TipoTransaccion.INGRESO ||
-          !originalTransaccion.monto.eq(pago.montoTotal))
-      ) {
-        throw new ConflictException(
-          'El movimiento original no coincide con el importe del pago.',
-        );
-      }
-      const cero = new Prisma.Decimal(0);
-      const deltasCaja = new Map<string, Prisma.Decimal>();
-      const lineasReversas = originalEntry?.lines.map((linea) => {
-        const cajaDelta = linea.cajaId
-          ? (
-              linea.cajaDelta ??
-              (linea.debitAmount ?? cero).minus(linea.creditAmount ?? cero)
-            ).neg()
-          : null;
-        if (linea.cajaId && cajaDelta) {
-          deltasCaja.set(
-            linea.cajaId,
-            (deltasCaja.get(linea.cajaId) ?? cero).plus(cajaDelta),
-          );
-        }
-        return {
-          accountCode: linea.accountCode,
-          debitAmount: linea.creditAmount,
-          creditAmount: linea.debitAmount,
-          cajaId: linea.cajaId,
-          cajaDelta,
-        };
-      });
-      if (originalEntry) {
-        const diferencia = originalEntry.lines.reduce(
-          (saldo, linea) =>
-            saldo.plus(linea.debitAmount ?? 0).minus(linea.creditAmount ?? 0),
-          cero,
-        );
-        const movimientoCaja = [...deltasCaja].filter(
-          ([, delta]) => !delta.isZero(),
-        );
-        if (
-          !diferencia.isZero() ||
-          movimientoCaja.length !== 1 ||
-          !movimientoCaja[0][1].eq(pago.montoTotal.neg()) ||
-          (originalTransaccion &&
-            movimientoCaja[0][0] !== originalTransaccion.cajaId)
-        ) {
-          throw new ConflictException(
-            'El asiento original y la caja receptora no concilian con el pago.',
-          );
-        }
-      }
-
-      for (const detalle of detalles) {
-        await tx.$queryRaw`SELECT id FROM "cuotas" WHERE id = ${detalle.cuotaId} FOR UPDATE`;
-        const cuota = await tx.cuota.findUnique({
-          where: { id: detalle.cuotaId },
-        });
-        if (!cuota)
-          throw new NotFoundException(`Cuota ${detalle.cuotaId} no encontrada`);
-
-        const nextPaid = cuota.montoPagado.minus(detalle.monto);
-        if (cuota.prestamoId !== pago.prestamoId || nextPaid.lt(0)) {
-          throw new ConflictException(
-            'El detalle no coincide con el monto aplicado a la cuota.',
-          );
-        }
-        const restitucion = detalle.interesCondonado;
-        if (
-          restitucion?.gt(0) &&
-          (!detalle.montoCuotaResultante?.eq(cuota.monto) ||
-            !detalle.pagadoCuotaResultante?.eq(cuota.montoPagado) ||
-            !detalle.interesCuotaResultante?.eq(cuota.montoInteres) ||
-            !cuota.monto.eq(cuota.montoCapital.plus(cuota.montoInteres)) ||
-            !cuota.montoInteresMora.isZero())
-        ) {
-          throw new ConflictException(
-            'La cuota cambió después del abono; concilie sus movimientos antes de reversarlo.',
-          );
-        }
-        const montoRestaurado = cuota.monto.plus(restitucion ?? 0);
-        const nextState = this.getCuotaStateAfterRevert(
-          cuota,
-          Number(nextPaid),
-          Number(montoRestaurado),
-        );
-        await tx.cuota.update({
-          where: { id: cuota.id },
-          data: {
-            montoPagado: nextPaid,
-            estado: nextState.estado,
-            fechaPago: nextState.fechaPago,
-            ...(restitucion?.gt(0) && {
-              monto: montoRestaurado,
-              montoInteres: { increment: restitucion },
-            }),
-          },
-        });
-      }
-
-      const { startDate: inicioHoy } = getBogotaStartEndOfDayFromKey(
-        getBogotaDayKey(new Date()),
-      );
-      const cuotasVencidas = await tx.cuota.count({
-        where: {
-          prestamoId: pago.prestamoId,
-          estado: {
-            in: [
-              EstadoCuota.PENDIENTE,
-              EstadoCuota.PARCIAL,
-              EstadoCuota.VENCIDA,
-              EstadoCuota.PRORROGADA,
-            ],
-          },
-          monto: { gt: tx.cuota.fields.montoPagado },
-          OR: [
-            { fechaVencimientoProrroga: { lt: inicioHoy } },
-            {
-              fechaVencimientoProrroga: null,
-              fechaVencimiento: { lt: inicioHoy },
-            },
-          ],
-        },
-      });
-      const saldoDespues = prestamo.saldoPendiente
-        .plus(pago.montoTotal)
-        .plus(interesRestaurado);
-      const estadosProtegidos: readonly EstadoPrestamo[] = [
-        EstadoPrestamo.INCUMPLIDO,
-        EstadoPrestamo.PERDIDA,
-      ];
-      const estadoDespues = estadosProtegidos.includes(prestamo.estado)
-        ? prestamo.estado
-        : cuotasVencidas > 0
-          ? EstadoPrestamo.EN_MORA
-          : EstadoPrestamo.ACTIVO;
-
-      await tx.prestamo.update({
-        where: { id: pago.prestamoId },
-        data: {
-          totalPagado: Number(prestamo.totalPagado) - montoTotal,
-          capitalPagado: Number(prestamo.capitalPagado) - capitalTotal,
-          interesPagado: Number(prestamo.interesPagado) - interesTotal,
-          interesMoraPagado: Number(prestamo.interesMoraPagado) - moraTotal,
-          saldoPendiente: saldoDespues,
-          ...(interesRestaurado.gt(0) && {
-            interesCondonado: { decrement: interesRestaurado },
-          }),
-          estado: estadoDespues,
-          version: { increment: 1 },
-          estadoSincronizacion: 'PENDIENTE',
-        },
-      });
-
-      const transaccionReversa = originalTransaccion
-        ? await tx.transaccion.create({
-            data: {
-              numeroTransaccion: this.generarNumeroTransaccion('TRX-REV'),
-              cajaId: originalTransaccion.cajaId,
-              tipo: TipoTransaccion.EGRESO,
-              monto: montoTotal,
-              descripcion: `Reverso pago ${pago.numeroPago}`,
-              notas: motivo,
-              creadoPorId: actorId,
-              tipoReferencia: 'REVERSO_PAGO',
-              referenciaId: pago.numeroPago,
-            },
-            select: { id: true },
-          })
-        : null;
-
-      let asientoReversaId: string | undefined;
-      if (originalEntry) {
-        const asiento = await tx.journalEntry.create({
-          data: {
-            referenceType: 'AJUSTE',
-            referenceId: reverseId,
-            description: `Reverso administrativo de pago ${pago.numeroPago}`,
-            createdBy: actorId,
-            lines: { create: lineasReversas },
-          },
-          select: { id: true },
-        });
-        asientoReversaId = asiento.id;
-
-        for (const [cajaId, delta] of deltasCaja) {
-          if (!delta.isZero())
-            await this.ledgerService.aplicarDeltaCajaSeguro(
-              tx,
-              cajaId,
-              Number(delta),
-            );
-        }
-      } else if (originalTransaccion) {
-        await this.ledgerService.aplicarDeltaCajaSeguro(
-          tx,
-          originalTransaccion.cajaId,
-          -montoTotal,
-        );
-      }
 
       const reversionCreada = await tx.reversionPago.create({
         data: {
@@ -2991,57 +3111,11 @@ export class PaymentsService {
           monto: montoTotal,
           saldoRestaurado: saldoDespues,
           cuotasAfectadas: detalles.length,
-          transaccionReversaId: transaccionReversa?.id,
+          transaccionReversaId,
           asientoReversaId,
         },
       });
-      if (pago.rutaId) {
-        const fechaVisita = this.parseFechaOperativaPagoKey(
-          pago.fechaOperativaRuta ?? undefined,
-          pago.fechaPago,
-        );
-        const { startDate, endDate } =
-          getBogotaStartEndOfDayFromKey(fechaVisita);
-        const otroRecaudo = await tx.pago.findFirst({
-          where: {
-            rutaId: pago.rutaId,
-            clienteId: pago.clienteId,
-            reversion: null,
-            OR: [
-              { fechaOperativaRuta: fechaVisita },
-              {
-                fechaOperativaRuta: null,
-                fechaPago: { gte: startDate, lte: endDate },
-              },
-            ],
-          },
-          select: { id: true },
-        });
-        if (!otroRecaudo) {
-          // Solo corrige el estado generado por la cobranza, no una gestión manual posterior.
-          await tx.registroVisita.updateMany({
-            where: {
-              rutaId: pago.rutaId,
-              clienteId: pago.clienteId,
-              prestamoId: pago.prestamoId,
-              fechaVisita,
-              estadoVisita: { in: ['pagado', 'gestionado'] },
-              notas: {
-                in: [
-                  'Gestión operativa completada por registro de pago.',
-                  'Gestión operativa completada por registro de abono.',
-                  'Ausencia anulada automáticamente por registro de pago.',
-                  'Ausencia anulada automáticamente por registro de abono.',
-                ],
-              },
-            },
-            data: {
-              estadoVisita: 'pendiente',
-              notas: 'Recaudo revertido; consultar el pago original.',
-            },
-          });
-        }
-      }
+      await this.revertirVisitaRutaDelPago(tx, pago);
       await this.moraService.recalcularNivelRiesgoCliente(pago.clienteId, tx);
 
       const result = {

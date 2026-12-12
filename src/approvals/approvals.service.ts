@@ -122,6 +122,26 @@ type AprobacionConSolicitante = Prisma.AprobacionGetPayload<
   typeof aprobacionConSolicitante
 >;
 
+function estadoResultadoAprobacion(
+  decision: 'APROBADA' | 'RECHAZADA' | 'CONFIRMADA' | 'REVERTIDA',
+) {
+  if (decision === 'APROBADA' || decision === 'CONFIRMADA') return 'APROBADO';
+  return decision === 'REVERTIDA' ? 'PENDIENTE' : 'RECHAZADO';
+}
+
+function sufijoMotivoRechazo(
+  motivo: string | null | undefined,
+  prefijo = ' — ',
+) {
+  return motivo ? `${prefijo}${motivo}` : '';
+}
+
+function notaReversionSuperadmin(notas: string | null | undefined, comentarios: string | null) {
+  const sufijoRechazo = comentarios ? ` | Rechazo original: ${comentarios}` : '';
+  const motivo = notas ? `: ${notas}` : ' para re-evaluación';
+  return `[SuperAdmin] Revertido a pendiente${motivo}${sufijoRechazo}`;
+}
+
 @Injectable()
 export class ApprovalsService {
   /**
@@ -800,7 +820,7 @@ export class ApprovalsService {
             cajaId: original.cajaId,
             tipo: tipoReversa,
             monto: Number(original.monto || 0),
-            descripcion: `Reversa de ${original.descripcion || 'movimiento'}${motivoRechazo ? ` — ${motivoRechazo}` : ''}`,
+            descripcion: `Reversa de ${original.descripcion || 'movimiento'}${sufijoMotivoRechazo(motivoRechazo)}`,
             creadoPorId: reversadoPorId || original.creadoPorId,
             aprobadoPorId: reversadoPorId || undefined,
             tipoReferencia: original.tipoReferencia || 'PRESTAMO',
@@ -894,7 +914,7 @@ export class ApprovalsService {
           {
             referenceType: reversaReferenceType,
             referenceId: reversaReferenceId,
-            description: `Reversa de asiento ${original.referenceType || ''} ${original.referenceId || ''}${motivoRechazo ? ` — ${motivoRechazo}` : ''}`,
+            description: `Reversa de asiento ${original.referenceType || ''} ${original.referenceId || ''}${sufijoMotivoRechazo(motivoRechazo)}`,
             createdBy: reversadoPorId || original.createdBy,
             lines: reversalLines,
           },
@@ -1030,7 +1050,7 @@ export class ApprovalsService {
         {
           referenceType: 'AJUSTE',
           referenceId: `REAPERTURA:${original.id}`,
-          description: `Reapertura provisional de ${original.referenceType || ''} ${original.referenceId || ''}${notas ? ` — ${notas}` : ''}`,
+          description: `Reapertura provisional de ${original.referenceType || ''} ${original.referenceId || ''}${sufijoMotivoRechazo(notas)}`,
           createdBy: userId,
           lines: original.lines
             .map((line) => {
@@ -1584,17 +1604,12 @@ export class ApprovalsService {
         },
         valoresNuevos: {
           tipoAprobacion: approval.tipoAprobacion,
-          estado:
-            decision === 'APROBADA' || decision === 'CONFIRMADA'
-              ? 'APROBADO'
-              : decision === 'REVERTIDA'
-                ? 'PENDIENTE'
-                : 'RECHAZADO',
+          estado: estadoResultadoAprobacion(decision),
           referenciaId: approval.referenciaId,
           tablaReferencia: approval.tablaReferencia,
           solicitadoPorId: approval.solicitadoPorId,
           decisionPorId: actorId,
-          ...(extra ?? {}),
+          ...extra,
         },
       },
     });
@@ -1902,12 +1917,9 @@ export class ApprovalsService {
     const origenGestion = String(data?.origenGestion || '').trim();
     const fechaOperativaRuta = String(data?.fechaOperativaRuta || '').trim();
     const cuotaId = String(data?.cuotaId || '').trim();
-    const tipoRegistro =
-      data?.tipoRegistro === 'ABONO'
-        ? 'ABONO'
-        : data?.tipoRegistro === 'PAGO'
-          ? 'PAGO'
-          : undefined;
+    let tipoRegistro: 'ABONO' | 'PAGO' | undefined;
+    if (data?.tipoRegistro === 'ABONO') tipoRegistro = 'ABONO';
+    else if (data?.tipoRegistro === 'PAGO') tipoRegistro = 'PAGO';
     const rutaId = String(data?.rutaId || '').trim();
     const esCierrePendiente = origenGestion === 'CIERRE_PENDIENTE';
     const idempotencyKey =
@@ -2273,61 +2285,74 @@ export class ApprovalsService {
       existingApprovals.map((approval) => approval.referenciaId),
     );
 
-    for (const loan of pendingLoans) {
-      if (approvedLoanIds.has(loan.id)) continue;
+    await Promise.all(
+      pendingLoans
+        .filter((loan) => !approvedLoanIds.has(loan.id))
+        .map((loan) => this.recuperarAprobacionDePrestamo(loan)),
+    );
+  }
 
-      const isArticulo = String(loan.tipoPrestamo).toUpperCase() === 'ARTICULO';
-      const capital = Number(loan.monto || 0);
-      const interesTotal = Number(loan.interesTotal || 0);
-      const valorArticulo = Number(loan.precioVentaArticulo || loan.monto || 0);
-      const cuotaInicial = Number(loan.cuotaInicial || 0);
+  private async recuperarAprobacionDePrestamo(
+    loan: Prisma.PrestamoGetPayload<{
+      include: {
+        cliente: {
+          select: { nombres: true; apellidos: true; dni: true; telefono: true };
+        };
+        producto: { select: { nombre: true } };
+      };
+    }>,
+  ) {
+    const isArticulo = String(loan.tipoPrestamo).toUpperCase() === 'ARTICULO';
+    const capital = Number(loan.monto || 0);
+    const interesTotal = Number(loan.interesTotal || 0);
+    const valorArticulo = Number(loan.precioVentaArticulo || loan.monto || 0);
+    const cuotaInicial = Number(loan.cuotaInicial || 0);
 
-      await this.prisma.$transaction(async (tx) => {
-        const aprobacion = await tx.aprobacion.create({
-          data: {
-            tipoAprobacion: TipoAprobacion.NUEVO_PRESTAMO,
-            idempotencyKey: loan.idempotencyKey || undefined,
-            referenciaId: loan.id,
-            tablaReferencia: 'Prestamo',
-            solicitadoPorId: loan.creadoPorId,
-            montoSolicitud: isArticulo ? valorArticulo : capital,
-            estado: EstadoAprobacion.PENDIENTE,
-            datosSolicitud: {
-            numeroPrestamo: loan.numeroPrestamo,
-            cliente:
-              `${loan.cliente?.nombres || ''} ${loan.cliente?.apellidos || ''}`.trim(),
-            cedula: String(loan.cliente?.dni || ''),
-            telefono: String(loan.cliente?.telefono || ''),
-            monto: capital,
-            montoTotal: capital + interesTotal,
-            interesTotal,
-            tipo: String(loan.tipoPrestamo),
-            tipoPrestamo: String(loan.tipoPrestamo),
-            tipoAmortizacion: loan.tipoAmortizacion,
-            articulo: loan.producto?.nombre || 'Artículo',
-            valorArticulo: isArticulo ? valorArticulo : capital,
-            cuotas: Number(loan.cantidadCuotas || 0),
-            cantidadCuotas: Number(loan.cantidadCuotas || 0),
-            plazoMeses: Number(loan.plazoMeses || 0),
-            porcentaje: Number(loan.tasaInteres || 0),
-            tasaInteres: Number(loan.tasaInteres || 0),
-            frecuenciaPago: String(loan.frecuenciaPago),
-            cuotaInicial,
-            notas: loan.notas || undefined,
-            garantia: loan.garantia || undefined,
-            fechaInicio: loan.fechaInicio
-              ? formatBogotaOffsetIso(loan.fechaInicio)
-              : undefined,
-            fechaPrimerCobro: loan.fechaPrimerCobro
-              ? formatBogotaOffsetIso(loan.fechaPrimerCobro)
-              : undefined,
-            recuperadaAutomaticamente: true,
-            },
+    await this.prisma.$transaction(async (tx) => {
+      const aprobacion = await tx.aprobacion.create({
+        data: {
+          tipoAprobacion: TipoAprobacion.NUEVO_PRESTAMO,
+          idempotencyKey: loan.idempotencyKey || undefined,
+          referenciaId: loan.id,
+          tablaReferencia: 'Prestamo',
+          solicitadoPorId: loan.creadoPorId,
+          montoSolicitud: isArticulo ? valorArticulo : capital,
+          estado: EstadoAprobacion.PENDIENTE,
+          datosSolicitud: {
+          numeroPrestamo: loan.numeroPrestamo,
+          cliente:
+            `${loan.cliente?.nombres || ''} ${loan.cliente?.apellidos || ''}`.trim(),
+          cedula: String(loan.cliente?.dni || ''),
+          telefono: String(loan.cliente?.telefono || ''),
+          monto: capital,
+          montoTotal: capital + interesTotal,
+          interesTotal,
+          tipo: String(loan.tipoPrestamo),
+          tipoPrestamo: String(loan.tipoPrestamo),
+          tipoAmortizacion: loan.tipoAmortizacion,
+          articulo: loan.producto?.nombre || 'Artículo',
+          valorArticulo: isArticulo ? valorArticulo : capital,
+          cuotas: Number(loan.cantidadCuotas || 0),
+          cantidadCuotas: Number(loan.cantidadCuotas || 0),
+          plazoMeses: Number(loan.plazoMeses || 0),
+          porcentaje: Number(loan.tasaInteres || 0),
+          tasaInteres: Number(loan.tasaInteres || 0),
+          frecuenciaPago: String(loan.frecuenciaPago),
+          cuotaInicial,
+          notas: loan.notas || undefined,
+          garantia: loan.garantia || undefined,
+          fechaInicio: loan.fechaInicio
+            ? formatBogotaOffsetIso(loan.fechaInicio)
+            : undefined,
+          fechaPrimerCobro: loan.fechaPrimerCobro
+            ? formatBogotaOffsetIso(loan.fechaPrimerCobro)
+            : undefined,
+          recuperadaAutomaticamente: true,
           },
-        });
-        await auditarSolicitudAprobacion(tx, aprobacion);
+        },
       });
-    }
+      await auditarSolicitudAprobacion(tx, aprobacion);
+    });
   }
 
   /**
@@ -2501,145 +2526,128 @@ export class ApprovalsService {
     }
 
     if (accion === 'CONFIRMAR') {
-      await this.prisma.$transaction(async (tx) => {
-        const claimed = await tx.aprobacion.updateMany({
-          where: {
-            id,
-            estado: EstadoAprobacion.RECHAZADO,
-          },
-          data: {
-            estado: EstadoAprobacion.CANCELADO,
-            comentarios: notas
-              ? `[SuperAdmin] Eliminación confirmada: ${notas}`
-              : `[SuperAdmin] Eliminación confirmada`,
-          },
-        });
+      return this.confirmarEliminacionSuperadmin(approval, id, userId, notas);
+    }
+    return this.revertirRevisionSuperadmin(approval, id, userId, notas);
+  }
 
-        if (claimed.count !== 1) {
-          throw new BadRequestException('Esta revisión final ya fue procesada');
-        }
-
-        await this.auditarDecisionAprobacion(
-          approval,
-          'CONFIRMADA',
-          userId,
-          { notas: notas ?? null },
-          tx,
-        );
+  private async confirmarEliminacionSuperadmin(
+    approval: Aprobacion,
+    id: string,
+    userId: string,
+    notas?: string,
+  ) {
+    await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.aprobacion.updateMany({
+        where: {
+          id,
+          estado: EstadoAprobacion.RECHAZADO,
+        },
+        data: {
+          estado: EstadoAprobacion.CANCELADO,
+          comentarios: notas
+            ? `[SuperAdmin] Eliminación confirmada: ${notas}`
+            : `[SuperAdmin] Eliminación confirmada`,
+        },
       });
 
-      this.notificacionesGateway.broadcastAprobacionesActualizadas({
-        accion: 'CONFIRMAR',
-        aprobacionId: id,
-        tipoAprobacion: approval.tipoAprobacion,
-      });
-
-      return {
-        success: true,
-        message: 'Eliminación confirmada por el SuperAdministrador',
-      };
-    } else {
-      /*
-       * REVERTIR no es simétrico para todos los tipos: el rechazo ya pudo haber
-       * deshecho un efecto provisional o aplicado un resultado de revisión que
-       * no tiene reversa. Restaurar la solicitud a PENDIENTE en esos casos la
-       * deja en un limbo del que no puede salir — la aprobación posterior
-       * falla siempre—, así que se rechaza con un mensaje que indica la vía
-       * correcta. El frontend ya oculta el botón para estos casos; esto cierra
-       * la puerta para quien llame la API directamente.
-       */
-      if (
-        approval.tipoAprobacion === TipoAprobacion.REPROGRAMACION_CUOTA
-      ) {
-        throw new BadRequestException(
-          'Una reprogramación rechazada ya revirtió su efecto provisional. Para volver a mover la cuota debe crearse una nueva solicitud de reprogramación.',
-        );
+      if (claimed.count !== 1) {
+        throw new BadRequestException('Esta revisión final ya fue procesada');
       }
 
-      const datosRechazo = objetoDeJson(
-        typeof approval.datosSolicitud === 'string'
-          ? JSON.parse(approval.datosSolicitud)
-          : approval.datosSolicitud,
+      await this.auditarDecisionAprobacion(
+        approval,
+        'CONFIRMADA',
+        userId,
+        { notas: notas ?? null },
+        tx,
       );
-      const esGastoProvisionalRechazado =
-        approval.tipoAprobacion === TipoAprobacion.GASTO &&
-        (datosRechazo.esProvisional === true ||
-          datosRechazo.esProvisional === 'true');
-      if (esGastoProvisionalRechazado) {
-        throw new BadRequestException(
-          'Un gasto provisional rechazado ya aplicó su resultado de revisión (deuda del cobrador o reintegro de caja), que no tiene reversa automática. Para volver a presentarlo debe crearse una nueva solicitud de gasto.',
-        );
+    });
+
+    this.notificacionesGateway.broadcastAprobacionesActualizadas({
+      accion: 'CONFIRMAR',
+      aprobacionId: id,
+      tipoAprobacion: approval.tipoAprobacion,
+    });
+
+    return {
+      success: true,
+      message: 'Eliminación confirmada por el SuperAdministrador',
+    };
+  }
+
+  private async revertirRevisionSuperadmin(
+    approval: Aprobacion,
+    id: string,
+    userId: string,
+    notas?: string,
+  ) {
+    /*
+     * REVERTIR no es simétrico para todos los tipos: el rechazo ya pudo haber
+     * deshecho un efecto provisional o aplicado un resultado de revisión que
+     * no tiene reversa. Restaurar la solicitud a PENDIENTE en esos casos la
+     * deja en un limbo del que no puede salir — la aprobación posterior
+     * falla siempre—, así que se rechaza con un mensaje que indica la vía
+     * correcta. El frontend ya oculta el botón para estos casos; esto cierra
+     * la puerta para quien llame la API directamente.
+     */
+    if (approval.tipoAprobacion === TipoAprobacion.REPROGRAMACION_CUOTA) {
+      throw new BadRequestException(
+        'Una reprogramación rechazada ya revirtió su efecto provisional. Para volver a mover la cuota debe crearse una nueva solicitud de reprogramación.',
+      );
+    }
+
+    const datosRechazo = objetoDeJson(
+      typeof approval.datosSolicitud === 'string'
+        ? JSON.parse(approval.datosSolicitud)
+        : approval.datosSolicitud,
+    );
+    const esGastoProvisionalRechazado =
+      approval.tipoAprobacion === TipoAprobacion.GASTO &&
+      (datosRechazo.esProvisional === true ||
+        datosRechazo.esProvisional === 'true');
+    if (esGastoProvisionalRechazado) {
+      throw new BadRequestException(
+        'Un gasto provisional rechazado ya aplicó su resultado de revisión (deuda del cobrador o reintegro de caja), que no tiene reversa automática. Para volver a presentarlo debe crearse una nueva solicitud de gasto.',
+      );
+    }
+
+    await this.validarPrestamoRestaurable(approval, id);
+
+    await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.aprobacion.updateMany({
+        where: {
+          id,
+          estado: EstadoAprobacion.RECHAZADO,
+        },
+        data: {
+          estado: EstadoAprobacion.PENDIENTE,
+          aprobadoPorId: null,
+          revisadoEn: null,
+          // El motivo del rechazo se conserva: sin él la solicitud vuelve a
+          // pendiente sin el contexto de por qué fue devuelta.
+          comentarios: notaReversionSuperadmin(notas, approval.comentarios),
+        },
+      });
+
+      if (claimed.count !== 1) {
+        throw new BadRequestException('Esta revisión final ya fue procesada');
       }
 
-      /*
-       * Un crédito solo puede restaurarse si su rechazo revirtió un
-       * EfectoProvisional (estado REVERTIDO): `reaplicarPrestamoProvisionalRevertido`
-       * lo usa para deshacer la reversa completa (caja, asiento, stock, cuotas).
-       * Sin ese efecto —préstamos legacy anteriores al mecanismo provisional— la
-       * reversión del rechazo solo devolvió el stock y ocultó el crédito, y la
-       * re-aprobación posterior no vuelve a descontar inventario: restaurarlo
-       * dejaría el stock inflado. La salida correcta también es una solicitud nueva.
-       */
-      if (approval.tipoAprobacion === TipoAprobacion.NUEVO_PRESTAMO) {
-        const efectoRechazo = await this.prisma.efectoProvisional?.findFirst?.({
-          where: { aprobacionId: id },
-          orderBy: { creadoEn: 'desc' },
-        });
-        if (efectoRechazo?.estado !== 'REVERTIDO') {
-          throw new BadRequestException(
-            'Este crédito rechazado no tiene un efecto provisional revertido que restaurar. Para reabrirlo debe crearse una nueva solicitud de crédito.',
+      if (
+        approval.tipoAprobacion === TipoAprobacion.NUEVO_PRESTAMO &&
+        approval.referenciaId
+      ) {
+        const efectoReaplicado =
+          await this.reaplicarPrestamoProvisionalRevertido(
+            tx,
+            approval,
+            userId,
+            notas,
           );
-        }
-      }
 
-      await this.prisma.$transaction(async (tx) => {
-        const claimed = await tx.aprobacion.updateMany({
-          where: {
-            id,
-            estado: EstadoAprobacion.RECHAZADO,
-          },
-          data: {
-            estado: EstadoAprobacion.PENDIENTE,
-            aprobadoPorId: null,
-            revisadoEn: null,
-            // El motivo del rechazo se conserva: sin él la solicitud vuelve a
-            // pendiente sin el contexto de por qué fue devuelta.
-            comentarios: notas
-              ? `[SuperAdmin] Revertido a pendiente: ${notas}${approval.comentarios ? ` | Rechazo original: ${approval.comentarios}` : ''}`
-              : `[SuperAdmin] Revertido a pendiente para re-evaluación${approval.comentarios ? ` | Rechazo original: ${approval.comentarios}` : ''}`,
-          },
-        });
-
-        if (claimed.count !== 1) {
-          throw new BadRequestException('Esta revisión final ya fue procesada');
-        }
-
-        if (
-          approval.tipoAprobacion === TipoAprobacion.NUEVO_PRESTAMO &&
-          approval.referenciaId
-        ) {
-          const efectoReaplicado =
-            await this.reaplicarPrestamoProvisionalRevertido(
-              tx,
-              approval,
-              userId,
-              notas,
-            );
-
-          if (!efectoReaplicado) {
-            await tx.prestamo.update({
-              where: { id: approval.referenciaId },
-              data: {
-                estadoAprobacion: EstadoAprobacion.PENDIENTE,
-                eliminadoEn: null,
-              },
-            });
-          }
-        } else if (
-          approval.tipoAprobacion === TipoAprobacion.NUEVO_CLIENTE &&
-          approval.referenciaId
-        ) {
-          await tx.cliente.update({
+        if (!efectoReaplicado) {
+          await tx.prestamo.update({
             where: { id: approval.referenciaId },
             data: {
               estadoAprobacion: EstadoAprobacion.PENDIENTE,
@@ -2647,54 +2655,90 @@ export class ApprovalsService {
             },
           });
         }
-
-        await this.auditarDecisionAprobacion(
-          approval,
-          'REVERTIDA',
-          userId,
-          { notas: notas ?? null },
-          tx,
-        );
-      });
-
-      this.notificacionesGateway.broadcastAprobacionesActualizadas({
-        accion: 'REVERTIR',
-        aprobacionId: id,
-        tipoAprobacion: approval.tipoAprobacion,
-      });
-
-      if (
-        approval.tipoAprobacion === TipoAprobacion.NUEVO_PRESTAMO &&
+      } else if (
+        approval.tipoAprobacion === TipoAprobacion.NUEVO_CLIENTE &&
         approval.referenciaId
       ) {
-        this.notificacionesGateway.broadcastPrestamosActualizados({
-          accion: 'RESTAURAR',
-          prestamoId: approval.referenciaId,
-        });
-
-        this.notificacionesGateway.broadcastDashboardsActualizados({
-          origen: 'RESTAURAR_PRESTAMO_PROVISIONAL',
+        await tx.cliente.update({
+          where: { id: approval.referenciaId },
+          data: {
+            estadoAprobacion: EstadoAprobacion.PENDIENTE,
+            eliminadoEn: null,
+          },
         });
       }
 
-      try {
-        await this.notificacionesService.create({
-          usuarioId: approval.solicitadoPorId,
-          titulo: 'Solicitud Restaurada',
-          mensaje:
-            'Tu solicitud fue restaurada a estado pendiente por el SuperAdministrador para re-evaluación.',
-          tipo: 'SISTEMA',
-          entidad: 'Aprobacion',
-          entidadId: approval.id,
-        });
-      } catch {
-        /* no interrumpir */
-      }
+      await this.auditarDecisionAprobacion(
+        approval,
+        'REVERTIDA',
+        userId,
+        { notas: notas ?? null },
+        tx,
+      );
+    });
 
-      return {
-        success: true,
-        message: 'Solicitud restaurada a pendiente para re-evaluación',
-      };
+    this.notificacionesGateway.broadcastAprobacionesActualizadas({
+      accion: 'REVERTIR',
+      aprobacionId: id,
+      tipoAprobacion: approval.tipoAprobacion,
+    });
+
+    if (
+      approval.tipoAprobacion === TipoAprobacion.NUEVO_PRESTAMO &&
+      approval.referenciaId
+    ) {
+      this.notificacionesGateway.broadcastPrestamosActualizados({
+        accion: 'RESTAURAR',
+        prestamoId: approval.referenciaId,
+      });
+
+      this.notificacionesGateway.broadcastDashboardsActualizados({
+        origen: 'RESTAURAR_PRESTAMO_PROVISIONAL',
+      });
+    }
+
+    try {
+      await this.notificacionesService.create({
+        usuarioId: approval.solicitadoPorId,
+        titulo: 'Solicitud Restaurada',
+        mensaje:
+          'Tu solicitud fue restaurada a estado pendiente por el SuperAdministrador para re-evaluación.',
+        tipo: 'SISTEMA',
+        entidad: 'Aprobacion',
+        entidadId: approval.id,
+      });
+    } catch {
+      /* no interrumpir */
+    }
+
+    return {
+      success: true,
+      message: 'Solicitud restaurada a pendiente para re-evaluación',
+    };
+  }
+
+  /*
+   * Un crédito solo puede restaurarse si su rechazo revirtió un
+   * EfectoProvisional (estado REVERTIDO): `reaplicarPrestamoProvisionalRevertido`
+   * lo usa para deshacer la reversa completa (caja, asiento, stock, cuotas).
+   * Sin ese efecto —préstamos legacy anteriores al mecanismo provisional— la
+   * reversión del rechazo solo devolvió el stock y ocultó el crédito, y la
+   * re-aprobación posterior no vuelve a descontar inventario: restaurarlo
+   * dejaría el stock inflado. La salida correcta también es una solicitud nueva.
+   */
+  private async validarPrestamoRestaurable(
+    approval: Aprobacion,
+    id: string,
+  ) {
+    if (approval.tipoAprobacion !== TipoAprobacion.NUEVO_PRESTAMO) return;
+    const efectoRechazo = await this.prisma.efectoProvisional?.findFirst?.({
+      where: { aprobacionId: id },
+      orderBy: { creadoEn: 'desc' },
+    });
+    if (efectoRechazo?.estado !== 'REVERTIDO') {
+      throw new BadRequestException(
+        'Este crédito rechazado no tiene un efecto provisional revertido que restaurar. Para reabrirlo debe crearse una nueva solicitud de crédito.',
+      );
     }
   }
 
@@ -3024,14 +3068,15 @@ export class ApprovalsService {
               // no interrumpir
             }
           }
+          const sufijoNumero = numeroPrestamo ? ` (${numeroPrestamo})` : '';
           await this.notifyCobradorGestionVencida({
             prestamoId: data.prestamoId,
-            titulo: `Gestión de cuenta vencida rechazada — ${nombreCliente}${numeroPrestamo ? ` (${numeroPrestamo})` : ''}`,
+            titulo: `Gestión de cuenta vencida rechazada — ${nombreCliente}${sufijoNumero}`,
             // `accionDecision` en vez del ternario: decía «dejar quieto» o
             // «prórroga», dos nombres que no coinciden con ninguno de los que
             // muestran las pantallas, y cualquier decisión que no fuera
             // DEJAR_QUIETO salía como «prórroga» aunque fuera un castigo.
-            mensaje: `La solicitud de ${accionDecision(decision)} fue rechazada.${motivoRechazo ? ` Motivo: ${motivoRechazo}` : ''}`,
+            mensaje: `La solicitud de ${accionDecision(decision)} fue rechazada.${sufijoMotivoRechazo(motivoRechazo, ' Motivo: ')}`,
             tipo: 'ADVERTENCIA',
             metadata: {
               tipo: 'GESTION_VENCIDA',
@@ -4235,13 +4280,15 @@ export class ApprovalsService {
     const dias = Number(data.diasGracia ?? 30);
     const hoy = getBogotaDayKey();
     const fechaExplicita = data.nuevaFechaVencimiento || data.fechaLimite;
-    const nuevaFecha = fechaExplicita
-      ? new Date(
-          /^\d{4}-\d{2}-\d{2}$/.test(fechaExplicita)
-            ? fechaExplicita + 'T12:00:00-05:00'
-            : fechaExplicita,
-        )
-      : new Date(Date.now() + dias * 86_400_000);
+    let nuevaFecha: Date;
+    if (fechaExplicita) {
+      const instante = /^\d{4}-\d{2}-\d{2}$/.test(fechaExplicita)
+        ? fechaExplicita + 'T12:00:00-05:00'
+        : fechaExplicita;
+      nuevaFecha = new Date(instante);
+    } else {
+      nuevaFecha = new Date(Date.now() + dias * 86_400_000);
+    }
     const nuevaClave = getBogotaDayKey(nuevaFecha);
     if (
       prestamoId !== approval.referenciaId ||
@@ -4315,8 +4362,9 @@ export class ApprovalsService {
       await tx.prestamo.update({
         where: { id: prestamoId },
         data: {
-          fechaFin:
-            credito.fechaFin < nuevaFecha ? nuevaFecha : credito.fechaFin,
+          fechaFin: new Date(
+            Math.max(credito.fechaFin.getTime(), nuevaFecha.getTime()),
+          ),
           estado: EstadoPrestamo.ACTIVO,
           estadoSincronizacion: 'PENDIENTE',
           version: { increment: 1 },
@@ -4441,28 +4489,26 @@ export class ApprovalsService {
         },
       });
       const responsablePerdida = aprobadoPorId || approval.solicitadoPorId;
-      for (const pendiente of pendientesDelPrestamo) {
-        await tx.registroAuditoria.create({
-          data: {
-            usuarioId: responsablePerdida || null,
-            accion: 'APROBACION_RECHAZADA',
-            entidad: 'Aprobacion',
-            entidadId: pendiente.id,
-            valoresAnteriores: {
-              estado: pendiente.estado,
-              tipoAprobacion: pendiente.tipoAprobacion,
-              solicitadoPorId: pendiente.solicitadoPorId,
-            },
-            valoresNuevos: {
-              tipoAprobacion: pendiente.tipoAprobacion,
-              estado: 'RECHAZADO',
-              referenciaId: prestamoId,
-              decisionPorId: responsablePerdida ?? null,
-              via: 'BAJA_POR_PERDIDA',
-            },
+      await tx.registroAuditoria.createMany({
+        data: pendientesDelPrestamo.map((pendiente) => ({
+          usuarioId: responsablePerdida || null,
+          accion: 'APROBACION_RECHAZADA',
+          entidad: 'Aprobacion',
+          entidadId: pendiente.id,
+          valoresAnteriores: {
+            estado: pendiente.estado,
+            tipoAprobacion: pendiente.tipoAprobacion,
+            solicitadoPorId: pendiente.solicitadoPorId,
           },
-        });
-      }
+          valoresNuevos: {
+            tipoAprobacion: pendiente.tipoAprobacion,
+            estado: 'RECHAZADO',
+            referenciaId: prestamoId,
+            decisionPorId: responsablePerdida ?? null,
+            via: 'BAJA_POR_PERDIDA',
+          },
+        })),
+      });
 
       // 3. Registrar castigo de cartera en el Ledger (Bug Gap 2 Fix)
       const saldoCapital = Number(prestamo.saldoPendiente);

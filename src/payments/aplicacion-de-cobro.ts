@@ -183,55 +183,23 @@ function aplicarCascadaEnCuotas(
   for (const cuota of cuotas) {
     if (montoRestante <= 0) break;
 
-    const montoCuota = Number(cuota.monto);
-    const yaPagado = Number(cuota.montoPagado);
-    const pendienteCuota = montoCuota - yaPagado;
+    const aplicado = aplicarEnCuota(cuota, montoRestante);
+    if (!aplicado) continue;
 
-    if (pendienteCuota <= 0) continue;
+    montoRestante = aplicado.montoRestante;
+    capitalTotal += aplicado.pagoAplicadoCapital;
+    interesTotal += aplicado.pagoAplicadoInteres;
+    moraTotal += aplicado.pagoAplicadoMora;
 
-    const { faltaMora, faltaInteres, faltaCapital } = partesPendientes(cuota);
+    detallesPago.push({
+      cuotaId: cuota.id,
+      monto: aplicado.totalAplicadoCuota,
+      montoCapital: aplicado.pagoAplicadoCapital,
+      montoInteres: aplicado.pagoAplicadoInteres,
+      montoInteresMora: aplicado.pagoAplicadoMora,
+    });
 
-    const pagoAplicadoMora = Math.min(montoRestante, faltaMora);
-    montoRestante -= pagoAplicadoMora;
-    moraTotal += pagoAplicadoMora;
-
-    const pagoAplicadoInteres = Math.min(montoRestante, faltaInteres);
-    montoRestante -= pagoAplicadoInteres;
-    interesTotal += pagoAplicadoInteres;
-
-    const pagoAplicadoCapital = Math.min(montoRestante, faltaCapital);
-    montoRestante -= pagoAplicadoCapital;
-    capitalTotal += pagoAplicadoCapital;
-
-    const totalAplicadoCuota =
-      pagoAplicadoMora + pagoAplicadoInteres + pagoAplicadoCapital;
-
-    if (totalAplicadoCuota > 0) {
-      detallesPago.push({
-        cuotaId: cuota.id,
-        monto: totalAplicadoCuota,
-        montoCapital: pagoAplicadoCapital,
-        montoInteres: pagoAplicadoInteres,
-        montoInteresMora: pagoAplicadoMora,
-      });
-
-      const nuevoMontoPagado = yaPagado + totalAplicadoCuota;
-
-      const cuotaCompleta = truncCop(nuevoMontoPagado) >= truncCop(montoCuota);
-      const montoPagadoFinal = cuotaCompleta ? montoCuota : nuevoMontoPagado;
-
-      const nuevoEstadoCuota = cuotaCompleta
-        ? EstadoCuota.PAGADA
-        : cuota.estado === EstadoCuota.PENDIENTE
-          ? EstadoCuota.PARCIAL
-          : cuota.estado;
-
-      cuotasActualizar.push({
-        id: cuota.id,
-        montoPagado: montoPagadoFinal,
-        estado: nuevoEstadoCuota,
-      });
-    }
+    cuotasActualizar.push(aplicado.cuotaActualizar);
   }
 
   return {
@@ -241,6 +209,61 @@ function aplicarCascadaEnCuotas(
     interesTotal,
     moraTotal,
     montoRestante,
+  };
+}
+
+function estadoCuotaTrasPago(
+  cuota: CreditoParaAplicar['cuotas'][number],
+  cuotaCompleta: boolean,
+) {
+  if (cuotaCompleta) return EstadoCuota.PAGADA;
+  return cuota.estado === EstadoCuota.PENDIENTE
+    ? EstadoCuota.PARCIAL
+    : cuota.estado;
+}
+
+function aplicarEnCuota(
+  cuota: CreditoParaAplicar['cuotas'][number],
+  montoRestanteInicial: number,
+) {
+  const montoCuota = Number(cuota.monto);
+  const yaPagado = Number(cuota.montoPagado);
+  const pendienteCuota = montoCuota - yaPagado;
+
+  if (pendienteCuota <= 0) return null;
+
+  const { faltaMora, faltaInteres, faltaCapital } = partesPendientes(cuota);
+
+  let montoRestante = montoRestanteInicial;
+  const pagoAplicadoMora = Math.min(montoRestante, faltaMora);
+  montoRestante -= pagoAplicadoMora;
+  const pagoAplicadoInteres = Math.min(montoRestante, faltaInteres);
+  montoRestante -= pagoAplicadoInteres;
+  const pagoAplicadoCapital = Math.min(montoRestante, faltaCapital);
+  montoRestante -= pagoAplicadoCapital;
+
+  const totalAplicadoCuota =
+    pagoAplicadoMora + pagoAplicadoInteres + pagoAplicadoCapital;
+
+  if (totalAplicadoCuota <= 0) return null;
+
+  const nuevoMontoPagado = yaPagado + totalAplicadoCuota;
+  const cuotaCompleta = truncCop(nuevoMontoPagado) >= truncCop(montoCuota);
+  const montoPagadoFinal = cuotaCompleta ? montoCuota : nuevoMontoPagado;
+
+  const nuevoEstadoCuota = estadoCuotaTrasPago(cuota, cuotaCompleta);
+
+  return {
+    montoRestante,
+    pagoAplicadoMora,
+    pagoAplicadoInteres,
+    pagoAplicadoCapital,
+    totalAplicadoCuota,
+    cuotaActualizar: {
+      id: cuota.id,
+      montoPagado: montoPagadoFinal,
+      estado: nuevoEstadoCuota,
+    },
   };
 }
 
@@ -289,6 +312,119 @@ function aplicarCascadaEnCuotas(
  *  - el saldo pendiente sigue siendo la suma de lo que falta por cobrar, por
  *    lo que hay que restarle el abono MAS el interes condonado.
  */
+type DetallePagoAbono = {
+  cuotaId: string;
+  monto: number;
+  montoCapital: number;
+  montoInteres: number;
+  montoInteresMora: number;
+  interesCondonado: number;
+  montoCuotaResultante?: number;
+  pagadoCuotaResultante?: number;
+  interesCuotaResultante?: number;
+};
+
+type AportePrepago = {
+  aplicar: number;
+  condonadoCuota: number;
+  nuevoInteres: number;
+  nuevoMonto: number;
+  montoPagadoFinal: number;
+  quedaPagada: boolean;
+};
+
+function aportePrepagoCuota(
+  cuota: CreditoParaAplicar['cuotas'][number],
+  excedente: number,
+): AportePrepago | null {
+  if (Number(cuota.montoInteresMora) > 0) return null;
+  const cCapital = Number(cuota.montoCapital);
+  const cInteres = Number(cuota.montoInteres);
+  const yaPagado = Number(cuota.montoPagado);
+  const pendientes = cuota.detallesPago?.length || cuota.ajustesDestino?.length
+    ? partesPendientes(cuota)
+    : null;
+  const capitalPendiente =
+    pendientes?.faltaCapital ?? cCapital - Math.min(yaPagado, cCapital);
+  const interesPendiente = pendientes?.faltaInteres ?? cInteres;
+
+  if (capitalPendiente <= 0) return null;
+
+  const aplicar = Math.min(excedente, capitalPendiente);
+
+  // Prorratea el interés aún no cobrado sobre el capital aún no pagado.
+  const condonadoCuota = truncCop(
+    (interesPendiente * aplicar) / capitalPendiente,
+  );
+
+  const nuevoInteres = cInteres - condonadoCuota;
+  const nuevoMonto = cCapital + nuevoInteres;
+  const nuevoMontoPagado = yaPagado + aplicar;
+  const quedaPagada = truncCop(nuevoMontoPagado) >= truncCop(nuevoMonto);
+  const montoPagadoFinal = quedaPagada ? nuevoMonto : nuevoMontoPagado;
+
+  return {
+    aplicar,
+    condonadoCuota,
+    nuevoInteres,
+    nuevoMonto,
+    montoPagadoFinal,
+    quedaPagada,
+  };
+}
+
+function aplicarPrepagoFuturas(
+  cuotasBase: CreditoParaAplicar['cuotas'],
+  esExigible: (cuota: CreditoParaAplicar['cuotas'][number]) => boolean,
+  excedenteInicial: number,
+  detallesPago: DetallePagoAbono[],
+  cuotasActualizar: CuotaActualizar[],
+) {
+  // Fase 2: prepago de capital desde el final del cronograma.
+  const futuras = cuotasBase
+    .filter((cuota) => !esExigible(cuota))
+    .slice()
+    .sort((a, b) => Number(b.numeroCuota) - Number(a.numeroCuota));
+
+  let excedente = excedenteInicial;
+  let capitalTotal = 0;
+  let interesCondonado = 0;
+
+  for (const cuota of futuras) {
+    if (truncCop(excedente) <= 0) break;
+    const aporte = aportePrepagoCuota(cuota, excedente);
+    if (!aporte) continue;
+
+    excedente -= aporte.aplicar;
+    capitalTotal += aporte.aplicar;
+    interesCondonado += aporte.condonadoCuota;
+
+    detallesPago.push({
+      cuotaId: cuota.id,
+      monto: aporte.aplicar,
+      montoCapital: aporte.aplicar,
+      montoInteres: 0,
+      montoInteresMora: 0,
+      interesCondonado: aporte.condonadoCuota,
+      ...(aporte.condonadoCuota > 0 && {
+        montoCuotaResultante: aporte.nuevoMonto,
+        pagadoCuotaResultante: aporte.montoPagadoFinal,
+        interesCuotaResultante: aporte.nuevoInteres,
+      }),
+    });
+
+    cuotasActualizar.push({
+      id: cuota.id,
+      montoPagado: aporte.montoPagadoFinal,
+      estado: aporte.quedaPagada ? EstadoCuota.PAGADA : EstadoCuota.PARCIAL,
+      monto: aporte.nuevoMonto,
+      montoInteres: aporte.nuevoInteres,
+    });
+  }
+
+  return { excedente, capitalTotal, interesCondonado };
+}
+
 export function calcularAplicacionAbono(
   prestamo: CreditoParaAplicar,
   montoTotal: number,
@@ -307,80 +443,20 @@ export function calcularAplicacionAbono(
   const exigibles = cuotasBase.filter(esExigible);
   const plan = aplicarCascadaEnCuotas(exigibles, montoTotal);
 
-  const detallesPago: ((typeof plan.detallesPago)[number] & {
-    interesCondonado: number;
-    montoCuotaResultante?: number;
-    pagadoCuotaResultante?: number;
-    interesCuotaResultante?: number;
-  })[] = plan.detallesPago.map((detalle) => ({
+  const detallesPago: DetallePagoAbono[] = plan.detallesPago.map((detalle) => ({
     ...detalle,
     interesCondonado: 0,
   }));
   const cuotasActualizar = plan.cuotasActualizar;
-  let capitalTotal = plan.capitalTotal;
-  let excedente = plan.montoRestante;
-  let interesCondonado = 0;
 
-  // Fase 2: prepago de capital desde el final del cronograma.
-  const futuras = cuotasBase
-    .filter((cuota) => !esExigible(cuota))
-    .slice()
-    .sort((a, b) => Number(b.numeroCuota) - Number(a.numeroCuota));
-
-  for (const cuota of futuras) {
-    if (truncCop(excedente) <= 0) break;
-
-    if (Number(cuota.montoInteresMora) > 0) continue;
-    const cCapital = Number(cuota.montoCapital);
-    const cInteres = Number(cuota.montoInteres);
-    const yaPagado = Number(cuota.montoPagado);
-    const pendientes = cuota.detallesPago?.length || cuota.ajustesDestino?.length
-      ? partesPendientes(cuota)
-      : null;
-    const capitalPendiente =
-      pendientes?.faltaCapital ?? cCapital - Math.min(yaPagado, cCapital);
-    const interesPendiente = pendientes?.faltaInteres ?? cInteres;
-
-    if (capitalPendiente <= 0) continue;
-
-    const aplicar = Math.min(excedente, capitalPendiente);
-    excedente -= aplicar;
-    capitalTotal += aplicar;
-
-    // Prorratea el interés aún no cobrado sobre el capital aún no pagado.
-    const condonadoCuota = truncCop(
-      (interesPendiente * aplicar) / capitalPendiente,
-    );
-    interesCondonado += condonadoCuota;
-
-    const nuevoInteres = cInteres - condonadoCuota;
-    const nuevoMonto = cCapital + nuevoInteres;
-    const nuevoMontoPagado = yaPagado + aplicar;
-    const quedaPagada = truncCop(nuevoMontoPagado) >= truncCop(nuevoMonto);
-    const montoPagadoFinal = quedaPagada ? nuevoMonto : nuevoMontoPagado;
-
-    detallesPago.push({
-      cuotaId: cuota.id,
-      monto: aplicar,
-      montoCapital: aplicar,
-      montoInteres: 0,
-      montoInteresMora: 0,
-      interesCondonado: condonadoCuota,
-      ...(condonadoCuota > 0 && {
-        montoCuotaResultante: nuevoMonto,
-        pagadoCuotaResultante: montoPagadoFinal,
-        interesCuotaResultante: nuevoInteres,
-      }),
-    });
-
-    cuotasActualizar.push({
-      id: cuota.id,
-      montoPagado: montoPagadoFinal,
-      estado: quedaPagada ? EstadoCuota.PAGADA : EstadoCuota.PARCIAL,
-      monto: nuevoMonto,
-      montoInteres: nuevoInteres,
-    });
-  }
+  const prepago = aplicarPrepagoFuturas(
+    cuotasBase,
+    esExigible,
+    plan.montoRestante,
+    detallesPago,
+    cuotasActualizar,
+  );
+  const excedente = prepago.excedente;
 
   if (truncCop(excedente) > 0) {
     throw new BadRequestException(
@@ -392,10 +468,10 @@ export function calcularAplicacionAbono(
   return {
     detallesPago,
     cuotasActualizar,
-    capitalTotal,
+    capitalTotal: plan.capitalTotal + prepago.capitalTotal,
     interesTotal: plan.interesTotal,
     moraTotal: plan.moraTotal,
-    interesCondonado: truncCop(interesCondonado),
+    interesCondonado: truncCop(prepago.interesCondonado),
   };
 }
 

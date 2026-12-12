@@ -25,14 +25,119 @@ import {
  * La salida esta caracterizada en `la-exportacion-de-la-ruta-sale-igual.spec.ts`,
  * con la huella del Excel celda por celda y la del PDF.
  */
-export async function construirExportacionDeRuta(
-  db: TransaccionPrisma,
-  rutaId: string,
-  formato: 'excel' | 'pdf',
-): Promise<Buffer> {
-  // ── 1. Consultar ruta con todos los datos necesarios ──────────────────────
+type VisitaRuta = {
+  clienteId: string;
+  fechaVisita: string;
+  estadoVisita: string;
+  notas: string | null;
+};
 
-  const ruta = await db.ruta.findFirst({
+type FilaRuta = {
+  nro: number;
+  cliente: string;
+  cc: string;
+  telefono: string;
+  direccion: string;
+  numeroPrestamo: string;
+  cuota: number;
+  fechaCuota: string;
+  saldo: number;
+  estadoPrestamo: string;
+  diasMora: number;
+  semaforo: 'VERDE' | 'AMARILLO' | 'ROJO';
+  estadoVisita?: string | null;
+  notasVisita?: string | null;
+};
+
+type AsignacionRuta = NonNullable<
+  Awaited<ReturnType<typeof cargarRutaConDetalle>>
+>['asignaciones'][number];
+
+function datosComunesCliente(c: AsignacionRuta['cliente'], gestionRuta?: VisitaRuta) {
+  return {
+    cliente: `${c.nombres} ${c.apellidos}`,
+    cc: c.dni ?? '',
+    telefono: c.telefono || '—',
+    direccion: c.direccion || '—',
+    estadoVisita: gestionRuta?.estadoVisita || null,
+    notasVisita: gestionRuta?.notas || null,
+  };
+}
+
+function filaSinPrestamo(
+  c: AsignacionRuta['cliente'],
+  gestionRuta: VisitaRuta | undefined,
+  nro: number,
+): FilaRuta {
+  // Cliente sin préstamo activo — incluir igualmente con datos vacios
+  return {
+    nro,
+    ...datosComunesCliente(c, gestionRuta),
+    numeroPrestamo: '—',
+    cuota: 0,
+    fechaCuota: '—',
+    saldo: 0,
+    estadoPrestamo: 'SIN_PRESTAMO',
+    diasMora: 0,
+    semaforo: 'VERDE',
+  };
+}
+
+function semaforoDe(diasMora: number, estadoPrestamo: string) {
+  /*
+   * El umbral de ROJO es el canonico (`UMBRALES_DE_MORA.critico`, 8 dias);
+   * antes estaba escrito a mano como `> 7`, que dice lo mismo hoy pero se
+   * separaria en cuanto la politica cambiara. Un credito que el cron ya
+   * marco `EN_MORA` sigue saliendo en rojo aunque su cuota en curso no
+   * aparezca vencida, para no aflojar lo que el sistema ya señalo.
+   */
+  if (diasMora >= UMBRALES_DE_MORA.critico || estadoPrestamo === 'EN_MORA') {
+    return 'ROJO' as const;
+  }
+  return diasMora > 0 ? ('AMARILLO' as const) : ('VERDE' as const);
+}
+
+function filaDePrestamo(
+  c: AsignacionRuta['cliente'],
+  p: AsignacionRuta['cliente']['prestamos'][number],
+  gestionRuta: VisitaRuta | undefined,
+  nro: number,
+  hoy: Date,
+): FilaRuta {
+  const proxCuota = p.cuotas[0];
+
+  /*
+   * Los dias de mora salen de la MISMA funcion que usa el resto del
+   * sistema (`mora.service`), no de una resta de milisegundos propia.
+   * Para la frecuencia DIARIO esa funcion no cuenta los domingos, que no
+   * son dias de cobro; la resta local contaba dias corridos y daba una
+   * cifra distinta a la del listado y el expediente para el mismo credito.
+   */
+  const diasMora = proxCuota
+    ? calcularDiasMoraOperativos(
+        new Date(proxCuota.fechaVencimiento),
+        hoy,
+        p.frecuenciaPago,
+      )
+    : 0;
+
+  return {
+    nro,
+    ...datosComunesCliente(c, gestionRuta),
+    numeroPrestamo: p.numeroPrestamo,
+    cuota: proxCuota ? Number(proxCuota.monto) : 0,
+    fechaCuota: proxCuota
+      ? new Date(proxCuota.fechaVencimiento).toLocaleDateString('es-CO')
+      : '—',
+    saldo: Number(p.saldoPendiente),
+    estadoPrestamo: p.estado,
+    diasMora,
+    semaforo: semaforoDe(diasMora, p.estado),
+  };
+}
+
+async function cargarRutaConDetalle(db: TransaccionPrisma, rutaId: string) {
+  return db.ruta.findFirst({
     where: { id: rutaId, eliminadoEn: null },
 
     include: {
@@ -113,51 +218,24 @@ export async function construirExportacionDeRuta(
       },
     },
   });
+}
+
+export async function construirExportacionDeRuta(
+  db: TransaccionPrisma,
+  rutaId: string,
+  formato: 'excel' | 'pdf',
+): Promise<Buffer> {
+  // ── 1. Consultar ruta con todos los datos necesarios ──────────────────────
+
+  const ruta = await cargarRutaConDetalle(db, rutaId);
 
   if (!ruta) throw new NotFoundException('Ruta no encontrada');
 
   // ── 2. Aplanar los datos por fila (una fila por préstamo activo) ───────────
 
-  interface FilaRuta {
-    nro: number;
-
-    cliente: string;
-
-    cc: string;
-
-    telefono: string;
-
-    direccion: string;
-
-    numeroPrestamo: string;
-
-    cuota: number;
-
-    fechaCuota: string;
-
-    saldo: number;
-
-    estadoPrestamo: string;
-
-    diasMora: number;
-
-    semaforo: 'VERDE' | 'AMARILLO' | 'ROJO';
-
-    estadoVisita?: string | null;
-
-    notasVisita?: string | null;
-  }
-
   const { startDate: hoy } = getBogotaStartEndOfDay(new Date());
 
   const fechaKey = getBogotaDayKey(hoy);
-
-  type VisitaRuta = {
-    clienteId: string;
-    fechaVisita: string;
-    estadoVisita: string;
-    notas: string | null;
-  };
 
   const registrosVisitas = await db.registroVisita.findMany({
     where: {
@@ -182,111 +260,15 @@ export async function construirExportacionDeRuta(
 
   for (const asig of ruta.asignaciones) {
     const c = asig.cliente;
-
     const gestionRuta = visitasMap.get(c.id);
 
-    const prestamosActivos = c.prestamos;
-
-    if (prestamosActivos.length === 0) {
-      // Cliente sin préstamo activo — incluir igualmente con datos vacios
-
-      filas.push({
-        nro: nro++,
-
-        cliente: `${c.nombres} ${c.apellidos}`,
-
-        cc: c.dni ?? '',
-
-        telefono: c.telefono || '—',
-
-        direccion: c.direccion || '—',
-
-        numeroPrestamo: '—',
-
-        cuota: 0,
-
-        fechaCuota: '—',
-
-        saldo: 0,
-
-        estadoPrestamo: 'SIN_PRESTAMO',
-
-        diasMora: 0,
-
-        semaforo: 'VERDE',
-
-        estadoVisita: gestionRuta?.estadoVisita || null,
-
-        notasVisita: gestionRuta?.notas || null,
-      });
-
+    if (c.prestamos.length === 0) {
+      filas.push(filaSinPrestamo(c, gestionRuta, nro++));
       continue;
     }
 
-    for (const p of prestamosActivos) {
-      const proxCuota = p.cuotas[0];
-
-      /*
-       * Los dias de mora salen de la MISMA funcion que usa el resto del
-       * sistema (`mora.service`), no de una resta de milisegundos propia.
-       * Para la frecuencia DIARIO esa funcion no cuenta los domingos, que no
-       * son dias de cobro; la resta local contaba dias corridos y daba una
-       * cifra distinta a la del listado y el expediente para el mismo credito.
-       */
-      const diasMora = proxCuota
-        ? calcularDiasMoraOperativos(
-            new Date(proxCuota.fechaVencimiento),
-            hoy,
-            p.frecuenciaPago,
-          )
-        : 0;
-
-      /*
-       * El umbral de ROJO es el canonico (`UMBRALES_DE_MORA.critico`, 8 dias);
-       * antes estaba escrito a mano como `> 7`, que dice lo mismo hoy pero se
-       * separaria en cuanto la politica cambiara. Un credito que el cron ya
-       * marco `EN_MORA` sigue saliendo en rojo aunque su cuota en curso no
-       * aparezca vencida, para no aflojar lo que el sistema ya señalo.
-       */
-      let semaforo: 'VERDE' | 'AMARILLO' | 'ROJO' = 'VERDE';
-
-      if (diasMora >= UMBRALES_DE_MORA.critico || p.estado === 'EN_MORA') {
-        semaforo = 'ROJO';
-      } else if (diasMora > 0) {
-        semaforo = 'AMARILLO';
-      }
-
-      filas.push({
-        nro: nro++,
-
-        cliente: `${c.nombres} ${c.apellidos}`,
-
-        cc: c.dni ?? '',
-
-        telefono: c.telefono || '—',
-
-        direccion: c.direccion || '—',
-
-        numeroPrestamo: p.numeroPrestamo,
-
-        cuota: proxCuota ? Number(proxCuota.monto) : 0,
-
-        fechaCuota: proxCuota
-          ? new Date(proxCuota.fechaVencimiento).toLocaleDateString('es-CO')
-          : '—',
-
-        saldo: Number(p.saldoPendiente),
-
-        estadoPrestamo: p.estado,
-
-        diasMora,
-
-        semaforo,
-
-        estadoVisita: gestionRuta?.estadoVisita || null,
-
-        notasVisita: gestionRuta?.notas || null,
-      });
+    for (const p of c.prestamos) {
+      filas.push(filaDePrestamo(c, p, gestionRuta, nro++, hoy));
     }
   }
 

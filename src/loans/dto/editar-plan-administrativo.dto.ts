@@ -51,7 +51,7 @@ export class EditarPlanAdministrativoDto extends PickType(UpdateLoanDto, [
 
   @IsOptional()
   @IsString()
-  @Matches(/^([1-9][0-9]{0,9})$/)
+  @Matches(/^([1-9]\d{0,9})$/)
   precioPactado?: string;
 
   @IsOptional()

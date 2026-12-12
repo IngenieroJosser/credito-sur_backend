@@ -34,15 +34,16 @@ const FUENTE = fs.readFileSync(
   'utf8',
 );
 
-/** El cuerpo de `regularizarCentavos`, para no acusar a otros metodos. */
+/** El cuerpo de `regularizarCentavos` y sus dos fases privadas, para no acusar a otros metodos. */
 const CUERPO = (() => {
   const inicio = FUENTE.indexOf('async regularizarCentavos(');
   expect(inicio).toBeGreaterThan(0);
   const resto = FUENTE.slice(inicio + 10);
-  const siguiente = resto.search(/\n {2}(?:private |protected )?async \w+\(/);
+  const siguiente = resto.search(/\n {2}async repararSaldosCaja\(/);
   const cuerpo = siguiente > 0 ? resto.slice(0, siguiente) : resto;
-  // Piso medido: el metodo pasa de 5.000 caracteres. Si el recorte sale corto,
-  // la centinela estaria mirando casi nada y pasaria en verde sin ver.
+  // Piso medido: el metodo y sus fases superan los 5.000 caracteres. Si el
+  // recorte sale corto, la centinela estaria mirando casi nada y pasaria en
+  // verde sin ver.
   expect(cuerpo.length).toBeGreaterThan(4000);
   return cuerpo;
 })();
