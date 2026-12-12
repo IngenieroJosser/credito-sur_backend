@@ -439,6 +439,16 @@ describe('El crédito de artículo cierra contra el precio', () => {
                 .mockResolvedValue({ id: 'caja-oficina', saldoActual: 0 }),
               update: jest.fn().mockResolvedValue({}),
             },
+            prestamo: {
+              findUnique: jest
+                .fn()
+                .mockResolvedValue({
+                  id: 'prestamo-1',
+                  fechaInicio: new Date('2026-01-01T00:00:00.000Z'),
+                }),
+            },
+            pago: { findUnique: jest.fn().mockResolvedValue(null) },
+            gasto: { findUnique: jest.fn().mockResolvedValue(null) },
           };
           const prisma = {
             $transaction: jest.fn().mockImplementation((cb) => cb(tx)),

@@ -251,7 +251,9 @@ function escribirFila(
       (clave === normalizarEncabezado('CC cliente')
         ? columnas.get(normalizarEncabezado('Cliente / Referencia'))
         : clave === normalizarEncabezado('Total abonado')
-          ? columnas.get(normalizarEncabezado('Abonos posteriores a la inicial'))
+          ? columnas.get(
+              normalizarEncabezado('Abonos posteriores a la inicial'),
+            )
           : undefined);
     if (!columna) {
       throw new Error(
@@ -260,6 +262,22 @@ function escribirFila(
     }
     hoja.getCell(fila, columna).value = valor;
   });
+}
+
+/**
+ * Agrega un encabezado al final de la fila 6. Sirve para simular un libro
+ * descargado de una versión anterior que sí traía la columna (por ejemplo
+ * «Saldo informado por cartera», retirada de la plantilla nueva pero que el
+ * parser debe seguir leyendo).
+ */
+function agregarColumnaAlFinal(hoja: ExcelJS.Worksheet, encabezado: string) {
+  let ultima = 0;
+  hoja
+    .getRow(6)
+    .eachCell({ includeEmpty: false }, (_celda, numero) => {
+      ultima = Math.max(ultima, numero);
+    });
+  hoja.getCell(6, ultima + 1).value = encabezado;
 }
 
 /** Datos mínimos de un crédito válido; cada prueba sobreescribe lo que necesita. */
@@ -1652,16 +1670,34 @@ describe('Cuota inicial en créditos de artículo', () => {
     );
   });
 
-  it('la carga operativa sigue exigiendo una inicial positiva', async () => {
+  it('la carga operativa admite inicial cero cuando el cliente no dio inicial', async () => {
+    // Regla del negocio: la inicial explícita en 0 es válida. Sin inicial se
+    // financia el precio completo del plazo (690.000), no el campo oculto.
     const resultado = await validarCreditoArticulo({
       ...creditoArticuloMinimo,
       'Tipo carga': 'OPERATIVA',
       'Cuota inicial': 0,
+      'Total financiado': 690000,
+    });
+
+    expect(resultado.errores).toHaveLength(0);
+    expect(resultado.creditos?.[0].monto).toBe(690000);
+    expect(resultado.creditos?.[0].cuotaInicial).toBe(0);
+  });
+
+  it('un total financiado que no cuadra con el precio del plazo se rechaza', async () => {
+    // La columna oculta «Total financiado» es de consulta: no puede pisar el
+    // cálculo del sistema con una cifra incompatible.
+    const resultado = await validarCreditoArticulo({
+      ...creditoArticuloMinimo,
+      'Tipo carga': 'OPERATIVA',
+      'Cuota inicial': 0,
+      'Total financiado': 500000,
     });
 
     expect(resultado.errores).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ campo: 'cuota_inicial' }),
+        expect.objectContaining({ campo: 'monto' }),
       ]),
     );
   });
@@ -1792,6 +1828,7 @@ describe('Conciliación de cartera histórica', () => {
       expect(resultado.errores).toHaveLength(0);
       const credito = resultado.creditos?.[0];
       expect(credito?.monto).toBe(1440000);
+      expect(credito?.precioVentaPactado).toBe(1680000);
       expect(credito?.cantidadCuotas).toBe(16);
       expect(credito?.valorCuota).toBe(90000);
       expect(credito?.cuotaInicial).toBe(240000);
@@ -1878,13 +1915,33 @@ describe('Conciliación de cartera histórica', () => {
   });
 
   it('deduce lo financiado del precio pactado, conserva los ceros y no prevé movimientos', async () => {
-    const { 'Total financiado': _sinMonto, ...resto } = creditoArticuloMinimo;
-    const resultado = await validarCreditoArticulo({
-      ...resto,
-      'Cuota inicial': 0,
-      'Precio total de venta pactado': 450000,
-      'Saldo informado por cartera': 450000,
+    const plantilla = await plantillaClientesCacheada();
+    const archivo = await editarLibro(plantilla.data, (workbook) => {
+      const hoja = workbook.getWorksheet('Créditos de artículo')!;
+      agregarColumnaAlFinal(hoja, 'Saldo informado por cartera');
+      const { 'Total financiado': _sinMonto, ...resto } = creditoArticuloMinimo;
+      escribirFila(hoja, FILA_DATOS, {
+        ...resto,
+        'Cuota inicial': 0,
+        'Precio total de venta pactado': 450000,
+        'Saldo informado por cartera': 450000,
+      });
     });
+    const resultado = await new ClientesCreditosParser(
+      prismaMock({
+        clientes: [clienteEnBd],
+        productos: [
+          {
+            codigo: 'CEL-A15',
+            nombre: 'Samsung Galaxy A15',
+            precios: [
+              { meses: 0, precio: 540000 },
+              { meses: 3, precio: 690000 },
+            ],
+          },
+        ],
+      }),
+    ).parseAndValidate(archivo, 'clientes.xlsx');
     expect(resultado.errores).toHaveLength(0);
     expect(resultado.creditos?.[0]).toMatchObject({
       monto: 450000,
@@ -1897,11 +1954,19 @@ describe('Conciliación de cartera histórica', () => {
   });
 
   it('bloquea un saldo incompatible, sin ajustar los abonos', async () => {
-    const resultado = await validarCredito({
-      ...creditoMinimo,
-      'Total abonado': 50000,
-      'Saldo informado por cartera': 499999,
+    const plantilla = await plantillaClientesCacheada();
+    const archivo = await editarLibro(plantilla.data, (workbook) => {
+      const hoja = workbook.getWorksheet('Créditos de dinero')!;
+      agregarColumnaAlFinal(hoja, 'Saldo informado por cartera');
+      escribirFila(hoja, FILA_DATOS, {
+        ...creditoMinimo,
+        'Total abonado': 50000,
+        'Saldo informado por cartera': 499999,
+      });
     });
+    const resultado = await new ClientesCreditosParser(
+      prismaMock({ clientes: [clienteEnBd] }),
+    ).parseAndValidate(archivo, 'clientes.xlsx');
     expect(resultado.creditos).toHaveLength(0);
     expect(resultado.errores).toEqual([
       expect.objectContaining({

@@ -132,7 +132,7 @@ it('separa la captura histórica de las fórmulas protegidas del crédito de art
   const hoja = libro.getWorksheet('Créditos de artículo')!;
   const encabezados = new Map<string, number>();
   hoja.getRow(6).eachCell((celda, col) => encabezados.set(String(celda.value), col));
-  const precio = encabezados.get('Precio total de venta pactado*')!;
+  const precio = encabezados.get('Precio total de venta pactado')!;
   const legado = encabezados.get('Total financiado')!;
   expect(hoja.getColumn(precio).hidden).toBeFalsy();
   expect(hoja.getCell(7, precio).protection.locked).toBe(false);
@@ -153,7 +153,7 @@ it('usa el catálogo cargado para resolver referencias en ambas variantes', asyn
     }, { integral });
     const libro = new ExcelJS.Workbook();
     await libro.xlsx.load(bufferDeExcel(data));
-    expect(libro.getWorksheet('Créditos de artículo')?.getCell('AI7').formula)
+    expect(libro.getWorksheet('Créditos de artículo')?.getCell('AH7').formula)
       .toContain('MATCH("X:"');
     expect(libro.getWorksheet('Valores')?.getCell('H2').value).toBe('0042');
   }

@@ -439,6 +439,9 @@ describe('Importación integral histórica en producción', () => {
           return Promise.resolve({ id: `ah-${articulosHistCreados.length}` });
         }),
       },
+      registroAuditoria: {
+        create: jest.fn().mockResolvedValue({}),
+      },
     };
     const prismaConTx: DobleDePrisma = {
       ...tx,

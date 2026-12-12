@@ -123,6 +123,7 @@ export interface CreditoImportado {
   tipoPrestamo: string;
   productoCodigo: string;
   monto: number | null;
+  precioVentaPactado?: number;
   cuotaInicial: number | undefined;
   tasaInteres: number | null;
   tasaInteresMora: number | undefined;

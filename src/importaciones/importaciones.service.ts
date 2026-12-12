@@ -5,7 +5,6 @@ import { Prisma } from '@prisma/client';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import { objetoDeJson } from '../common/json.util';
 import { repararNombreArchivo } from '../common/texto.util';
-import { diasEntreCuotas } from '../common/frecuencia-comercial';
 import { sincronizarAsignacionesCliente } from '../routes/sincronizar-asignaciones';
 
 import { avisoDeClientesSinRuta } from './aviso-clientes-sin-ruta';
@@ -37,6 +36,7 @@ import {
   plazoMesesPersistido,
   TIPO_AMORTIZACION_POR_DEFECTO,
 } from './interes-credito';
+import { calcularFechaVencimiento } from '../loans/utils/amortizacion.utils';
 import { pesos } from '../common/dinero.util';
 import { randomUUID } from 'crypto';
 import {
@@ -221,6 +221,39 @@ export class ImportacionesService {
     } catch {
       // Si no se pudo avisar, la pantalla se actualiza al recargar.
     }
+  }
+
+  /**
+   * Deja constancia en Auditorías de una importación rechazada por
+   * validación. El lote FALLIDO ya existe; esto añade el evento con actor,
+   * separando el rechazo de las confirmaciones exitosas.
+   */
+  private async auditarImportacionFallida(
+    lote: {
+      id: string;
+      tipo: string;
+      nombreArchivo: string | null;
+      totalFilas: number;
+      filasConError: number;
+    },
+    creadoPorId: string,
+    totalErrores: number,
+  ) {
+    await this.prisma.registroAuditoria.create({
+      data: {
+        usuarioId: creadoPorId,
+        accion: 'IMPORTACION_RECHAZADA',
+        entidad: 'ImportacionLote',
+        entidadId: lote.id,
+        valoresNuevos: {
+          nombreArchivo: lote.nombreArchivo,
+          totalFilas: lote.totalFilas,
+          filasConError: lote.filasConError,
+          totalErrores,
+        },
+        cambios: { tipo: lote.tipo, motivo: 'VALIDACION_FALLIDA' },
+      },
+    });
   }
 
   /**
@@ -1190,6 +1223,26 @@ export class ImportacionesService {
           },
         },
       });
+
+      await tx.registroAuditoria.create({
+        data: {
+          usuarioId: opciones.usuarioId,
+          accion: 'IMPORTACION_REVERTIDA',
+          entidad: 'ImportacionLote',
+          entidadId: loteId,
+          valoresAnteriores: { estado: lote.estado },
+          valoresNuevos: {
+            estado: parcial ? 'CONFIRMADO' : 'CANCELADO',
+            clientesEliminados,
+            prestamosEliminados,
+            cuotasEliminadas,
+            asientosReversados,
+            transaccionesReversadas,
+            stockDevuelto,
+          },
+          cambios: { tipo: lote.tipo, parcial },
+        },
+      });
     };
     if (txHistorico) await ejecutarReversion(txHistorico);
     else
@@ -1298,6 +1351,25 @@ export class ImportacionesService {
       await tx.importacionLote.update({
         where: { id: lote.id },
         data: { estado: 'CANCELADO' },
+      });
+
+      await tx.registroAuditoria.create({
+        data: {
+          usuarioId,
+          accion: 'IMPORTACION_REVERTIDA',
+          entidad: 'ImportacionLote',
+          entidadId: lote.id,
+          valoresAnteriores: { estado: 'CONFIRMADO' },
+          valoresNuevos: {
+            estado: 'CANCELADO',
+            articulosEliminados,
+            articulosRestaurados,
+            preciosEliminados,
+            preciosRestaurados,
+            asientosReversados,
+          },
+          cambios: { tipo: 'INVENTARIO', parcial: false },
+        },
       });
     };
     if (txExterior) await ejecutar(txExterior);
@@ -1593,6 +1665,12 @@ export class ImportacionesService {
           creadoPorId,
         },
       });
+
+      await this.auditarImportacionFallida(
+        lote,
+        creadoPorId,
+        resultado.errores.length,
+      );
 
       throw new BadRequestException({
         message: `El archivo tiene ${resultado.errores.length} error(es). Corrija los errores antes de confirmar.`,
@@ -1928,6 +2006,31 @@ export class ImportacionesService {
         },
       });
       loteId = lote.id;
+
+      await tx.registroAuditoria.create({
+        data: {
+          usuarioId: creadoPorId,
+          accion: 'IMPORTACION_INVENTARIO_CONFIRMADA',
+          entidad: 'ImportacionLote',
+          entidadId: lote.id,
+          valoresNuevos: {
+            nombreArchivo: lote.nombreArchivo,
+            totalFilas: lote.totalFilas,
+            filasValidas: lote.filasValidas,
+            articulosCreados,
+            articulosActualizados,
+            preciosCreados,
+            preciosContadoCreados,
+          },
+          cambios: {
+            origen: txIntegral
+              ? 'IMPORTACION_INTEGRAL'
+              : apertura
+                ? 'EXPEDIENTE_HISTORICO'
+                : 'CONFIRMACION',
+          },
+        },
+      });
     };
     if (apertura) await ejecutar(apertura.tx);
     else if (txIntegral) await ejecutar(txIntegral);
@@ -2037,6 +2140,12 @@ export class ImportacionesService {
           creadoPorId,
         },
       });
+
+      await this.auditarImportacionFallida(
+        lote,
+        creadoPorId,
+        resultado.errores.length,
+      );
 
       throw new BadRequestException({
         message: `El archivo tiene ${resultado.errores.length} error(es). Corrija los errores antes de confirmar.`,
@@ -2523,7 +2632,12 @@ export class ImportacionesService {
               { idempotencyKey: cred.codigoImp },
             ],
           },
-          select: { id: true, cantidadCuotas: true, cargaHistoricaEn: true },
+          select: {
+            id: true,
+            cantidadCuotas: true,
+            cargaHistoricaEn: true,
+            costoArticulo: true,
+          },
         });
 
         if (!cred.esActualizacion && prestamoExistente) {
@@ -2658,7 +2772,9 @@ export class ImportacionesService {
         // "Desbalance contable" que no le decía nada al usuario. Y el
         // margen guardado tampoco era el de la venta que de verdad ocurrió.
         const cuotaInicialArticulo = pesos(cred.cuotaInicial || 0);
-        const precioVentaReal = pesos(monto + cuotaInicialArticulo);
+        // Solo los formatos anteriores sin precio declarado llegan con el neto como dato fuente.
+        const precioVentaReal =
+          cred.precioVentaPactado ?? pesos(monto + cuotaInicialArticulo);
         if (cred.tipoPrestamo === 'ARTICULO') {
           precioVentaArticulo = precioVentaReal;
           margenArticulo =
@@ -2689,26 +2805,21 @@ export class ImportacionesService {
             );
         const totalPrestamo = roundMoney(monto + interesTotal);
 
-        // Pre-calcular fechas de cuotas
-        const fechasCuotas: Date[] = [];
-        const fechaVencimiento = new Date(
-          cred.fechaPrimerCobro || fechaCredito,
+        // Pre-calcular fechas de cuotas con la MISMA función que usa la
+        // creación manual y el editor: quincena = 14 días, semanal = 7,
+        // diario salta domingos y mensual recorta al último día del mes.
+        // Antes este bucle sumaba días a mano y se desviaba en esos dos
+        // casos (domingo en diario, desborde de mes en mensual).
+        const fechaBaseCuotas = cred.fechaPrimerCobro || fechaCredito;
+        const fechasCuotas: Date[] = Array.from(
+          { length: cantidadCuotas },
+          (_, i) =>
+            calcularFechaVencimiento(
+              fechaBaseCuotas,
+              i + 1,
+              cred.frecuenciaPago as FrecuenciaPago,
+            ),
         );
-
-        for (let i = 1; i <= cantidadCuotas; i++) {
-          fechasCuotas.push(new Date(fechaVencimiento));
-          if (cred.frecuenciaPago === 'MENSUAL') {
-            fechaVencimiento.setMonth(fechaVencimiento.getMonth() + 1);
-          } else {
-            // La quincena son 14 dias, no 15: regla comercial en
-            // `common/frecuencia-comercial.ts`. Antes estaba escrita aqui a
-            // mano, y distinto de como la escribia el resto del sistema.
-            const dias = diasEntreCuotas(cred.frecuenciaPago);
-            if (dias) {
-              fechaVencimiento.setDate(fechaVencimiento.getDate() + dias);
-            }
-          }
-        }
 
         const fechaFin = fechasCuotas[fechasCuotas.length - 1];
 
@@ -2783,6 +2894,16 @@ export class ImportacionesService {
             where: { id: prestamoExistente.id },
             data: {
               monto,
+              ...(esArticulo && {
+                precioVentaArticulo,
+                margenArticulo:
+                  prestamoExistente.costoArticulo != null
+                    ? pesos(
+                        precioVentaReal -
+                          Number(prestamoExistente.costoArticulo),
+                      )
+                    : null,
+              }),
               tasaInteres,
               tasaInteresMora: cred.tasaInteresMora ?? 0,
               plazoMeses: plazoMesesGuardado,
@@ -2796,7 +2917,8 @@ export class ImportacionesService {
               estado: estadoPrestamo,
               garantia: cred.garantia || null,
               // Corregir una fila no cambia el día en que entró en cartera.
-              cargaHistoricaEn: prestamoExistente.cargaHistoricaEn ??
+              cargaHistoricaEn:
+                prestamoExistente.cargaHistoricaEn ??
                 (isHistorica ? new Date() : null),
               notas: cred.notas || null,
               cuotaInicial: cred.cuotaInicial || 0,
@@ -3092,6 +3214,33 @@ export class ImportacionesService {
       });
       loteId = lote.id;
 
+      await tx.registroAuditoria.create({
+        data: {
+          usuarioId: creadoPorId,
+          accion: 'IMPORTACION_CLIENTES_CREDITOS_CONFIRMADA',
+          entidad: 'ImportacionLote',
+          entidadId: lote.id,
+          valoresNuevos: {
+            nombreArchivo: lote.nombreArchivo,
+            totalFilas: lote.totalFilas,
+            filasValidas: lote.filasValidas,
+            clientesCreados,
+            clientesActualizados,
+            creditosHistoricosCreados,
+            creditosOperativosCreados,
+            creditosActualizados,
+          },
+          cambios: {
+            origen: txIntegral
+              ? 'IMPORTACION_INTEGRAL'
+              : historico
+                ? 'EXPEDIENTE_HISTORICO'
+                : 'CONFIRMACION',
+            expedienteHistoricoId: historico?.expedienteId ?? null,
+          },
+        },
+      });
+
       // 5. Enlazar lo creado con su lote.
       //
       // El lote se registra al final de la transaccion, cuando los
@@ -3123,7 +3272,7 @@ export class ImportacionesService {
         });
     } catch (error) {
       if (historico || txIntegral) throw error;
-      await this.prisma.importacionLote.create({
+      const loteFallido = await this.prisma.importacionLote.create({
         data: {
           tipo: 'CLIENTES_CREDITOS',
           estado: 'FALLIDO',
@@ -3148,6 +3297,8 @@ export class ImportacionesService {
           creadoPorId,
         },
       });
+
+      await this.auditarImportacionFallida(loteFallido, creadoPorId, 1);
 
       throw error;
     }

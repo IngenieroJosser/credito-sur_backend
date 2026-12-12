@@ -910,7 +910,9 @@ export class ClientesCreditosParser {
       );
       const creMontoFinanciado = colsCre.indice('Total financiado');
       const creMonto = creMontoFinanciado || colsCre.indice('Monto');
-      const crePrecioVentaExplicito = colsCre.indice('Precio total de venta pactado');
+      const crePrecioVentaExplicito = colsCre.indice(
+        'Precio total de venta pactado',
+      );
       const crePrecioPactado =
         crePrecioVentaExplicito || colsCre.indice('Precio total pactado');
       const creSaldoInformado = colsCre.indice('Saldo informado por cartera');
@@ -940,7 +942,10 @@ export class ClientesCreditosParser {
       // ponía una cuota y un abono creía haber declarado el abono solo, y el
       // saldo le salía más bajo de lo que esperaba. Las viejas se siguen
       // leyendo para no romper un archivo ya descargado.
-      const creTotalAbonado = colsCre.indice('Abonos posteriores a la inicial', 'Total abonado');
+      const creTotalAbonado = colsCre.indice(
+        'Abonos posteriores a la inicial',
+        'Total abonado',
+      );
       const creCuotasPagadas = colsCre.indice('Cuotas pagadas');
       const creAbonoAdicional = colsCre.indice('Abono adicional');
       const creFechaUltimoPago = colsCre.indice('Fecha último pago');
@@ -1017,7 +1022,9 @@ export class ClientesCreditosParser {
         const tipoPrestamo =
           tipoFijo ?? leerTextoMayus(celda(row, creTipoPrestamo));
         const esArticulo = tipoPrestamo === 'ARTICULO';
-        const codigoArticuloOriginal = leerTextoMayus(celda(row, creProductoCodigo));
+        const codigoArticuloOriginal = leerTextoMayus(
+          celda(row, creProductoCodigo),
+        );
         const montoCelda = leerNumero(celda(row, creMonto));
         const cuotaInicialCelda = leerNumero(celda(row, creCuotaInicial));
         const precioPactado = leerNumero(celda(row, crePrecioPactado));
@@ -1035,9 +1042,10 @@ export class ClientesCreditosParser {
         const fechaPrimerCobro = leerFecha(celda(row, creFechaPrimerCobro));
         const tipoCarga = leerTextoMayus(celda(row, creTipoCarga));
         const esHistorica = tipoCarga === 'HISTORICA';
-        const referenciaArticulo = esArticulo && esHistorica
-          ? resolverArticulo(codigoArticuloOriginal)
-          : { codigo: codigoArticuloOriginal, ambiguo: false };
+        const referenciaArticulo =
+          esArticulo && esHistorica
+            ? resolverArticulo(codigoArticuloOriginal)
+            : { codigo: codigoArticuloOriginal, ambiguo: false };
         const productoCodigo = referenciaArticulo.codigo;
         if (esHistorica) totalCreditosHistoricos++;
         const descontarCajaCelda = leerTextoMayus(celda(row, creDescontarCaja));
@@ -1470,12 +1478,7 @@ export class ClientesCreditosParser {
           }
         }
 
-        if (
-          esArticulo &&
-          !esHistorica &&
-          montoEfectivo === null &&
-          productoCodigo
-        ) {
+        if (esArticulo && !esHistorica && productoCodigo) {
           // Igual que createLoan: lo que se financia es el precio del plazo
           // menos la cuota inicial, no el precio completo.
           const precioPlazo = preciosPorPlazo.get(
@@ -1499,25 +1502,43 @@ export class ClientesCreditosParser {
                   : `La cuota inicial (${inicial}) cubre todo el precio del artículo, así que no queda nada que financiar. Si el cliente pagó completo, es una venta de contado, no un crédito.`,
                 leerValorCelda(celda(row, creCuotaInicial)),
               );
-            }
-
-            montoEfectivo = Math.max(0, precioPlazo - inicial);
-            if (!inicialCubreElPrecio) {
+            } else {
+              const financiado = precioPlazo - inicial;
+              // La columna oculta «Total financiado» es de consulta: si trae
+              // una cifra que no cuadra con precio del plazo menos inicial,
+              // se rechaza en vez de dejar que pise el cálculo.
+              if (
+                monto !== null &&
+                !Number.isNaN(monto) &&
+                monto !== financiado
+              ) {
+                addError(
+                  'monto',
+                  `El total financiado informado (${monto}) no coincide con el precio del plazo (${precioPlazo}) menos la cuota inicial (${inicial}): ${financiado}. La columna es de solo consulta; revise la inicial, el plazo o el precio del artículo.`,
+                  leerValorCelda(celda(row, creMonto)),
+                );
+              }
+              montoEfectivo = financiado;
               addAdver(
                 'monto',
                 inicial > 0
-                  ? `Se financia el precio del plazo (${precioPlazo}) menos la cuota inicial (${inicial}): ${montoEfectivo}.`
+                  ? `Se financia el precio del plazo (${precioPlazo}) menos la cuota inicial (${inicial}): ${financiado}.`
                   : `Se tomó el precio del plazo del artículo: ${precioPlazo}.`,
-                montoEfectivo,
+                financiado,
               );
             }
-          } else if (productosEnBd.has(productoCodigo)) {
+          } else if (
+            productosEnBd.has(productoCodigo) &&
+            (monto === null || Number.isNaN(monto) || monto <= 0)
+          ) {
             addError(
               'monto',
               'El artículo no tiene precio para ese plazo. Escriba el monto a mano o agregue el precio en el inventario.',
               leerValorCelda(celda(row, creMonto)),
             );
           }
+          // Sin precio de plazo y con monto escrito a mano se respeta la
+          // cifra: es la válvula documentada para artículos sin tarifa.
         }
 
         if (
@@ -1543,15 +1564,12 @@ export class ClientesCreditosParser {
             leerValorCelda(celda(row, creCuotaInicial)),
           );
         }
-        if (
-          esArticulo &&
-          (cuotaInicial === null || (!esHistorica && cuotaInicial === 0))
-        ) {
+        if (esArticulo && cuotaInicial === null) {
           addError(
             'cuota_inicial',
             esHistorica
               ? 'La inicial histórica no está informada. Escriba 0 solo si se verificó que el crédito no tuvo inicial.'
-              : 'Es obligatoria en un crédito de artículo: escriba cuánto entregó el cliente al llevarse el artículo.',
+              : 'Es obligatoria en un crédito de artículo: escriba cuánto entregó el cliente al llevarse el artículo, o 0 si no hubo inicial.',
             leerValorCelda(celda(row, creCuotaInicial)),
           );
         }
@@ -2019,6 +2037,10 @@ export class ClientesCreditosParser {
           tipoPrestamo,
           productoCodigo,
           monto: montoEfectivo,
+          precioVentaPactado:
+            esArticulo && esHistorica
+              ? (precioPactado ?? undefined)
+              : undefined,
           cuotaInicial: cuotaInicial ?? undefined,
           tasaInteres: tasaInteresEfectiva,
           tasaInteresMora: tasaInteresMora ?? undefined,

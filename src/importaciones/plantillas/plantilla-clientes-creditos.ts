@@ -118,8 +118,7 @@ const DIN = {
   movimiento: 22,
   debeCuotaAuto: 23,
   numeroCredito: 24,
-  saldoInformado: 25,
-  numeroManual: 26,
+  numeroManual: 25,
 };
 
 // ── Columnas de "Créditos de artículo" ─────────────────────────────────────
@@ -157,15 +156,14 @@ const ART = {
   debeCuotaAuto: 24,
   numeroCredito: 25,
   monto: 26,
-  saldoInformado: 27,
-  cuotasPactadas: 28,
-  valorCuotaPactado: 29,
-  numeroManual: 30,
-  cuotaAplicada: 31,
-  diferenciaCuota: 32,
-  ultimaCuota: 33,
-  totalRecibido: 34,
-  referenciaResuelta: 35,
+  cuotasPactadas: 27,
+  valorCuotaPactado: 28,
+  numeroManual: 29,
+  cuotaAplicada: 30,
+  diferenciaCuota: 31,
+  ultimaCuota: 32,
+  totalRecibido: 33,
+  referenciaResuelta: 34,
 };
 
 const COLUMNAS_CLIENTES: ColumnaPlantilla[] = [
@@ -318,12 +316,6 @@ const COLUMNAS_CREDITOS_DINERO: ColumnaPlantilla[] = [
     width: 26,
     automatica: true,
   },
-  {
-    header: 'Saldo informado por cartera',
-    key: 'saldo_informado',
-    width: 23,
-    numFmt: FORMATO_MONEDA,
-  },
   { header: 'Número de crédito manual', key: 'numero_manual', width: 24 },
 ];
 
@@ -369,7 +361,7 @@ const COLUMNAS_CREDITOS_ARTICULO: ColumnaPlantilla[] = [
     numFmt: FORMATO_FECHA,
   },
   {
-    header: 'Precio total de venta pactado*',
+    header: 'Precio total de venta pactado',
     key: 'precio_pactado',
     width: 26,
     numFmt: FORMATO_MONEDA,
@@ -457,12 +449,6 @@ const COLUMNAS_CREDITOS_ARTICULO: ColumnaPlantilla[] = [
     header: 'Total financiado',
     key: 'monto',
     width: 17,
-    numFmt: FORMATO_MONEDA,
-  },
-  {
-    header: 'Saldo informado por cartera',
-    key: 'saldo_informado',
-    width: 23,
     numFmt: FORMATO_MONEDA,
   },
   { header: 'Cuotas pactadas', key: 'cuotas_pactadas', width: 17 },
@@ -704,22 +690,11 @@ function formulaSaldo(
   return `IF(OR(${abonoHistoricoDesconocido(colCarga, colAbonado)},NOT(ISNUMBER(${total})),NOT(ISNUMBER(${abonado}))),"",${total}-${abonado})`;
 }
 
-function revisionCartera(
-  colCarga: number,
-  colAbonado: number,
-  colSaldo: number,
-  colInformado: number,
-): TramoRevision[] {
-  const saldo = ref(colSaldo);
-  const informado = ref(colInformado);
+function revisionCartera(colCarga: number, colAbonado: number): TramoRevision[] {
   return [
     {
       condicion: abonoHistoricoDesconocido(colCarga, colAbonado),
       mensaje: '"⚠ Indique el total abonado; 0 solo si no hubo abonos"',
-    },
-    {
-      condicion: `AND(${ref(colCarga)}="HISTORICA",ISNUMBER(${informado}),ISNUMBER(${saldo}),${saldo}<>${informado})`,
-      mensaje: '"⚠ El saldo de cartera no coincide con el calculado"',
     },
   ];
 }
@@ -981,7 +956,6 @@ export async function generarPlantillaClientesCreditos(
           '# Créditos ya existentes y avanzados',
           'Las dos hojas admiten créditos que ya llevan tiempo cobrándose:',
           '• Abonos posteriores a la inicial: no vuelva a sumar la cuota inicial. En históricos, escriba 0 solo si verificó que no hubo abonos.',
-          '• Saldo informado por cartera: saldo independiente del cálculo, tomado al mismo corte que el total abonado. Si no coincide, revise la obligación antes de confirmar.',
           '   La columna gris "Cuotas pagadas" le dice sola cuántas cuotas cubre esa plata: esas quedan como PAGADAS y la siguiente como PARCIAL con lo que sobre.',
           '   Se escribe la plata y no el número de cuotas a propósito: antes eran dos casillas que se sumaban, y quien anotaba una cuota y un abono de 150.000 veía bajar el saldo 325.000 sin entender por qué.',
           '   De cada peso se cobra primero el interés de la cuota y después su capital, igual que en un pago de mostrador.',
@@ -1096,7 +1070,6 @@ export async function generarPlantillaClientesCreditos(
   // Fuera de la vista: el saldo informado por cartera y el número manual. Se
   // ocultan, no se borran: el número visible se genera solo y el saldo de
   // cartera sigue disponible para la conciliación interna.
-  wsDinero.getColumn(DIN.saldoInformado).hidden = true;
   wsDinero.getColumn(DIN.numeroManual).hidden = true;
   escribirCabecera(
     wsDinero,
@@ -1230,12 +1203,7 @@ export async function generarPlantillaClientesCreditos(
           mensaje:
             '"⚠ Faltan tipo de carga, fecha, frecuencia o cantidad de cuotas"',
         },
-        ...revisionCartera(
-          DIN.tipoCarga,
-          DIN.totalAbonado,
-          DIN.saldoPendiente,
-          DIN.saldoInformado,
-        ),
+        ...revisionCartera(DIN.tipoCarga, DIN.totalAbonado),
         creditoYaExiste(DIN.numeroCredito),
         operativaConAbonos(DIN.tipoCarga, DIN.totalAbonado),
         abonoSuperaTotal(DIN.totalAbonado, DIN.totalPagar),
@@ -1255,7 +1223,6 @@ export async function generarPlantillaClientesCreditos(
   declararColumnas(wsArticulo, COLUMNAS_CREDITOS_ARTICULO);
   // Los campos de conciliación y compatibilidad no son captura operativa.
   wsArticulo.getColumn(ART.monto).hidden = true;
-  wsArticulo.getColumn(ART.saldoInformado).hidden = true;
   wsArticulo.getColumn(ART.cuotasPactadas).hidden = true;
   wsArticulo.getColumn(ART.valorCuotaPactado).hidden = true;
   wsArticulo.getColumn(ART.numeroManual).hidden = true;
@@ -1264,7 +1231,7 @@ export async function generarPlantillaClientesCreditos(
   escribirCabecera(
     wsArticulo,
     'Créditos de artículo',
-    'Una fila por crédito de artículo. El precio del plazo ya incluye el financiamiento: aquí no se escribe tasa. En carga HISTORICA escriba el Precio total de venta pactado SIN descontar la inicial: el capital financiado se calcula solo.',
+    'Una fila por crédito de artículo. El precio del plazo ya incluye el financiamiento: aquí no se escribe tasa. El Precio total de venta pactado es obligatorio solo en carga HISTORICA y va SIN descontar la inicial: el capital financiado se calcula solo.',
     '📝 Escriba los datos desde la fila 7 hacia abajo. Las columnas grises se calculan solas.',
     colLetra(ART.movimiento),
   );
@@ -1362,17 +1329,18 @@ export async function generarPlantillaClientesCreditos(
       `ROUNDUP(${ref(ART.plazoMeses)}*${factorFrecuencia(ART.frecuencia)},0)))`,
   );
 
-  // El precio histórico nunca se toma del catálogo.
+  // El precio histórico nunca se toma del catálogo. En operativa manda el
+  // cálculo (precio del plazo menos inicial): la columna oculta «Total
+  // financiado» solo se usa cuando el artículo no tiene precio para el plazo.
   formulaEnColumna(
     wsArticulo,
     ART.totalPagar,
     `IF(${ref(ART.tipoCarga)}="HISTORICA",` +
       `IF(AND(ISNUMBER(${ref(ART.precioPactado)}),ISNUMBER(${ref(ART.cuotaInicial)})),` +
       `${ref(ART.precioPactado)}-${ref(ART.cuotaInicial)},""),` +
-      `IF(${ref(ART.monto)}<>"",${ref(ART.monto)},` +
       `IF(ISNUMBER(${ref(ART.precioPlazo)}),` +
       `MAX(0,${ref(ART.precioPlazo)}-IF(${ref(ART.cuotaInicial)}="",0,${ref(ART.cuotaInicial)})),` +
-      `"")))`,
+      `IF(${ref(ART.monto)}<>"",${ref(ART.monto)},"")))`,
   );
   formulaEnColumna(
     wsArticulo,
@@ -1462,8 +1430,9 @@ export async function generarPlantillaClientesCreditos(
           mensaje: '"⚠ El artículo no tiene precio para ese plazo"',
         },
         {
-          condicion: `OR(${ref(ART.cuotaInicial)}="",AND(${ref(ART.tipoCarga)}<>"HISTORICA",${ref(ART.cuotaInicial)}=0))`,
-          mensaje: '"⚠ Falta la cuota inicial"',
+          condicion: `${ref(ART.cuotaInicial)}=""`,
+          mensaje:
+            '"⚠ Falta la cuota inicial: escriba 0 si el cliente no dio inicial"',
         },
         // Si la inicial cubre el precio no queda nada que financiar, y un
         // crédito sin monto no es un crédito.
@@ -1498,16 +1467,18 @@ export async function generarPlantillaClientesCreditos(
             '"⚠ El total financiado no coincide con el precio pactado menos la inicial"',
         },
         {
+          condicion:
+            `AND(${ref(ART.tipoCarga)}<>"HISTORICA",ISNUMBER(${ref(ART.precioPlazo)}),ISNUMBER(${ref(ART.monto)}),` +
+            `${ref(ART.monto)}<>MAX(0,${ref(ART.precioPlazo)}-IF(${ref(ART.cuotaInicial)}="",0,${ref(ART.cuotaInicial)})))`,
+          mensaje:
+            '"⚠ El total financiado no coincide con el precio del plazo menos la inicial"',
+        },
+        {
           condicion: `AND(${pactada}<>"",OR(${ref(ART.tipoCarga)}<>"HISTORICA",NOT(ISNUMBER(${pactada})),AND(ISNUMBER(${sugerida}),${pactada}<>${sugerida})))`,
           mensaje:
             '"⚠ La primera cuota pactada no coincide con el plan. Revise la diferencia antes de importar; la última cuota puede absorber el residuo."',
         },
-        ...revisionCartera(
-          ART.tipoCarga,
-          ART.totalAbonado,
-          ART.saldoPendiente,
-          ART.saldoInformado,
-        ),
+        ...revisionCartera(ART.tipoCarga, ART.totalAbonado),
         creditoYaExiste(ART.numeroCredito),
         operativaConAbonos(ART.tipoCarga, ART.totalAbonado),
         abonoSuperaTotal(ART.totalAbonado, ART.totalPagar),
