@@ -75,6 +75,12 @@ describe('SalesService listado de contado', () => {
 describe('SalesService venta contado', () => {
   it('registra venta de contado sin crear préstamo, cuotas ni pago operativo', async () => {
     const tx = {
+      usuario: {
+        findUnique: jest.fn().mockResolvedValue({ rol: 'ADMIN' }),
+      },
+      registroAuditoria: {
+        create: jest.fn().mockResolvedValue({}),
+      },
       producto: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -182,6 +188,22 @@ describe('SalesService venta contado', () => {
     expect(tx.cuota.create).not.toHaveBeenCalled();
     expect(tx.cuota.createMany).not.toHaveBeenCalled();
     expect(tx.pago.create).not.toHaveBeenCalled();
+    // La venta queda en Auditorías dentro de la misma transacción, con el
+    // vendedor real (creadoPorId del DTO) y su rol.
+    expect(tx.registroAuditoria.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        usuarioId: 'vendedor-1',
+        rolUsuario: 'ADMIN',
+        accion: 'VENTA_CONTADO_REGISTRADA',
+        entidad: 'Transaccion',
+        entidadId: 'trx-venta-1',
+        valoresNuevos: expect.objectContaining({
+          productoId: 'producto-1',
+          precioVenta: 1_000_000,
+          metodoPago: 'EFECTIVO',
+        }),
+      }),
+    });
     expect(resultado).toMatchObject({
       success: true,
       productoId: 'producto-1',
@@ -234,6 +256,12 @@ describe('SalesService venta contado', () => {
 
   it('registra venta de contado por transferencia en Caja Banco', async () => {
     const tx = {
+      usuario: {
+        findUnique: jest.fn().mockResolvedValue({ rol: 'ADMIN' }),
+      },
+      registroAuditoria: {
+        create: jest.fn().mockResolvedValue({}),
+      },
       producto: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -354,6 +382,12 @@ describe('SalesService venta contado', () => {
 
   it('rechaza venta de contado por transferencia si no existe Caja Banco activa', async () => {
     const tx = {
+      usuario: {
+        findUnique: jest.fn().mockResolvedValue({ rol: 'ADMIN' }),
+      },
+      registroAuditoria: {
+        create: jest.fn().mockResolvedValue({}),
+      },
       producto: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -439,6 +473,12 @@ describe('SalesService venta contado', () => {
 
   it('rechaza venta de contado en efectivo si no existe Caja Oficina activa', async () => {
     const tx = {
+      usuario: {
+        findUnique: jest.fn().mockResolvedValue({ rol: 'ADMIN' }),
+      },
+      registroAuditoria: {
+        create: jest.fn().mockResolvedValue({}),
+      },
       producto: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },

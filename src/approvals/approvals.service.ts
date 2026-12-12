@@ -6,6 +6,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
+import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
 import {
   objetoDeJson,
   textosDeJson,
@@ -38,7 +39,8 @@ import {
   getBogotaStartEndOfDay,
 } from '../utils/date-utils';
 import { LedgerService } from '../accounting/ledger.service';
-import { aplicarCobro, desgloseDelPago } from '../payments/aplicacion-de-cobro';
+import { resolverFechaEfectivaOperativa } from '../common/fecha-efectiva-operacion';
+import { aplicarCobro, desgloseVigente } from '../payments/aplicacion-de-cobro';
 import { randomUUID } from 'crypto';
 import {
   calcularAmortizacionFrancesa,
@@ -539,6 +541,7 @@ export class ApprovalsService {
       }),
       this.prisma.pago.findMany({
         where: {
+          reversion: null,
           clienteId,
           fechaPago: { gte: fechaHace30Dias },
         },
@@ -1474,6 +1477,16 @@ export class ApprovalsService {
           motivoReversion: motivoRechazo || 'Reprogramación rechazada',
         },
       });
+
+      // La decisión queda auditada dentro de la misma transacción que
+      // revierte la cuota: si el insert falla, nada quedó a medias.
+      await this.auditarDecisionAprobacion(
+        approval,
+        'RECHAZADA',
+        rechazadoPorId,
+        { motivoRechazo: motivoRechazo ?? null, via: 'reprogramacion_cuota' },
+        tx,
+      );
     });
 
     try {
@@ -1533,6 +1546,59 @@ export class ApprovalsService {
     };
   }
 
+  /**
+   * La decisión sobre una solicitud queda en Auditorías una sola vez, con el
+   * actor real (quien aprobó/rechazó/confirmó), no con el solicitante. El
+   * efecto de dominio puede tener su propia auditoría; esta registra la
+   * decisión misma: quién, cuándo, sobre qué solicitud y con qué motivo.
+   *
+   * Se llama DENTRO de la transacción del efecto siempre que exista una: si
+   * el insert falla, la operación completa revierte y nunca queda una
+   * aprobación exitosa sin auditoría ni una auditoría de algo que no pasó.
+   * Fuera de transacción (cliente suelto) un fallo sí se propaga: el caller
+   * decide si la operación ya estaba confirmada.
+   */
+  private async auditarDecisionAprobacion(
+    approval: Aprobacion,
+    decision: 'APROBADA' | 'RECHAZADA' | 'CONFIRMADA' | 'REVERTIDA',
+    actorId: string | undefined,
+    extra?: Record<string, unknown>,
+    db: TransaccionPrisma = this.prisma,
+  ) {
+    if (!actorId) return;
+    const actor = await db.usuario.findUnique({
+      where: { id: actorId },
+      select: { rol: true },
+    });
+    await db.registroAuditoria.create({
+      data: {
+        usuarioId: actorId,
+        rolUsuario: actor?.rol ?? null,
+        accion: `APROBACION_${decision}`,
+        entidad: 'Aprobacion',
+        entidadId: approval.id,
+        valoresAnteriores: {
+          estado: approval.estado,
+          tipoAprobacion: approval.tipoAprobacion,
+          solicitadoPorId: approval.solicitadoPorId,
+        },
+        valoresNuevos: {
+          tipoAprobacion: approval.tipoAprobacion,
+          estado:
+            decision === 'APROBADA' || decision === 'CONFIRMADA'
+              ? 'APROBADO'
+              : decision === 'REVERTIDA'
+                ? 'PENDIENTE'
+                : 'RECHAZADO',
+          referenciaId: approval.referenciaId,
+          tablaReferencia: approval.tablaReferencia,
+          solicitadoPorId: approval.solicitadoPorId,
+          decisionPorId: actorId,
+          ...(extra ?? {}),
+        },
+      },
+    });
+  }
 
   async approveItem(
     id: string,
@@ -1604,6 +1670,14 @@ export class ApprovalsService {
         }
 
         await this.confirmarEfectoProvisional(tx, efectoProvisional);
+
+        await this.auditarDecisionAprobacion(
+          approval,
+          'APROBADA',
+          aprobadoPorId,
+          { notas: notas ?? null, via: 'reprogramacion_cuota' },
+          tx,
+        );
       });
 
       const rollbackData = objetoDeJson(efectoProvisional.rollbackData);
@@ -1663,6 +1737,14 @@ export class ApprovalsService {
 
         await this.confirmarPrestamoProvisional(tx, approval, aprobadoPorId);
         await this.confirmarEfectoProvisional(tx, efectoProvisional);
+
+        await this.auditarDecisionAprobacion(
+          approval,
+          'APROBADA',
+          aprobadoPorId,
+          { notas: notas ?? null, via: 'efecto_provisional' },
+          tx,
+        );
       });
 
       this.notificacionesGateway.broadcastAprobacionesActualizadas({
@@ -1703,28 +1785,65 @@ export class ApprovalsService {
       );
     }
 
+    /*
+     * La auditoría de la decision viaja dentro de la transacción del efecto:
+     * si el insert falla, la aprobación y su efecto revierten juntos y la
+     * solicitud puede reintentarse; nunca queda una aprobación exitosa sin
+     * auditoría ni una auditoría de algo que no pasó.
+     */
+    const auditarAprobacion = (tx: TransaccionPrisma) =>
+      this.auditarDecisionAprobacion(
+        approval,
+        'APROBADA',
+        aprobadoPorId,
+        { notas: notas ?? null },
+        tx,
+      );
+
     try {
       switch (approval.tipoAprobacion) {
         case TipoAprobacion.NUEVO_CLIENTE:
-          await this.approveNewClient(approval);
+          await this.approveNewClient(approval, auditarAprobacion);
           break;
         case TipoAprobacion.NUEVO_PRESTAMO:
-          await this.approveNewLoan(approval, aprobadoPorId, editedData);
+          await this.approveNewLoan(
+            approval,
+            aprobadoPorId,
+            editedData,
+            auditarAprobacion,
+          );
           break;
         case TipoAprobacion.GASTO:
-          await this.approveExpense(approval, aprobadoPorId);
+          await this.approveExpense(approval, aprobadoPorId, auditarAprobacion);
           break;
         case TipoAprobacion.SOLICITUD_BASE_EFECTIVO:
-          await this.approveCashBase(approval, aprobadoPorId);
+          await this.approveCashBase(
+            approval,
+            aprobadoPorId,
+            auditarAprobacion,
+          );
           break;
         case TipoAprobacion.PRORROGA_PAGO:
-          await this.approvePaymentExtension(approval, aprobadoPorId);
+          await this.approvePaymentExtension(
+            approval,
+            aprobadoPorId,
+            auditarAprobacion,
+          );
           break;
         case TipoAprobacion.BAJA_POR_PERDIDA:
-          await this.approveLoanLoss(approval, aprobadoPorId, editedData);
+          await this.approveLoanLoss(
+            approval,
+            aprobadoPorId,
+            editedData,
+            auditarAprobacion,
+          );
           break;
         case 'PAGO_TRANSFERENCIA':
-          await this.approveTransferPayment(approval, aprobadoPorId);
+          await this.approveTransferPayment(
+            approval,
+            aprobadoPorId,
+            auditarAprobacion,
+          );
           break;
         default:
           throw new BadRequestException('Tipo de aprobación no soportado');
@@ -1767,6 +1886,7 @@ export class ApprovalsService {
   protected async approveTransferPayment(
     approval: Aprobacion,
     aprobadoPorId?: string,
+    auditoria?: (tx: TransaccionPrisma) => Promise<void>,
   ) {
     const data =
       typeof approval.datosSolicitud === 'string'
@@ -1782,8 +1902,12 @@ export class ApprovalsService {
     const origenGestion = String(data?.origenGestion || '').trim();
     const fechaOperativaRuta = String(data?.fechaOperativaRuta || '').trim();
     const cuotaId = String(data?.cuotaId || '').trim();
-    const tipoRegistro = data?.tipoRegistro === 'ABONO' ? 'ABONO'
-      : data?.tipoRegistro === 'PAGO' ? 'PAGO' : undefined;
+    const tipoRegistro =
+      data?.tipoRegistro === 'ABONO'
+        ? 'ABONO'
+        : data?.tipoRegistro === 'PAGO'
+          ? 'PAGO'
+          : undefined;
     const rutaId = String(data?.rutaId || '').trim();
     const esCierrePendiente = origenGestion === 'CIERRE_PENDIENTE';
     const idempotencyKey =
@@ -1825,7 +1949,7 @@ export class ApprovalsService {
             },
           },
           orderBy: { numeroCuota: 'asc' },
-          include: { detallesPago: { select: desgloseDelPago } },
+          include: { detallesPago: desgloseVigente },
         },
         cliente: { select: { id: true } },
       },
@@ -1858,7 +1982,7 @@ export class ApprovalsService {
               },
             },
             orderBy: { numeroCuota: 'asc' },
-            include: { detallesPago: { select: desgloseDelPago } },
+            include: { detallesPago: desgloseVigente },
           },
           cliente: { select: { id: true } },
         },
@@ -1923,6 +2047,7 @@ export class ApprovalsService {
           montoTotal,
           metodoPago: MetodoPago.TRANSFERENCIA,
           tipoRegistro,
+          versionAplicacion: prestamoActual.version + 1,
           numeroReferencia: data?.numeroReferencia || null,
           notas: data?.notas || null,
           rutaId: rutaId || undefined,
@@ -1965,7 +2090,9 @@ export class ApprovalsService {
       // Actualizar préstamo
       const nuevoSaldo = Math.max(
         0,
-        Number(prestamoActual.saldoPendiente || 0) - montoTotal - interesCondonado,
+        Number(prestamoActual.saldoPendiente || 0) -
+          montoTotal -
+          interesCondonado,
       );
       const prestamoQuedaPagado = nuevoSaldo <= 0;
       let nuevoEstadoPrestamo: EstadoPrestamo = prestamoActual.estado;
@@ -1987,9 +2114,11 @@ export class ApprovalsService {
           interesPagado:
             Number(prestamoActual.interesPagado || 0) + interesTotal,
           interesMoraPagado: { increment: moraTotal },
-          interesCondonado: interesCondonado > 0 ? { increment: interesCondonado } : undefined,
+          interesCondonado:
+            interesCondonado > 0 ? { increment: interesCondonado } : undefined,
           saldoPendiente: nuevoSaldo,
           estado: nuevoEstadoPrestamo,
+          version: { increment: 1 },
           estadoSincronizacion: 'PENDIENTE',
         },
       });
@@ -2076,6 +2205,8 @@ export class ApprovalsService {
       } catch {
         // ignore
       }
+
+      await auditoria?.(tx);
     });
   }
 
@@ -2151,16 +2282,17 @@ export class ApprovalsService {
       const valorArticulo = Number(loan.precioVentaArticulo || loan.monto || 0);
       const cuotaInicial = Number(loan.cuotaInicial || 0);
 
-      await this.prisma.aprobacion.create({
-        data: {
-          tipoAprobacion: TipoAprobacion.NUEVO_PRESTAMO,
-          idempotencyKey: loan.idempotencyKey || undefined,
-          referenciaId: loan.id,
-          tablaReferencia: 'Prestamo',
-          solicitadoPorId: loan.creadoPorId,
-          montoSolicitud: isArticulo ? valorArticulo : capital,
-          estado: EstadoAprobacion.PENDIENTE,
-          datosSolicitud: {
+      await this.prisma.$transaction(async (tx) => {
+        const aprobacion = await tx.aprobacion.create({
+          data: {
+            tipoAprobacion: TipoAprobacion.NUEVO_PRESTAMO,
+            idempotencyKey: loan.idempotencyKey || undefined,
+            referenciaId: loan.id,
+            tablaReferencia: 'Prestamo',
+            solicitadoPorId: loan.creadoPorId,
+            montoSolicitud: isArticulo ? valorArticulo : capital,
+            estado: EstadoAprobacion.PENDIENTE,
+            datosSolicitud: {
             numeroPrestamo: loan.numeroPrestamo,
             cliente:
               `${loan.cliente?.nombres || ''} ${loan.cliente?.apellidos || ''}`.trim(),
@@ -2190,8 +2322,10 @@ export class ApprovalsService {
               ? formatBogotaOffsetIso(loan.fechaPrimerCobro)
               : undefined,
             recuperadaAutomaticamente: true,
+            },
           },
-        },
+        });
+        await auditarSolicitudAprobacion(tx, aprobacion);
       });
     }
   }
@@ -2276,6 +2410,28 @@ export class ApprovalsService {
       orderBy: { revisadoEn: 'desc' },
     });
 
+    /*
+     * El botón "Restaurar" del frontend se decide aquí, con la misma regla que
+     * `confirmSuperadminAction` aplica al REVERTIR: si el rechazo ya revirtió
+     * un efecto provisional o aplicó un resultado sin reversa, la solicitud no
+     * es restaurable y hay que decir por qué y cuál es la salida (una solicitud
+     * nueva). Se calcula una sola vez por lote para los NUEVO_PRESTAMO.
+     */
+    const idsPrestamo = rechazados
+      .filter((r) => r.tipoAprobacion === TipoAprobacion.NUEVO_PRESTAMO)
+      .map((r) => r.id);
+    const ultimoEfectoPorAprobacion = new Map<string, string>();
+    if (idsPrestamo.length) {
+      const efectos = await this.prisma.efectoProvisional.findMany({
+        where: { aprobacionId: { in: idsPrestamo } },
+        orderBy: { creadoEn: 'asc' },
+        select: { aprobacionId: true, estado: true },
+      });
+      for (const efecto of efectos) {
+        ultimoEfectoPorAprobacion.set(efecto.aprobacionId, efecto.estado);
+      }
+    }
+
     return {
       total: rechazados.length,
       items: rechazados.map((item) => {
@@ -2284,9 +2440,33 @@ export class ApprovalsService {
             ? JSON.parse(item.datosSolicitud)
             : item.datosSolicitud;
 
+        let restaurable = true;
+        let motivoNoRestaurable: string | null = null;
+        if (item.tipoAprobacion === TipoAprobacion.REPROGRAMACION_CUOTA) {
+          restaurable = false;
+          motivoNoRestaurable =
+            'La reprogramación ya revirtió su efecto al rechazarse. Si aún hace falta mover la cuota, cree una nueva solicitud de reprogramación.';
+        } else if (
+          item.tipoAprobacion === TipoAprobacion.GASTO &&
+          (datos?.esProvisional === true || datos?.esProvisional === 'true')
+        ) {
+          restaurable = false;
+          motivoNoRestaurable =
+            'El gasto provisional ya aplicó su resultado de revisión (deuda del cobrador o reintegro de caja), que no tiene reversa automática. Para volver a presentarlo cree una nueva solicitud de gasto.';
+        } else if (item.tipoAprobacion === TipoAprobacion.NUEVO_PRESTAMO) {
+          const ultimoEfecto = ultimoEfectoPorAprobacion.get(item.id);
+          if (ultimoEfecto !== 'REVERTIDO') {
+            restaurable = false;
+            motivoNoRestaurable =
+              'Este crédito no tiene un efecto provisional revertido que restaurar (es anterior al mecanismo provisional). Para reabrirlo debe crearse una nueva solicitud de crédito.';
+          }
+        }
+
         return {
           ...item,
           datosSolicitud: datos,
+          restaurable,
+          motivoNoRestaurable,
           solicitante: item.solicitadoPor
             ? `${item.solicitadoPor.nombres} ${item.solicitadoPor.apellidos}`.trim()
             : 'Desconocido',
@@ -2321,22 +2501,32 @@ export class ApprovalsService {
     }
 
     if (accion === 'CONFIRMAR') {
-      const claimed = await this.prisma.aprobacion.updateMany({
-        where: {
-          id,
-          estado: EstadoAprobacion.RECHAZADO,
-        },
-        data: {
-          estado: EstadoAprobacion.CANCELADO,
-          comentarios: notas
-            ? `[SuperAdmin] Eliminación confirmada: ${notas}`
-            : `[SuperAdmin] Eliminación confirmada`,
-        },
-      });
+      await this.prisma.$transaction(async (tx) => {
+        const claimed = await tx.aprobacion.updateMany({
+          where: {
+            id,
+            estado: EstadoAprobacion.RECHAZADO,
+          },
+          data: {
+            estado: EstadoAprobacion.CANCELADO,
+            comentarios: notas
+              ? `[SuperAdmin] Eliminación confirmada: ${notas}`
+              : `[SuperAdmin] Eliminación confirmada`,
+          },
+        });
 
-      if (claimed.count !== 1) {
-        throw new BadRequestException('Esta revisión final ya fue procesada');
-      }
+        if (claimed.count !== 1) {
+          throw new BadRequestException('Esta revisión final ya fue procesada');
+        }
+
+        await this.auditarDecisionAprobacion(
+          approval,
+          'CONFIRMADA',
+          userId,
+          { notas: notas ?? null },
+          tx,
+        );
+      });
 
       this.notificacionesGateway.broadcastAprobacionesActualizadas({
         accion: 'CONFIRMAR',
@@ -2349,6 +2539,59 @@ export class ApprovalsService {
         message: 'Eliminación confirmada por el SuperAdministrador',
       };
     } else {
+      /*
+       * REVERTIR no es simétrico para todos los tipos: el rechazo ya pudo haber
+       * deshecho un efecto provisional o aplicado un resultado de revisión que
+       * no tiene reversa. Restaurar la solicitud a PENDIENTE en esos casos la
+       * deja en un limbo del que no puede salir — la aprobación posterior
+       * falla siempre—, así que se rechaza con un mensaje que indica la vía
+       * correcta. El frontend ya oculta el botón para estos casos; esto cierra
+       * la puerta para quien llame la API directamente.
+       */
+      if (
+        approval.tipoAprobacion === TipoAprobacion.REPROGRAMACION_CUOTA
+      ) {
+        throw new BadRequestException(
+          'Una reprogramación rechazada ya revirtió su efecto provisional. Para volver a mover la cuota debe crearse una nueva solicitud de reprogramación.',
+        );
+      }
+
+      const datosRechazo = objetoDeJson(
+        typeof approval.datosSolicitud === 'string'
+          ? JSON.parse(approval.datosSolicitud)
+          : approval.datosSolicitud,
+      );
+      const esGastoProvisionalRechazado =
+        approval.tipoAprobacion === TipoAprobacion.GASTO &&
+        (datosRechazo.esProvisional === true ||
+          datosRechazo.esProvisional === 'true');
+      if (esGastoProvisionalRechazado) {
+        throw new BadRequestException(
+          'Un gasto provisional rechazado ya aplicó su resultado de revisión (deuda del cobrador o reintegro de caja), que no tiene reversa automática. Para volver a presentarlo debe crearse una nueva solicitud de gasto.',
+        );
+      }
+
+      /*
+       * Un crédito solo puede restaurarse si su rechazo revirtió un
+       * EfectoProvisional (estado REVERTIDO): `reaplicarPrestamoProvisionalRevertido`
+       * lo usa para deshacer la reversa completa (caja, asiento, stock, cuotas).
+       * Sin ese efecto —préstamos legacy anteriores al mecanismo provisional— la
+       * reversión del rechazo solo devolvió el stock y ocultó el crédito, y la
+       * re-aprobación posterior no vuelve a descontar inventario: restaurarlo
+       * dejaría el stock inflado. La salida correcta también es una solicitud nueva.
+       */
+      if (approval.tipoAprobacion === TipoAprobacion.NUEVO_PRESTAMO) {
+        const efectoRechazo = await this.prisma.efectoProvisional?.findFirst?.({
+          where: { aprobacionId: id },
+          orderBy: { creadoEn: 'desc' },
+        });
+        if (efectoRechazo?.estado !== 'REVERTIDO') {
+          throw new BadRequestException(
+            'Este crédito rechazado no tiene un efecto provisional revertido que restaurar. Para reabrirlo debe crearse una nueva solicitud de crédito.',
+          );
+        }
+      }
+
       await this.prisma.$transaction(async (tx) => {
         const claimed = await tx.aprobacion.updateMany({
           where: {
@@ -2359,9 +2602,11 @@ export class ApprovalsService {
             estado: EstadoAprobacion.PENDIENTE,
             aprobadoPorId: null,
             revisadoEn: null,
+            // El motivo del rechazo se conserva: sin él la solicitud vuelve a
+            // pendiente sin el contexto de por qué fue devuelta.
             comentarios: notas
-              ? `[SuperAdmin] Revertido a pendiente: ${notas}`
-              : `[SuperAdmin] Revertido a pendiente para re-evaluación`,
+              ? `[SuperAdmin] Revertido a pendiente: ${notas}${approval.comentarios ? ` | Rechazo original: ${approval.comentarios}` : ''}`
+              : `[SuperAdmin] Revertido a pendiente para re-evaluación${approval.comentarios ? ` | Rechazo original: ${approval.comentarios}` : ''}`,
           },
         });
 
@@ -2402,6 +2647,14 @@ export class ApprovalsService {
             },
           });
         }
+
+        await this.auditarDecisionAprobacion(
+          approval,
+          'REVERTIDA',
+          userId,
+          { notas: notas ?? null },
+          tx,
+        );
       });
 
       this.notificacionesGateway.broadcastAprobacionesActualizadas({
@@ -2510,6 +2763,18 @@ export class ApprovalsService {
           efectoProvisional,
           rechazadoPorId,
           motivoRechazo,
+        );
+
+        await this.auditarDecisionAprobacion(
+          approval,
+          'RECHAZADA',
+          rechazadoPorId,
+          {
+            motivoRechazo: motivoRechazo ?? null,
+            resultadoRevision: resultadoRevision ?? null,
+            via: 'efecto_provisional',
+          },
+          tx,
         );
       });
 
@@ -2670,6 +2935,18 @@ export class ApprovalsService {
             tx,
           );
         }
+
+        await this.auditarDecisionAprobacion(
+          approval,
+          'RECHAZADA',
+          rechazadoPorId,
+          {
+            motivoRechazo: motivoRechazo ?? null,
+            resultadoRevision: resultadoRevision ?? null,
+            via: 'gasto_provisional',
+          },
+          tx,
+        );
       });
 
       this.notificacionesGateway.broadcastAprobacionesActualizadas({
@@ -2684,24 +2961,38 @@ export class ApprovalsService {
       return { success: true, message: 'Gasto provisional rechazado' };
     }
 
-    const claimed = await this.prisma.aprobacion.updateMany({
-      where: {
-        id,
-        estado: EstadoAprobacion.PENDIENTE,
-      },
-      data: {
-        estado: EstadoAprobacion.RECHAZADO,
-        aprobadoPorId: rechazadoPorId || undefined,
-        comentarios: motivoRechazo || 'Rechazado sin motivo especificado',
-        revisadoEn: new Date(),
-      },
-    });
+    // La decisión y su auditoría comparten transacción: una aprobación
+    // rechazada nunca queda sin registro aunque falle un efecto posterior.
+    await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.aprobacion.updateMany({
+        where: {
+          id,
+          estado: EstadoAprobacion.PENDIENTE,
+        },
+        data: {
+          estado: EstadoAprobacion.RECHAZADO,
+          aprobadoPorId: rechazadoPorId || undefined,
+          comentarios: motivoRechazo || 'Rechazado sin motivo especificado',
+          revisadoEn: new Date(),
+        },
+      });
 
-    if (claimed.count !== 1) {
-      throw new BadRequestException(
-        'Esta solicitud ya fue tomada por otro usuario',
+      if (claimed.count !== 1) {
+        throw new BadRequestException(
+          'Esta solicitud ya fue tomada por otro usuario',
+        );
+      }
+
+      await this.auditarDecisionAprobacion(
+        approval,
+        'RECHAZADA',
+        rechazadoPorId,
+        {
+          motivoRechazo: motivoRechazo ?? null,
+        },
+        tx,
       );
-    }
+    });
 
     if (approval.tipoAprobacion === TipoAprobacion.PRORROGA_PAGO) {
       try {
@@ -2871,35 +3162,44 @@ export class ApprovalsService {
     return { success: true, message: 'Aprobación rechazada' };
   }
 
-  private async approveNewClient(approval: Aprobacion) {
+  private async approveNewClient(
+    approval: Aprobacion,
+    auditoria?: (tx: TransaccionPrisma) => Promise<void>,
+  ) {
     const data =
       typeof approval.datosSolicitud === 'string'
         ? JSON.parse(approval.datosSolicitud)
         : approval.datosSolicitud;
 
-    // El cliente ya existe con estado PENDIENTE, lo actualizamos a APROBADO
-    const cliente = await this.prisma.cliente.update({
-      where: { id: approval.referenciaId },
-      data: {
-        estadoAprobacion: EstadoAprobacion.APROBADO,
-        // Sincronizar otros campos por si hubo ediciones en la aprobación
-        dni: data.dni,
-        nombres: data.nombres,
-        apellidos: data.apellidos,
-        telefono: data.telefono,
-        direccion: data.direccion,
-        correo: data.correo,
-        referencia: data.referencia,
-        referencia1Nombre: data.referencia1Nombre,
-        referencia1Telefono: data.referencia1Telefono,
-        referencia2Nombre: data.referencia2Nombre,
-        referencia2Telefono: data.referencia2Telefono,
-      },
+    let clienteId = '';
+    // El cliente ya existe con estado PENDIENTE, lo actualizamos a APROBADO.
+    // La actualización y la auditoría de la decisión comparten transacción.
+    await this.prisma.$transaction(async (tx) => {
+      const cliente = await tx.cliente.update({
+        where: { id: approval.referenciaId },
+        data: {
+          estadoAprobacion: EstadoAprobacion.APROBADO,
+          // Sincronizar otros campos por si hubo ediciones en la aprobación
+          dni: data.dni,
+          nombres: data.nombres,
+          apellidos: data.apellidos,
+          telefono: data.telefono,
+          direccion: data.direccion,
+          correo: data.correo,
+          referencia: data.referencia,
+          referencia1Nombre: data.referencia1Nombre,
+          referencia1Telefono: data.referencia1Telefono,
+          referencia2Nombre: data.referencia2Nombre,
+          referencia2Telefono: data.referencia2Telefono,
+        },
+      });
+      clienteId = cliente.id;
+      await auditoria?.(tx);
     });
 
     this.notificacionesGateway.broadcastClientesActualizados({
       accion: 'ACTUALIZAR',
-      clienteId: cliente.id,
+      clienteId,
     });
   }
 
@@ -2907,6 +3207,7 @@ export class ApprovalsService {
     approval: Aprobacion,
     aprobadoPorId?: string,
     editedData?: Record<string, unknown>,
+    auditoria?: (tx: TransaccionPrisma) => Promise<void>,
   ) {
     // `objetoDeJson` alrededor del parse: sin el, `data` es `any` (lo que devuelve
     // `JSON.parse`) y por la union `editedData || data` el `finalData` volvia a ser `any`,
@@ -3508,6 +3809,8 @@ export class ApprovalsService {
           tx,
         );
       }
+
+      await auditoria?.(tx);
     });
 
     try {
@@ -3539,7 +3842,11 @@ export class ApprovalsService {
     this.notificacionesGateway.broadcastDashboardsActualizados({});
   }
 
-  protected async approveExpense(approval: Aprobacion, aprobadoPorId?: string) {
+  protected async approveExpense(
+    approval: Aprobacion,
+    aprobadoPorId?: string,
+    auditoria?: (tx: TransaccionPrisma) => Promise<void>,
+  ) {
     const data =
       typeof approval.datosSolicitud === 'string'
         ? JSON.parse(approval.datosSolicitud)
@@ -3547,6 +3854,10 @@ export class ApprovalsService {
 
     // Verificar si es un gasto provisional (ya existe el registro de Gasto)
     const esProvisional = data.esProvisional === true;
+
+    // Fecha efectiva del gasto (si la solicitud la trajo): decide fechaGasto
+    // y fechaTransaccion; sin ella queda la fecha de aprobación.
+    const fechaEfectiva = resolverFechaEfectivaOperativa(data.fechaEfectiva);
 
     // Procesar en una transacción de base de datos para asegurar consistencia
     const [gasto] = await this.prisma.$transaction(async (tx) => {
@@ -3615,6 +3926,7 @@ export class ApprovalsService {
           tx,
         );
 
+        await auditoria?.(tx);
         return [updatedGasto];
       } else {
         // ======== FLUJO ANTIGUO: GASTO SIN COMPROBANTE O PERSONAL ========
@@ -3647,6 +3959,7 @@ export class ApprovalsService {
             categoriaId: data.categoriaId || undefined,
             aprobadoPorId: aprobadoPorId || undefined,
             estadoAprobacion: EstadoAprobacion.APROBADO,
+            fechaGasto: fechaEfectiva,
           },
           include: {
             ruta: { select: { id: true, nombre: true } },
@@ -3667,6 +3980,7 @@ export class ApprovalsService {
             aprobadoPorId: aprobadoPorId || undefined,
             tipoReferencia: 'GASTO',
             referenciaId: newGasto.id,
+            fechaTransaccion: fechaEfectiva,
           },
         });
 
@@ -3695,6 +4009,7 @@ export class ApprovalsService {
           tx,
         );
 
+        await auditoria?.(tx);
         return [newGasto];
       }
     });
@@ -3738,6 +4053,7 @@ export class ApprovalsService {
   protected async approveCashBase(
     approval: Aprobacion,
     aprobadoPorId?: string,
+    auditoria?: (tx: TransaccionPrisma) => Promise<void>,
   ) {
     const data =
       typeof approval.datosSolicitud === 'string'
@@ -3860,6 +4176,7 @@ export class ApprovalsService {
         tx,
       );
 
+      await auditoria?.(tx);
       return newTrx;
     });
 
@@ -3899,13 +4216,19 @@ export class ApprovalsService {
   private async approvePaymentExtension(
     approval: Aprobacion,
     aprobadoPorId?: string,
+    auditoria?: (tx: TransaccionPrisma) => Promise<void>,
   ) {
     const data =
       typeof approval.datosSolicitud === 'string'
         ? JSON.parse(approval.datosSolicitud)
         : approval.datosSolicitud;
 
-    if (data.decision === 'DEJAR_QUIETO') return;
+    if (data.decision === 'DEJAR_QUIETO') {
+      // No hay efecto de dominio, pero la decisión sí ocurrió: se audita
+      // como escritura suelta (una fila sola ya es atómica consigo misma).
+      await auditoria?.(this.prisma);
+      return;
+    }
     const prestamoId = String(data.prestamoId || approval.referenciaId || '');
     const responsable = aprobadoPorId || approval.solicitadoPorId;
     const montoInteres = Number(data.montoInteres ?? 0);
@@ -3913,42 +4236,71 @@ export class ApprovalsService {
     const hoy = getBogotaDayKey();
     const fechaExplicita = data.nuevaFechaVencimiento || data.fechaLimite;
     const nuevaFecha = fechaExplicita
-      ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(fechaExplicita)
-        ? fechaExplicita + 'T12:00:00-05:00' : fechaExplicita)
+      ? new Date(
+          /^\d{4}-\d{2}-\d{2}$/.test(fechaExplicita)
+            ? fechaExplicita + 'T12:00:00-05:00'
+            : fechaExplicita,
+        )
       : new Date(Date.now() + dias * 86_400_000);
     const nuevaClave = getBogotaDayKey(nuevaFecha);
-    if (prestamoId !== approval.referenciaId || !prestamoId ||
-        !Number.isSafeInteger(montoInteres) || montoInteres < 0 ||
-        !nuevaClave || nuevaClave < hoy) {
-      throw new BadRequestException('Revise el crédito, la fecha y el cargo autorizado.');
+    if (
+      prestamoId !== approval.referenciaId ||
+      !prestamoId ||
+      !Number.isSafeInteger(montoInteres) ||
+      montoInteres < 0 ||
+      !nuevaClave ||
+      nuevaClave < hoy
+    ) {
+      throw new BadRequestException(
+        'Revise el crédito, la fecha y el cargo autorizado.',
+      );
     }
 
     await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${prestamoId} FOR UPDATE`;
       const credito = await tx.prestamo.findFirst({
-        where: { id: prestamoId, eliminadoEn: null,
-          estado: { in: [...ESTADOS_COBRABLES] } },
+        where: {
+          id: prestamoId,
+          eliminadoEn: null,
+          estado: { in: [...ESTADOS_COBRABLES] },
+        },
         include: { cuotas: { orderBy: { numeroCuota: 'asc' } } },
       });
-      if (!credito) throw new BadRequestException('El crédito ya no está abierto para prorrogar.');
-      const vencidas = credito.cuotas.filter(c => c.estado !== EstadoCuota.PAGADA &&
-        Number(c.monto) > Number(c.montoPagado) &&
-        getBogotaDayKey(c.fechaVencimientoProrroga ?? c.fechaVencimiento) < hoy);
-      const cuota = data.cuotaId ? vencidas.find(c => c.id === data.cuotaId) : vencidas[0];
-      if (!cuota) throw new BadRequestException('La cuota seleccionada ya no tiene saldo vencido en este crédito.');
+      if (!credito)
+        throw new BadRequestException(
+          'El crédito ya no está abierto para prorrogar.',
+        );
+      const vencidas = credito.cuotas.filter(
+        (c) =>
+          c.estado !== EstadoCuota.PAGADA &&
+          Number(c.monto) > Number(c.montoPagado) &&
+          getBogotaDayKey(c.fechaVencimientoProrroga ?? c.fechaVencimiento) <
+            hoy,
+      );
+      const cuota = data.cuotaId
+        ? vencidas.find((c) => c.id === data.cuotaId)
+        : vencidas[0];
+      if (!cuota)
+        throw new BadRequestException(
+          'La cuota seleccionada ya no tiene saldo vencido en este crédito.',
+        );
 
       const extension = await tx.extensionPago.create({
         data: {
           prestamoId,
-          fechaVencimientoOriginal: cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
+          fechaVencimientoOriginal:
+            cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
           nuevaFechaVencimiento: nuevaFecha,
           razon: data.comentarios || data.razon || 'Prórroga aprobada',
           aprobadoPorId: responsable,
         },
       });
       await tx.cuota.updateMany({
-        where: { prestamoId, id: { in: vencidas.map(c => c.id) } },
-        data: { estado: EstadoCuota.PRORROGADA, fechaVencimientoProrroga: nuevaFecha },
+        where: { prestamoId, id: { in: vencidas.map((c) => c.id) } },
+        data: {
+          estado: EstadoCuota.PRORROGADA,
+          fechaVencimientoProrroga: nuevaFecha,
+        },
       });
       await tx.cuota.update({
         where: { id: cuota.id, prestamoId },
@@ -3963,22 +4315,40 @@ export class ApprovalsService {
       await tx.prestamo.update({
         where: { id: prestamoId },
         data: {
-          fechaFin: credito.fechaFin < nuevaFecha ? nuevaFecha : credito.fechaFin,
+          fechaFin:
+            credito.fechaFin < nuevaFecha ? nuevaFecha : credito.fechaFin,
           estado: EstadoPrestamo.ACTIVO,
           estadoSincronizacion: 'PENDIENTE',
           version: { increment: 1 },
-          ...(montoInteres > 0 && { saldoPendiente: { increment: montoInteres } }),
+          ...(montoInteres > 0 && {
+            saldoPendiente: { increment: montoInteres },
+          }),
         },
       });
-      await tx.registroAuditoria.create({ data: {
-        usuarioId: responsable, entidad: 'Prestamo', entidadId: prestamoId,
-        accion: 'APROBAR_PRORROGA',
-        cambios: { aprobacionId: approval.id, extensionId: extension.id,
-          cuotaDelCargoId: cuota.id, montoInteres,
-          fechaAnterior: getBogotaDayKey(cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento),
-          nuevaFecha: nuevaClave, cuotasProrrogadas: vencidas.map(c => c.id),
-          concepto: data.tipo === 'ASIGNAR_MORA' ? 'MORA_MANUAL' : 'COSTO_PRORROGA' },
-      } });
+      await tx.registroAuditoria.create({
+        data: {
+          usuarioId: responsable,
+          entidad: 'Prestamo',
+          entidadId: prestamoId,
+          accion: 'APROBAR_PRORROGA',
+          cambios: {
+            aprobacionId: approval.id,
+            extensionId: extension.id,
+            cuotaDelCargoId: cuota.id,
+            montoInteres,
+            moraAntes: String(cuota.montoInteresMora ?? 0),
+            fechaAnterior: getBogotaDayKey(
+              cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
+            ),
+            nuevaFecha: nuevaClave,
+            cuotasProrrogadas: vencidas.map((c) => c.id),
+            concepto:
+              data.tipo === 'ASIGNAR_MORA' ? 'MORA_MANUAL' : 'COSTO_PRORROGA',
+          },
+        },
+      });
+
+      await auditoria?.(tx);
     });
 
     try {
@@ -4017,6 +4387,7 @@ export class ApprovalsService {
     approval: Aprobacion,
     aprobadoPorId?: string,
     _editedData?: Record<string, unknown>,
+    auditoria?: (tx: TransaccionPrisma) => Promise<void>,
   ) {
     const prestamoId = approval.referenciaId;
 
@@ -4040,7 +4411,22 @@ export class ApprovalsService {
         },
       });
 
-      // 2. Marcar otras aprobaciones pendientes de este préstamo como RECHAZADAS
+      // 2. Marcar otras aprobaciones pendientes de este préstamo como RECHAZADAS.
+      //    Se leen antes del updateMany para poder auditar cada una: un rechazo
+      //    automático también es una decisión y no puede quedar sin evento.
+      const pendientesDelPrestamo = await tx.aprobacion.findMany({
+        where: {
+          referenciaId: prestamoId,
+          estado: EstadoAprobacion.PENDIENTE,
+          id: { not: approval.id },
+        },
+        select: {
+          id: true,
+          tipoAprobacion: true,
+          solicitadoPorId: true,
+          estado: true,
+        },
+      });
       await tx.aprobacion.updateMany({
         where: {
           referenciaId: prestamoId,
@@ -4054,6 +4440,29 @@ export class ApprovalsService {
           revisadoEn: new Date(),
         },
       });
+      const responsablePerdida = aprobadoPorId || approval.solicitadoPorId;
+      for (const pendiente of pendientesDelPrestamo) {
+        await tx.registroAuditoria.create({
+          data: {
+            usuarioId: responsablePerdida || null,
+            accion: 'APROBACION_RECHAZADA',
+            entidad: 'Aprobacion',
+            entidadId: pendiente.id,
+            valoresAnteriores: {
+              estado: pendiente.estado,
+              tipoAprobacion: pendiente.tipoAprobacion,
+              solicitadoPorId: pendiente.solicitadoPorId,
+            },
+            valoresNuevos: {
+              tipoAprobacion: pendiente.tipoAprobacion,
+              estado: 'RECHAZADO',
+              referenciaId: prestamoId,
+              decisionPorId: responsablePerdida ?? null,
+              via: 'BAJA_POR_PERDIDA',
+            },
+          },
+        });
+      }
 
       // 3. Registrar castigo de cartera en el Ledger (Bug Gap 2 Fix)
       const saldoCapital = Number(prestamo.saldoPendiente);
@@ -4067,6 +4476,8 @@ export class ApprovalsService {
           tx,
         );
       }
+
+      await auditoria?.(tx);
     });
 
     try {

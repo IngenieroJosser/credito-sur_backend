@@ -30,6 +30,8 @@ function servicio(params: {
         _sum: { debitAmount: params.debe, creditAmount: params.haber },
       }),
     },
+    usuario: { findUnique: jest.fn().mockResolvedValue(null) },
+    registroAuditoria: { create: jest.fn().mockResolvedValue({}) },
   };
 
   const service = new AccountingService(

@@ -8,6 +8,7 @@ import { MetodoPago, Prisma, RolUsuario, TipoTransaccion } from '@prisma/client'
 import { LedgerService } from '../accounting/ledger.service';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import { codigoDeError } from '../common/error.util';
+import { resolverFechaEfectivaOperativa } from '../common/fecha-efectiva-operacion';
 import { CreateCashSaleDto } from './dto/create-cash-sale.dto';
 import { textoRecortado } from '../common/texto.util';
 
@@ -82,6 +83,7 @@ export class SalesService {
         id: true,
         codigo: true,
         tipo: true,
+        nombre: true,
         saldoActual: true,
       },
     });
@@ -141,6 +143,7 @@ export class SalesService {
 
     const referenciaId = this.generarReferenciaVenta();
     const metodoPago = dto.metodoPago || MetodoPago.EFECTIVO;
+    const fechaEfectiva = resolverFechaEfectivaOperativa(dto.fechaEfectiva);
 
     if (
       metodoPago !== MetodoPago.EFECTIVO &&
@@ -218,6 +221,7 @@ export class SalesService {
             tipoReferencia: 'VENTA_CONTADO',
             referenciaId,
             idempotencyKey: dto.idempotencyKey || null,
+            fechaTransaccion: fechaEfectiva,
           },
           select: {
             id: true,
@@ -238,6 +242,35 @@ export class SalesService {
           },
           tx,
         );
+
+        const vendedor = await tx.usuario.findUnique({
+          where: { id: dto.creadoPorId! },
+          select: { rol: true },
+        });
+
+        await tx.registroAuditoria.create({
+          data: {
+            usuarioId: dto.creadoPorId,
+            rolUsuario: vendedor?.rol ?? null,
+            accion: 'VENTA_CONTADO_REGISTRADA',
+            entidad: 'Transaccion',
+            entidadId: transaccion.id,
+            valoresNuevos: {
+              ventaId: referenciaId,
+              productoId: producto.id,
+              productoNombre: producto.nombre,
+              precioVenta,
+              costoArticulo: Number(producto.costo || 0),
+              metodoPago,
+              cajaId: caja.id,
+              cajaNombre: caja.nombre,
+              clienteId: dto.clienteId ?? null,
+              transaccionId: transaccion.id,
+              numeroTransaccion: transaccion.numeroTransaccion,
+              fechaEfectiva: fechaEfectiva ?? null,
+            },
+          },
+        });
 
         return {
           transaccion,

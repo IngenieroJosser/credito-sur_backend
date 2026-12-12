@@ -59,7 +59,14 @@ const armar = (aprobacionExistente: { id: string } | null) => {
         .fn()
         .mockResolvedValue({ id: 'caja-r1', nombre: 'Caja Ruta 1' }),
     },
+    registroAuditoria: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({}),
+    },
   };
+  (prisma as Record<string, unknown>).$transaction = jest.fn(
+    async (cb: (t: unknown) => unknown) => cb(prisma),
+  );
 
   const servicio = new AccountingService(
     comoPrisma(prisma),

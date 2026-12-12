@@ -81,8 +81,9 @@ describe('regularizar centavos escribe cada grupo entero o ninguno', () => {
   });
 
   it('sin aplicar no escribe nada: `dryRun` sigue mandando', () => {
-    // Las dos transacciones viven dentro de su `if (!dryRun)`.
+    // Las dos transacciones de escritura y la auditoria del proceso viven
+    // dentro de su `if (!dryRun)`: con dryRun no se toca ni una fila.
     const guardas = CUERPO.match(/if \(!dryRun\) \{/g);
-    expect(guardas?.length).toBe(2);
+    expect(guardas?.length).toBe(3);
   });
 });

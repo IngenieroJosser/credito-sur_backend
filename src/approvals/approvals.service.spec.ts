@@ -724,6 +724,9 @@ describe('ApprovalsService pending loan reconciliation', () => {
         create: jest.fn().mockResolvedValue({ id: 'aprobacion-recuperada-1' }),
       },
     };
+    (prisma as Record<string, unknown>).$transaction = jest.fn(
+      async (cb: (t: unknown) => unknown) => cb(prisma),
+    );
 
     const result = await makeService(prisma).getPendingApprovals();
 
@@ -1491,6 +1494,76 @@ describe('ApprovalsService financial ledger controls', () => {
     });
   });
 
+  it('no restaura una reprogramación rechazada: su efecto ya fue revertido', async () => {
+    const prisma = buildPrismaMock();
+    prisma.aprobacion.findUnique.mockResolvedValue({
+      id: 'approval-reprogramacion-1',
+      tipoAprobacion: TipoAprobacion.REPROGRAMACION_CUOTA,
+      referenciaId: 'cuota-1',
+      solicitadoPorId: 'cobrador-1',
+      estado: EstadoAprobacion.RECHAZADO,
+      datosSolicitud: { cuotaId: 'cuota-1' },
+    });
+
+    await expect(
+      makeService(prisma).confirmSuperadminAction(
+        'approval-reprogramacion-1',
+        'REVERTIR',
+        'superadmin-1',
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    // Sin la guarda la solicitud volvía a PENDIENTE con el efecto en
+    // REVERTIDO: la aprobación posterior fallaba siempre y quedaba en limbo.
+    expect(prisma._tx.aprobacion.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('no restaura un gasto provisional rechazado: su resultado ya movió caja o deuda', async () => {
+    const prisma = buildPrismaMock();
+    prisma.aprobacion.findUnique.mockResolvedValue({
+      id: 'approval-gasto-1',
+      tipoAprobacion: TipoAprobacion.GASTO,
+      referenciaId: 'gasto-1',
+      solicitadoPorId: 'cobrador-1',
+      estado: EstadoAprobacion.RECHAZADO,
+      datosSolicitud: { esProvisional: true, monto: 50000 },
+    });
+
+    await expect(
+      makeService(prisma).confirmSuperadminAction(
+        'approval-gasto-1',
+        'REVERTIR',
+        'superadmin-1',
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(prisma._tx.aprobacion.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('no restaura un crédito rechazado sin efecto provisional revertido', async () => {
+    const prisma = buildPrismaMock();
+    prisma.aprobacion.findUnique.mockResolvedValue({
+      id: 'approval-loan-legacy',
+      tipoAprobacion: TipoAprobacion.NUEVO_PRESTAMO,
+      referenciaId: 'prestamo-legacy',
+      solicitadoPorId: 'cobrador-1',
+      estado: EstadoAprobacion.RECHAZADO,
+      datosSolicitud: { tipo: 'ARTICULO' },
+    });
+    // `efectoProvisional.findFirst` del mock devuelve null por defecto:
+    // no hay reversa de desembolso/stock que reaplicar.
+
+    await expect(
+      makeService(prisma).confirmSuperadminAction(
+        'approval-loan-legacy',
+        'REVERTIR',
+        'superadmin-1',
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(prisma._tx.aprobacion.updateMany).not.toHaveBeenCalled();
+  });
+
   it('no ejecuta un rechazo si otro usuario ya tomó la aprobación primero', async () => {
     const prisma = buildPrismaMock();
     prisma.aprobacion.findUnique.mockResolvedValue({
@@ -1502,7 +1575,9 @@ describe('ApprovalsService financial ledger controls', () => {
       estado: 'PENDIENTE',
       datosSolicitud: { descripcion: 'Transporte' },
     });
-    prisma.aprobacion.updateMany.mockResolvedValue({ count: 0 });
+    // La decision y su auditoria van dentro de la transaccion del rechazo:
+    // quien ya tomo la aprobacion es el updateMany del cliente transaccional.
+    prisma._tx.aprobacion.updateMany.mockResolvedValue({ count: 0 });
 
     await expect(
       makeService(prisma).rejectItem(

@@ -101,6 +101,9 @@ function buildPrismaMock(overrides: DobleDePrisma = {}) {
         ),
       createMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
+    registroAuditoria: {
+      create: jest.fn().mockResolvedValue({}),
+    },
   };
 
   return {
@@ -188,6 +191,9 @@ function buildPrismaMock(overrides: DobleDePrisma = {}) {
       aggregate: jest
         .fn()
         .mockResolvedValue({ _sum: { montoInteres: 0, montoInteresMora: 0 } }),
+    },
+    registroAuditoria: {
+      create: jest.fn().mockResolvedValue({}),
     },
     ...overrides,
   };
@@ -279,8 +285,24 @@ describe('AccountingService financial ledger controls', () => {
     });
 
     const where = prisma.journalEntry.findMany.mock.calls[0][0].where;
-    expect(where.createdAt.gte.toISOString()).toBe('2026-05-09T05:00:00.000Z');
-    expect(where.createdAt.lte.toISOString()).toBe('2026-05-10T04:59:59.999Z');
+    // El libro filtra por fecha contable efectiva y cae a createdAt cuando el
+    // asiento no la tiene (históricos): el rango Bogotá se exige en ambas.
+    const [porFechaContable, respaldoCreatedAt] = where.OR;
+    expect(porFechaContable.fechaContable.gte.toISOString()).toBe(
+      '2026-05-09T05:00:00.000Z',
+    );
+    expect(porFechaContable.fechaContable.lte.toISOString()).toBe(
+      '2026-05-10T04:59:59.999Z',
+    );
+    const filtroRespaldo = respaldoCreatedAt.AND.find(
+      (c: any) => c.createdAt,
+    );
+    expect(filtroRespaldo.createdAt.gte.toISOString()).toBe(
+      '2026-05-09T05:00:00.000Z',
+    );
+    expect(filtroRespaldo.createdAt.lte.toISOString()).toBe(
+      '2026-05-10T04:59:59.999Z',
+    );
     expect(result.data[0].caja).toBe('Caja de Oficina');
     expect(result.data[0].lineas[0].caja).toBe('Caja de Oficina');
   });
@@ -1201,6 +1223,17 @@ describe('AccountingService financial ledger controls', () => {
         }),
       }),
     );
+    // El gasto provisional queda auditado dentro de la misma transacción.
+    expect(prisma._tx.registroAuditoria.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          usuarioId: 'cobrador-1',
+          accion: 'GASTO_REGISTRADO',
+          entidad: 'Gasto',
+          entidadId: 'gasto-1',
+        }),
+      }),
+    );
     expect(result).toMatchObject({ success: true, approvalId: 'approval-1' });
   });
 
@@ -1248,7 +1281,8 @@ describe('AccountingService financial ledger controls', () => {
       solicitadoPorId: 'admin-1',
     });
 
-    expect(prisma.aprobacion.create).toHaveBeenCalledWith(
+    // La solicitud y su auditoría se crean dentro de la transacción.
+    expect(prisma._tx.aprobacion.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           datosSolicitud: expect.objectContaining({

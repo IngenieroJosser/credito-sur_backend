@@ -19,6 +19,17 @@ function makeService() {
     $queryRaw: jest
       .fn()
       .mockResolvedValue([{ saldoActual: 100000, nombre: 'Caja de Ruta' }]),
+    // El resolver de fecha contable consulta la entidad de origen; sin ella
+    // el asiento cae a `createdAt`.
+    pago: {
+      findUnique: jest.fn().mockResolvedValue({ fechaPago: new Date('2026-01-15T15:00:00Z') }),
+    },
+    prestamo: {
+      findUnique: jest.fn().mockResolvedValue({ fechaInicio: new Date('2026-01-10T15:00:00Z') }),
+    },
+    gasto: {
+      findUnique: jest.fn().mockResolvedValue({ fechaGasto: new Date('2026-01-12T15:00:00Z') }),
+    },
   };
 
   const prisma = {
