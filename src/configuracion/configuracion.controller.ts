@@ -36,7 +36,7 @@ export class ConfiguracionController {
     // Antes decía `req.user?.userId`, un campo que el JWT nunca devuelve (pone
     // `id`), así que siempre llegaba undefined y la configuración se guardaba
     // sin dejar constancia de quién la cambió.
-    return this.configuracionService.updateConfiguracion(data, req.user?.id);
+    return this.configuracionService.updateConfiguracion(data, req.user);
   }
 
   /**

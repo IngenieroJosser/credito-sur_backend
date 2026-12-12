@@ -53,6 +53,9 @@ describe('NotificacionesGateway', () => {
       rutaJornada: {
         upsert: jest.fn().mockResolvedValue({ id: 'jornada-1' }),
       },
+      registroAuditoria: {
+        create: jest.fn().mockResolvedValue({ id: 'aud-1' }),
+      },
     };
     const routesService = overrides?.routesService || {
       assertPuedeCerrarJornadaActual: jest.fn().mockResolvedValue(undefined),

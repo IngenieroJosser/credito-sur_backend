@@ -137,6 +137,7 @@ export class UsersController {
   cambiarContrasena(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ChangePasswordDto,
+    @Request() req: RequestConUsuario,
     @Res({ passthrough: true }) res: RespuestaEscuchable,
   ) {
     /*
@@ -148,7 +149,10 @@ export class UsersController {
      * leer su cuerpo, antes de que exista el controlador.
      */
     return conSenalDelCliente(res, (senal) =>
-      this.usersService.changePassword(id, dto, { senal }),
+      this.usersService.changePassword(id, dto, { senal }, {
+        id: req.user?.id,
+        rol: req.user?.rol,
+      }),
     );
   }
 

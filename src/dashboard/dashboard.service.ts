@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { computeEficienciaRecaudo } from '../reports/meta-recaudo';
+import { rangoFechaLibro } from '../accounting/fecha-contable';
 import { Prisma } from '@prisma/client';
 import { differenceInDays } from 'date-fns';
 import {
@@ -190,7 +191,7 @@ export class DashboardService {
 
       // Total de pagos en el período
       const totalPagos = await this.prisma.pago.count({
-        where: { fechaPago: { gte: startDate, lte: endDate } },
+        where: { reversion: null, fechaPago: { gte: startDate, lte: endDate } },
       });
 
       const loanCompletion = await this.getLoanCompletionMetrics(actor);
@@ -381,6 +382,7 @@ export class DashboardService {
         by: ['cobradorId'],
         _sum: { montoTotal: true },
         where: {
+          reversion: null,
           fechaPago: { gte: startDate, lte: endDate },
           cobrador: { rol: { in: ['COBRADOR', 'SUPERVISOR', 'COORDINADOR'] } },
         },
@@ -637,16 +639,22 @@ export class DashboardService {
       where,
       select: {
         debitAmount: true,
-        journalEntry: { select: { createdAt: true } },
+        journalEntry: {
+          select: { createdAt: true, fechaContable: true },
+        },
       },
     });
 
-    // Agrupar por día Bogotá
+    // Agrupar por día Bogotá según la fecha contable efectiva
+    // (fechaContable ?? createdAt), la misma que muestra el libro.
     const pagosPorDiaKey = new Map<string, number>();
     for (const line of ledgerCobros) {
-      const createdAt = line?.journalEntry?.createdAt;
-      if (!createdAt) continue;
-      const { startDate: dStart } = getBogotaStartEndOfDay(new Date(createdAt));
+      const fechaAsiento =
+        line?.journalEntry?.fechaContable ?? line?.journalEntry?.createdAt;
+      if (!fechaAsiento) continue;
+      const { startDate: dStart } = getBogotaStartEndOfDay(
+        new Date(fechaAsiento),
+      );
       const key = dStart.toISOString();
       pagosPorDiaKey.set(
         key,
@@ -1011,7 +1019,7 @@ export class DashboardService {
       journalEntry: {
         isOpening: false,
         referenceType: 'PAGO',
-        createdAt: { gte: startDate, lte: endDate },
+        OR: rangoFechaLibro(startDate, endDate),
         NOT: {
           referenceId: { in: regularizedPagoIds },
         },

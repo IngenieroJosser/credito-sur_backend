@@ -5,6 +5,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
 import { EstadoAprobacion, RolUsuario, Prisma } from '@prisma/client';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import {
@@ -81,6 +82,7 @@ export class ReportsService {
     const ingresosResult = await this.prisma.pago.aggregate({
       _sum: { montoTotal: true },
       where: {
+        reversion: null,
         fechaPago: {
           gte: startDate,
           lte: end,
@@ -123,6 +125,7 @@ export class ReportsService {
 
     const pagos = await this.prisma.pago.findMany({
       where: {
+        reversion: null,
         fechaPago: { gte: startOfYear, lte: endOfYear },
         /*
          * Excluir los de cierre pendiente SIN perder los de siempre.
@@ -438,6 +441,7 @@ export class ReportsService {
           },
         },
         pagos: {
+          where: { reversion: null },
           orderBy: {
             fechaPago: 'desc',
           },
@@ -905,27 +909,31 @@ export class ReportsService {
       tipoAprobacion = TipoAprobacion.BAJA_POR_PERDIDA;
     }
 
-    const aprobacion = await this.prisma.aprobacion.create({
-      data: {
-        tipoAprobacion,
-        referenciaId: decisionDto.prestamoId,
-        tablaReferencia: 'Prestamo',
-        solicitadoPorId: usuarioId,
-        datosSolicitud: {
-          decision: decisionDto.decision,
-          montoInteres: decisionDto.montoInteres || 0,
-          comentarios: decisionDto.comentarios,
-          nuevaFechaVencimiento: decisionDto.nuevaFechaVencimiento,
-          prestamoId: decisionDto.prestamoId,
-          cuotaId,
-          fechaVencimientoOriginal: prestamo.fechaFin,
-          clienteNombre: `${prestamo.cliente.nombres} ${prestamo.cliente.apellidos}`,
-          saldoPendiente: prestamo.saldoPendiente.toNumber(),
-          numeroPrestamo: prestamo.numeroPrestamo,
-          diasGracia: decisionDto.diasGracia,
+    const aprobacion = await this.prisma.$transaction(async (tx) => {
+      const creada = await tx.aprobacion.create({
+        data: {
+          tipoAprobacion,
+          referenciaId: decisionDto.prestamoId,
+          tablaReferencia: 'Prestamo',
+          solicitadoPorId: usuarioId,
+          datosSolicitud: {
+            decision: decisionDto.decision,
+            montoInteres: decisionDto.montoInteres || 0,
+            comentarios: decisionDto.comentarios,
+            nuevaFechaVencimiento: decisionDto.nuevaFechaVencimiento,
+            prestamoId: decisionDto.prestamoId,
+            cuotaId,
+            fechaVencimientoOriginal: prestamo.fechaFin,
+            clienteNombre: `${prestamo.cliente.nombres} ${prestamo.cliente.apellidos}`,
+            saldoPendiente: prestamo.saldoPendiente.toNumber(),
+            numeroPrestamo: prestamo.numeroPrestamo,
+            diasGracia: decisionDto.diasGracia,
+          },
+          montoSolicitud: decisionDto.montoInteres || 0,
         },
-        montoSolicitud: decisionDto.montoInteres || 0,
-      },
+      });
+      await auditarSolicitudAprobacion(tx, creada);
+      return creada;
     });
 
     let nombreUsuario = 'Usuario';
@@ -1248,6 +1256,7 @@ export class ReportsService {
     const [pagos, cuotas, novedades] = await Promise.all([
       this.prisma.pago.findMany({
         where: {
+          reversion: null,
           prestamo: { rutaId: { in: routeIds } },
           fechaPago: {
             gte: dateRange.startDate,
@@ -1346,7 +1355,7 @@ export class ReportsService {
       const detalles = await this.prisma.detallePago.findMany({
         where: {
           cuotaId: { in: cuotasConAlgoCobrado },
-          pago: { fechaPago: { lt: dateRange.startDate } },
+          pago: { fechaPago: { lt: dateRange.startDate }, reversion: null },
         },
         select: {
           cuotaId: true,
@@ -1547,6 +1556,7 @@ export class ReportsService {
     const clientIds = assignments.map((a) => a.cliente.id);
     const payments = await this.prisma.pago.findMany({
       where: {
+        reversion: null,
         clienteId: { in: clientIds },
         fechaPago: {
           gte: dateRange.startDate,

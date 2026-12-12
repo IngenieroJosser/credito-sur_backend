@@ -25,8 +25,15 @@ const mockPush = {
 
 function makeService(prisma: DobleDePrisma) {
   const mockMetricas = { snapRss: jest.fn() } as unknown as import('../common/metricas.service').MetricasService;
+  // El proceso de mora audita los cambios efectivos de nivel de riesgo como
+  // filas sueltas (la decision medida es no usar transaccion); los dobles que
+  // no declaran `registroAuditoria` la reciben aqui.
+  const completo: DobleDePrisma = {
+    registroAuditoria: { create: jest.fn().mockResolvedValue({}) },
+    ...prisma,
+  };
   return new MoraService(
-    comoPrisma(prisma),
+    comoPrisma(completo),
     comoDependencia<NotificacionesService>(mockNotifications),
     comoDependencia<NotificacionesGateway>(mockGateway),
     comoDependencia<PushService>(mockPush),
@@ -56,31 +63,37 @@ describe('MoraService', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       cliente: {
-        findMany: jest.fn().mockResolvedValue([
-          {
-            id: 'cliente-1',
-            nombres: 'Cliente',
-            apellidos: 'Diario',
-            dni: '123',
-            telefono: '300',
-            nivelRiesgo: 'VERDE',
-            nivelMoraNotificado: 1,
-            asignacionesRuta: [],
-            prestamos: [
-              {
-                numeroPrestamo: 'P-1',
-                saldoPendiente: 100000,
-                frecuenciaPago: 'DIARIO',
-                cuotas: [
-                  {
-                    fechaVencimiento: new Date('2026-06-05T05:00:00.000Z'),
-                    monto: 50000,
-                  },
-                ],
-              },
-            ],
-          },
-        ]),
+        // Primera llamada: el lote del paso 4. Segunda: la consulta de
+        // clientesVerde, que en Postgres real filtraria por nivelRiesgo —el
+        // cliente del fixture ya esta en VERDE— y aqui devuelve vacio.
+        findMany: jest
+          .fn()
+          .mockResolvedValueOnce([
+            {
+              id: 'cliente-1',
+              nombres: 'Cliente',
+              apellidos: 'Diario',
+              dni: '123',
+              telefono: '300',
+              nivelRiesgo: 'VERDE',
+              nivelMoraNotificado: 1,
+              asignacionesRuta: [],
+              prestamos: [
+                {
+                  numeroPrestamo: 'P-1',
+                  saldoPendiente: 100000,
+                  frecuenciaPago: 'DIARIO',
+                  cuotas: [
+                    {
+                      fechaVencimiento: new Date('2026-06-05T05:00:00.000Z'),
+                      monto: 50000,
+                    },
+                  ],
+                },
+              ],
+            },
+          ])
+          .mockResolvedValue([]),
         update: jest.fn(),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
@@ -120,11 +133,14 @@ describe('MoraService', () => {
   });
 
   it('recalcula un cliente a verde cuando ya no quedan cuotas vencidas', async () => {
+    const auditoriaCreate = jest.fn().mockResolvedValue({});
     const prisma = {
+      registroAuditoria: { create: auditoriaCreate },
       cliente: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'cliente-1',
           nivelRiesgo: 'AMARILLO',
+          nivelMoraNotificado: 4,
           enListaNegra: false,
           prestamos: [
             {
@@ -151,6 +167,18 @@ describe('MoraService', () => {
       data: expect.objectContaining({
         nivelRiesgo: 'VERDE',
         ultimaActualizacionRiesgo: expect.any(Date),
+      }),
+    });
+    // El cambio de nivel queda auditado como operacion del sistema: sin
+    // usuario detras y con el valor anterior y el nuevo.
+    expect(auditoriaCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        usuarioId: null,
+        accion: 'NIVEL_RIESGO_ACTUALIZADO',
+        entidad: 'Cliente',
+        entidadId: 'cliente-1',
+        valoresAnteriores: expect.objectContaining({ nivelRiesgo: 'AMARILLO' }),
+        valoresNuevos: expect.objectContaining({ nivelRiesgo: 'VERDE' }),
       }),
     });
   });
@@ -183,23 +211,33 @@ describe('MoraService', () => {
 
     // La "base" es el mismo objeto cliente: lo que se guarda con update queda
     // disponible para la siguiente instancia, como pasa tras un reinicio.
-    const prismaCon = (cliente: ReturnType<typeof clienteEnMora>) => ({
-      cuota: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-      prestamo: {
-        findMany: jest.fn().mockResolvedValue([]),
-        update: jest.fn(),
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-      },
-      cliente: {
-        findMany: jest.fn().mockImplementation(async () => [cliente]),
-        update: jest
-          .fn()
-          .mockImplementation(async ({ data }: ArgsDePrismaEnMock) =>
-            Object.assign(cliente, data),
-          ),
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-      },
-    });
+    const prismaCon = (cliente: ReturnType<typeof clienteEnMora>) => {
+      // Primera findMany: el lote del paso 4. Las siguientes (p. ej. la
+      // consulta de clientesVerde) devuelven vacio, como haria Postgres con
+      // los filtros reales.
+      let primeraLlamada = true;
+      return {
+        cuota: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+        prestamo: {
+          findMany: jest.fn().mockResolvedValue([]),
+          update: jest.fn(),
+          updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        },
+        cliente: {
+          findMany: jest.fn().mockImplementation(async () => {
+            if (!primeraLlamada) return [];
+            primeraLlamada = false;
+            return [cliente];
+          }),
+          update: jest
+            .fn()
+            .mockImplementation(async ({ data }: ArgsDePrismaEnMock) =>
+              Object.assign(cliente, data),
+            ),
+          updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        },
+      };
+    };
 
     beforeEach(() => {
       jest.useFakeTimers().setSystemTime(new Date('2026-06-10T15:00:00.000Z'));

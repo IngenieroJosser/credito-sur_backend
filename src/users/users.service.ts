@@ -1055,6 +1055,7 @@ export class UsersService {
       await Promise.all([
         this.prisma.pago.aggregate({
           where: {
+            reversion: null,
             cobradorId: usuarioId,
             rutaId: { in: rutaIds },
             fechaPago: { gte: startDate, lte: endDate },
@@ -1095,6 +1096,7 @@ export class UsersService {
         }),
         this.prisma.pago.findMany({
           where: {
+            reversion: null,
             cobradorId: usuarioId,
             rutaId: { in: rutaIds },
             fechaPago: { gte: startDate, lte: endDate },
@@ -1174,6 +1176,7 @@ export class UsersService {
     const [recaudoAgg, metaAgg, gastosAgg, enMora] = await Promise.all([
       this.prisma.pago.aggregate({
         where: {
+          reversion: null,
           rutaId: { in: rutaIds },
           fechaPago: { gte: startDate, lte: endDate },
           OR: [
@@ -1553,6 +1556,7 @@ export class UsersService {
      * corría para una respuesta que nadie iba a leer.
      */
     opciones?: OpcionesDeCupo,
+    actor?: { id?: string; rol?: RolUsuario } | null,
   ) {
     // Validar que se tenga la nueva contraseña
     if (
@@ -1609,6 +1613,22 @@ export class UsersService {
         where: { id },
         data: { hashContrasena },
       });
+
+      /*
+       * Un admin fijando la clave de otro usuario es un cambio de seguridad:
+       * queda auditado con el actor y el usuario afectado. La contraseña —
+       * ni la actual ni la nueva— NUNCA va en la auditoría.
+       */
+      if (actor?.id) {
+        await this.auditService.create({
+          usuarioId: actor.id,
+          rolUsuario: actor.rol ?? null,
+          accion: 'CAMBIAR_CONTRASENA',
+          entidad: 'Usuario',
+          entidadId: usuario.id,
+          datosNuevos: { nombreUsuario: usuario.nombreUsuario },
+        });
+      }
 
       this.logger.log(`Contraseña actualizada para usuario ${id}`);
       return { message: 'Contraseña actualizada correctamente' };

@@ -73,12 +73,12 @@ export class SyncConflictsController {
     // deliberado y esta explicado alli: reenviar con el token de quien pulsa
     // permitia que un rol bajo guardara una operacion privilegiada y, al
     // resolverla un admin, se ejecutara con privilegios de admin.
-    return this.syncConflictsService.resolveConflict(id, accion, req.user.id);
+    return this.syncConflictsService.resolveConflict(id, accion, req.user);
   }
 
   @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.ADMIN)
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.syncConflictsService.remove(id);
+  remove(@Param('id') id: string, @Request() req: RequestConUsuario) {
+    return this.syncConflictsService.remove(id, req.user);
   }
 }

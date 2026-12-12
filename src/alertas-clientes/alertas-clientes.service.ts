@@ -80,6 +80,7 @@ const clienteParaAlerta = Prisma.validator<Prisma.ClienteDefaultArgs>()({
           take: 12,
         },
         pagos: {
+          where: { reversion: null },
           orderBy: { fechaPago: 'desc' },
           take: 5,
         },
@@ -519,6 +520,28 @@ export class AlertasClientesService {
         });
       }
 
+      await tx.registroAuditoria.create({
+        data: {
+          usuarioId: actor.id,
+          rolUsuario: actor.rol ?? null,
+          accion: 'ALERTA_CLIENTE_CREADA',
+          entidad: 'AlertaCliente',
+          entidadId: creada.id,
+          valoresNuevos: {
+            alertaId: creada.id,
+            clienteId: cliente.id,
+            rutaId: rutaIdOperacion,
+            cobradorId:
+              asignacion?.cobradorId ||
+              asignacion?.ruta?.cobrador?.id ||
+              null,
+            motivo: dto.motivo.trim(),
+            descripcion: dto.descripcion.trim(),
+            estado: 'ACTIVA',
+          },
+        },
+      });
+
       return creada;
     });
 
@@ -640,8 +663,8 @@ export class AlertasClientesService {
       throw new BadRequestException('La alerta ya fue resuelta.');
     }
 
-    const actualizada = await this.prisma.$transaction(async (tx) =>
-      tx.alertaCliente.update({
+    const actualizada = await this.prisma.$transaction(async (tx) => {
+      const resuelta = await tx.alertaCliente.update({
         where: { id },
         data: {
           estado: 'RESUELTA',
@@ -649,8 +672,31 @@ export class AlertasClientesService {
           resueltoEn: new Date(),
           motivoResolucion: dto.motivoResolucion.trim(),
         },
-      }),
-    );
+      });
+
+      await tx.registroAuditoria.create({
+        data: {
+          usuarioId: actor.id,
+          rolUsuario: actor.rol ?? null,
+          accion: 'ALERTA_CLIENTE_RESUELTA',
+          entidad: 'AlertaCliente',
+          entidadId: id,
+          valoresAnteriores: {
+            estado: alerta.estado,
+            motivo: alerta.motivo,
+            clienteId: alerta.clienteId,
+            reportadoPorId: alerta.reportadoPorId,
+          },
+          valoresNuevos: {
+            estado: 'RESUELTA',
+            motivoResolucion: dto.motivoResolucion.trim(),
+            resueltoPorId: actor.id,
+          },
+        },
+      });
+
+      return resuelta;
+    });
 
     this.emitirCambios(id, alerta.clienteId);
     return actualizada;

@@ -1,9 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { AuditService } from '../audit/audit.service';
+import { RolUsuario } from '@prisma/client';
 
 @Injectable()
 export class ConfiguracionService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditService: AuditService,
+  ) {}
 
   async getConfiguracion() {
     let config = await this.prisma.configuracionSistema.findUnique({
@@ -28,17 +33,44 @@ export class ConfiguracionService {
       autoAprobarClientes?: boolean;
       autoAprobarCreditos?: boolean;
     },
-    userId?: string,
+    actor?: { id?: string; rol?: RolUsuario },
   ) {
-    await this.getConfiguracion();
+    const anterior = await this.getConfiguracion();
 
-    return this.prisma.configuracionSistema.update({
+    const actualizado = await this.prisma.configuracionSistema.update({
       where: { id: 'default' },
       data: {
         ...data,
-        actualizadoPorId: userId,
+        actualizadoPorId: actor?.id,
       },
     });
+
+    // Solo los campos que cambiaron de verdad: una actualizacion sin
+    // modificaciones no debe generar un evento de auditoria.
+    const cambios: Record<string, { anterior: unknown; nuevo: unknown }> = {};
+    for (const campo of [
+      'autoAprobarClientes',
+      'autoAprobarCreditos',
+    ] as const) {
+      const nuevo = data[campo];
+      if (nuevo !== undefined && anterior[campo] !== nuevo) {
+        cambios[campo] = { anterior: anterior[campo], nuevo };
+      }
+    }
+
+    if (actor?.id && Object.keys(cambios).length > 0) {
+      await this.auditService.create({
+        usuarioId: actor.id,
+        rolUsuario: actor.rol ?? null,
+        accion: 'CONFIG_ACTUALIZADA',
+        entidad: 'ConfiguracionSistema',
+        entidadId: 'default',
+        datosAnteriores: cambios,
+        datosNuevos: actualizado,
+      });
+    }
+
+    return actualizado;
   }
 
   async shouldAutoApproveClients(): Promise<boolean> {

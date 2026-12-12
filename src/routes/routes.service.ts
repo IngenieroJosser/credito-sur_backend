@@ -367,7 +367,8 @@ export class RoutesService {
    *  - Al activar se pasan a PENDIENTE_CIERRE las jornadas de dias anteriores que
    *    quedaron ABIERTAS: una ruta no puede tener abierto un dia que ya paso.
    */
-  async activarRutaHoy(rutaId: string, userId?: string) {
+  async activarRutaHoy(rutaId: string, actor?: RouteActor) {
+    const userId = actor?.id;
     if (!userId) {
       throw new BadRequestException('Usuario inválido');
     }
@@ -521,6 +522,24 @@ export class RoutesService {
             cajaId: cajaRuta.id,
             activacionTransaccionId: creada.id,
             activadaEn: creada.fechaTransaccion,
+          },
+        });
+
+        await tx.registroAuditoria.create({
+          data: {
+            usuarioId: userId,
+            rolUsuario: actor?.rol,
+            accion: 'JORNADA_ACTIVADA',
+            entidad: 'RutaJornada',
+            entidadId: ruta.id,
+            valoresNuevos: {
+              rutaId: ruta.id,
+              rutaNombre: ruta.nombre,
+              cobradorId: ruta.cobradorId,
+              fechaOperativa,
+              estado: 'ABIERTA',
+              transaccionId: creada.id,
+            },
           },
         });
 
@@ -1400,6 +1419,7 @@ export class RoutesService {
           getBogotaStartEndOfDay(new Date());
         const pagosOperativosClientesHoy = await this.prisma.pago.findMany({
           where: {
+            reversion: null,
             clienteId: { in: clientesIds },
             fechaPago: {
               gte: inicioHoy,
@@ -1452,6 +1472,7 @@ export class RoutesService {
             await Promise.all([
               this.prisma.pago.findMany({
                 where: {
+                  reversion: null,
                   /*
                    * Los pagos de los creditos DE ESTA RUTA.
                    *
@@ -1697,6 +1718,7 @@ export class RoutesService {
         prestamosIdsRuta.length > 0
           ? await this.prisma.pago.findMany({
               where: {
+                reversion: null,
                 rutaId: id,
                 prestamoId: { in: prestamosIdsRuta },
                 fechaPago: {
@@ -2605,7 +2627,7 @@ export class RoutesService {
       const asignacion = await this.prisma.$transaction(async (tx) => {
         // Asignar un CLIENTE a una ruta mueve todos sus creditos a esa ruta.
         // Para mover uno solo esta moveLoan.
-        await tx.prestamo.updateMany({
+        const movidos = await tx.prestamo.updateMany({
           where: { clienteId, eliminadoEn: null },
           data: { rutaId },
         });
@@ -2616,6 +2638,22 @@ export class RoutesService {
           where: { clienteId, rutaId, activa: true },
           data: { cobradorId: assignmentCobradorId },
         });
+
+        if (actor?.id) {
+          await tx.registroAuditoria.create({
+            data: {
+              usuarioId: actor.id,
+              rolUsuario: actor.rol,
+              accion: 'ASIGNAR_CLIENTE_RUTA',
+              entidad: 'Cliente',
+              entidadId: clienteId,
+              valoresNuevos: {
+                rutaId,
+                creditosAsignados: movidos.count,
+              },
+            },
+          });
+        }
 
         const creada = await tx.asignacionRuta.findFirst({
           where: { clienteId, rutaId, activa: true },
@@ -2707,12 +2745,26 @@ export class RoutesService {
       // Sacar de la ruta los creditos que el cliente tiene en ella; la
       // asignacion se apaga sola al no quedar ninguno.
       await this.prisma.$transaction(async (tx) => {
-        await tx.prestamo.updateMany({
+        const movidos = await tx.prestamo.updateMany({
           where: { clienteId, rutaId },
           data: { rutaId: null },
         });
 
         await this.sincronizarAsignacionesCliente(tx, clienteId);
+
+        if (actor?.id) {
+          await tx.registroAuditoria.create({
+            data: {
+              usuarioId: actor.id,
+              rolUsuario: actor.rol,
+              accion: 'REMOVER_CLIENTE_RUTA',
+              entidad: 'Cliente',
+              entidadId: clienteId,
+              valoresAnteriores: { rutaId },
+              valoresNuevos: { creditosRemovidos: movidos.count },
+            },
+          });
+        }
       });
 
       // Reordenar las asignaciones restantes
@@ -2753,9 +2805,17 @@ export class RoutesService {
     }
   }
 
-  async moveClient(clientId: string, fromRutaId: string, toRutaId: string, actor?: RouteActor) {
+  async moveClient(
+    clientId: string,
+    fromRutaId: string,
+    toRutaId: string,
+    actor?: RouteActor,
+  ) {
     try {
-      if (fromRutaId === toRutaId) throw new BadRequestException('Seleccione una ruta de destino distinta.');
+      if (fromRutaId === toRutaId)
+        throw new BadRequestException(
+          'Seleccione una ruta de destino distinta.',
+        );
       await this.assertSupervisorOwnRoute(fromRutaId, actor);
       await this.assertSupervisorOwnRoute(toRutaId, actor);
       // Verificar ambas rutas
@@ -2781,7 +2841,8 @@ export class RoutesService {
       if (!rutaOrigen || !rutaDestino) {
         throw new NotFoundException('Una o ambas rutas no existen');
       }
-      if (!rutaDestino.activa) throw new BadRequestException('La ruta destino no está activa.');
+      if (!rutaDestino.activa)
+        throw new BadRequestException('La ruta destino no está activa.');
 
       // Verificar la asignación actual
 
@@ -2809,9 +2870,16 @@ export class RoutesService {
         // Los que tenga en otras rutas no se tocan.
         const movidos = await tx.prestamo.updateMany({
           where: { clienteId: clientId, rutaId: fromRutaId, eliminadoEn: null },
-          data: { rutaId: toRutaId, version: { increment: 1 }, estadoSincronizacion: 'PENDIENTE' },
+          data: {
+            rutaId: toRutaId,
+            version: { increment: 1 },
+            estadoSincronizacion: 'PENDIENTE',
+          },
         });
-        if (movidos.count === 0) throw new ConflictException('El cliente ya no tiene créditos en la ruta de origen.');
+        if (movidos.count === 0)
+          throw new ConflictException(
+            'El cliente ya no tiene créditos en la ruta de origen.',
+          );
 
         await tx.asignacionRuta.updateMany({
           where: { clienteId: clientId, rutaId: toRutaId },
@@ -2821,14 +2889,26 @@ export class RoutesService {
         await this.sincronizarAsignacionesCliente(tx, clientId);
         await tx.cliente.update({
           where: { id: clientId, eliminadoEn: null },
-          data: { version: { increment: 1 }, estadoSincronizacion: 'PENDIENTE' },
+          data: {
+            version: { increment: 1 },
+            estadoSincronizacion: 'PENDIENTE',
+          },
         });
         if (actor?.id) {
-          await tx.registroAuditoria.create({ data: {
-            usuarioId: actor.id, rolUsuario: actor.rol, accion: 'TRASLADAR_CLIENTE',
-            entidad: 'Cliente', entidadId: clientId, valoresAnteriores: { rutaOrigen: fromRutaId },
-            valoresNuevos: { rutaDestino: toRutaId, creditosTrasladados: movidos.count },
-          } });
+          await tx.registroAuditoria.create({
+            data: {
+              usuarioId: actor.id,
+              rolUsuario: actor.rol,
+              accion: 'TRASLADAR_CLIENTE',
+              entidad: 'Cliente',
+              entidadId: clientId,
+              valoresAnteriores: { rutaOrigen: fromRutaId },
+              valoresNuevos: {
+                rutaDestino: toRutaId,
+                creditosTrasladados: movidos.count,
+              },
+            },
+          });
         }
       });
 
@@ -2837,11 +2917,19 @@ export class RoutesService {
         this.reorderAssignments(fromRutaId),
         this.reorderAssignments(toRutaId),
       ]);
-      if (orden.some(r => r.status === 'rejected')) {
-        this.logger.warn('Traslado confirmado. No se pudo actualizar el orden de visita de ambas rutas.');
+      if (orden.some((r) => r.status === 'rejected')) {
+        this.logger.warn(
+          'Traslado confirmado. No se pudo actualizar el orden de visita de ambas rutas.',
+        );
       }
-      this.notificacionesGateway.broadcastRutasActualizadas({ accion: 'ACTUALIZAR', rutaId: fromRutaId });
-      this.notificacionesGateway.broadcastRutasActualizadas({ accion: 'ACTUALIZAR', rutaId: toRutaId });
+      this.notificacionesGateway.broadcastRutasActualizadas({
+        accion: 'ACTUALIZAR',
+        rutaId: fromRutaId,
+      });
+      this.notificacionesGateway.broadcastRutasActualizadas({
+        accion: 'ACTUALIZAR',
+        rutaId: toRutaId,
+      });
       this.notificacionesGateway.broadcastDashboardsActualizados({});
 
       if (rutaDestino.cobradorId) {
@@ -2851,20 +2939,31 @@ export class RoutesService {
           select: { nombres: true, apellidos: true },
         });
 
-        await this.notificacionesService.create({
-          usuarioId: rutaDestino.cobradorId,
+        await this.notificacionesService
+          .create({
+            usuarioId: rutaDestino.cobradorId,
 
-          titulo: 'Nuevo Cliente Trasladado',
+            titulo: 'Nuevo Cliente Trasladado',
 
-          mensaje: `Se ha trasladado al cliente ${cliente?.nombres} ${cliente?.apellidos} a tu ruta ${rutaDestino.nombre}`,
+            mensaje: `Se ha trasladado al cliente ${cliente?.nombres} ${cliente?.apellidos} a tu ruta ${rutaDestino.nombre}`,
 
-          tipo: 'CLIENTE',
-        }).catch(() => this.logger.warn('Traslado confirmado sin notificación al cobrador destino.'));
+            tipo: 'CLIENTE',
+          })
+          .catch(() =>
+            this.logger.warn(
+              'Traslado confirmado sin notificación al cobrador destino.',
+            ),
+          );
       }
 
       return { message: 'Cliente movido correctamente' };
     } catch (error) {
-      if (error instanceof ForbiddenException || error instanceof BadRequestException || error instanceof ConflictException) throw error;
+      if (
+        error instanceof ForbiddenException ||
+        error instanceof BadRequestException ||
+        error instanceof ConflictException
+      )
+        throw error;
       this.fallaInesperada(
         `moveClient(clientId=${clientId}, ${fromRutaId} -> ${toRutaId})`,
         'Error al mover el cliente',
@@ -2928,6 +3027,23 @@ export class RoutesService {
         });
 
         await this.sincronizarAsignacionesCliente(tx, prestamo.clienteId);
+
+        if (actor?.id) {
+          await tx.registroAuditoria.create({
+            data: {
+              usuarioId: actor.id,
+              rolUsuario: actor.rol,
+              accion: 'TRASLADAR_PRESTAMO',
+              entidad: 'Prestamo',
+              entidadId: prestamo.id,
+              valoresAnteriores: { rutaId: prestamo.rutaId },
+              valoresNuevos: {
+                rutaId: toRutaId,
+                clienteId: prestamo.clienteId,
+              },
+            },
+          });
+        }
       });
 
       this.notificacionesGateway.broadcastRutasActualizadas({
@@ -3323,6 +3439,7 @@ export class RoutesService {
         clienteId: true,
         prestamoId: true,
         cobradorId: true,
+        registradoPorId: true,
         fechaVisita: true,
         estadoVisita: true,
         notas: true,
@@ -3344,6 +3461,26 @@ export class RoutesService {
       },
     });
 
+    const idsRegistrados = [
+      ...new Set(
+        registros
+          .map((r) => r.registradoPorId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const registradores = idsRegistrados.length
+      ? await this.prisma.usuario.findMany({
+          where: { id: { in: idsRegistrados } },
+          select: { id: true, nombres: true, apellidos: true },
+        })
+      : [];
+    const nombrePorId = new Map(
+      registradores.map((u) => [
+        u.id,
+        `${u.nombres || ''} ${u.apellidos || ''}`.trim(),
+      ]),
+    );
+
     return registros.map((registro) => ({
       id: registro.id,
       rutaId: registro.rutaId,
@@ -3360,6 +3497,12 @@ export class RoutesService {
             id: registro.cobrador.id,
             nombre:
               `${registro.cobrador.nombres || ''} ${registro.cobrador.apellidos || ''}`.trim(),
+          }
+        : null,
+      registradoPor: registro.registradoPorId
+        ? {
+            id: registro.registradoPorId,
+            nombre: nombrePorId.get(registro.registradoPorId) || null,
           }
         : null,
     }));
@@ -3394,26 +3537,76 @@ export class RoutesService {
       ? `[${origenGestion}] Regularizado por ${actor?.id || 'N/A'} - ${notas || ''}`.trim()
       : notas;
 
-    const resultado = await this.prisma.registroVisita.upsert({
-      where: {
-        rutaId_clienteId_fechaVisita: {
+    // El upsert conserva solo el ultimo estado: la transicion se audita aqui
+    // para que el historial de gestiones no se pierda al sobrescribir.
+    const resultado = await this.prisma.$transaction(async (tx) => {
+      const anterior = await tx.registroVisita.findUnique({
+        where: {
+          rutaId_clienteId_fechaVisita: {
+            rutaId,
+            clienteId,
+            fechaVisita: fechaKey,
+          },
+        },
+        select: { id: true, estadoVisita: true, notas: true, registradoPorId: true },
+      });
+
+      const visita = await tx.registroVisita.upsert({
+        where: {
+          rutaId_clienteId_fechaVisita: {
+            rutaId,
+            clienteId,
+            fechaVisita: fechaKey,
+          },
+        },
+        create: {
           rutaId,
           clienteId,
+          cobradorId: ruta.cobradorId,
+          registradoPorId: actor?.id || null,
           fechaVisita: fechaKey,
+          estadoVisita,
+          notas: notasFinales,
         },
-      },
-      create: {
-        rutaId,
-        clienteId,
-        cobradorId: ruta.cobradorId,
-        fechaVisita: fechaKey,
-        estadoVisita,
-        notas: notasFinales,
-      },
-      update: {
-        estadoVisita,
-        notas: notasFinales,
-      },
+        update: {
+          estadoVisita,
+          notas: notasFinales,
+          registradoPorId: actor?.id || null,
+        },
+      });
+
+      const estadoCambio = !anterior || anterior.estadoVisita !== estadoVisita;
+      if (actor?.id && estadoCambio) {
+        await tx.registroAuditoria.create({
+          data: {
+            usuarioId: actor.id,
+            rolUsuario: actor.rol,
+            accion: 'VISITA_REGISTRADA',
+            entidad: 'RegistroVisita',
+            entidadId: visita.id,
+            valoresAnteriores: anterior
+              ? {
+                  rutaId,
+                  clienteId,
+                  fechaVisita: fechaKey,
+                  estadoVisita: anterior.estadoVisita,
+                  notas: anterior.notas,
+                  registradoPorId: anterior.registradoPorId,
+                }
+              : undefined,
+            valoresNuevos: {
+              rutaId,
+              clienteId,
+              fechaVisita: fechaKey,
+              estadoVisita,
+              notas: notasFinales,
+              origenGestion: origenGestion ?? null,
+            },
+          },
+        });
+      }
+
+      return visita;
     });
 
     // Emitir evento para sincronización en tiempo real
@@ -3427,6 +3620,86 @@ export class RoutesService {
     });
 
     return resultado;
+  }
+
+  /**
+   * Anula una visita marcada como ausente en una jornada pasada.
+   *
+   * La usa el cierre pendiente: si la ausencia se registró por error, el
+   * cliente vuelve a contar como pendiente de esa jornada y hay que
+   * gestionarlo (o volver a marcarlo) antes de regularizar. Solo borra
+   * registros cuyo estado sea ausencia — un 'pagado' o 'reprogramado' no
+   * se toca por esta puerta.
+   *
+   * Mismo permiso que regularizar la jornada: es una corrección
+   * administrativa sobre un día que ya pasó, no una operación de ruta.
+   */
+  async anularVisitaAusencia(
+    rutaId: string,
+    clienteId: string,
+    fechaOperativa: string,
+    actor?: RouteActor,
+  ) {
+    this.assertPuedeRegularizarJornada(actor);
+
+    if (!fechaOperativa?.trim()) {
+      throw new BadRequestException('fechaOperativa es requerida.');
+    }
+    const fechaKey = this.parseFechaOperativaBogotaKey(fechaOperativa);
+
+    const visita = await this.prisma.registroVisita.findUnique({
+      where: {
+        rutaId_clienteId_fechaVisita: {
+          rutaId,
+          clienteId,
+          fechaVisita: fechaKey,
+        },
+      },
+    });
+
+    if (!visita) {
+      throw new NotFoundException('No existe una visita registrada para esa fecha.');
+    }
+
+    const estado = String(visita.estadoVisita || '').toLowerCase();
+    if (estado !== 'ausente') {
+      throw new BadRequestException(
+        'Solo se puede anular una visita marcada como ausente.',
+      );
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.registroVisita.delete({ where: { id: visita.id } });
+
+      if (actor?.id) {
+        await tx.registroAuditoria.create({
+          data: {
+            usuarioId: actor.id,
+            rolUsuario: actor.rol,
+            accion: 'ANULAR_AUSENCIA',
+            entidad: 'RegistroVisita',
+            entidadId: visita.id,
+            valoresAnteriores: {
+              rutaId,
+              clienteId,
+              fechaVisita: fechaKey,
+              estadoVisita: visita.estadoVisita,
+              notas: visita.notas,
+            },
+          },
+        });
+      }
+    });
+
+    this.notificacionesGateway.broadcastRutasActualizadas({
+      accion: 'VISITA_REGISTRADA',
+      rutaId,
+      clienteId,
+      estadoVisita: 'anulada',
+      fechaVisita: fechaKey,
+    });
+
+    return { mensaje: 'Ausencia anulada correctamente' };
   }
 
   /**

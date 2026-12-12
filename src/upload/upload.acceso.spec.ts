@@ -57,7 +57,11 @@ describe('UploadController.serveFile: quién puede ver un archivo', () => {
       cliente: { findFirst: jest.fn().mockResolvedValue(clienteVisible) },
     };
     return {
-      ctrl: new UploadController(dependenciaSinUsar(), comoPrisma(prisma)),
+      ctrl: new UploadController(
+        dependenciaSinUsar(),
+        comoPrisma(prisma),
+        dependenciaSinUsar(),
+      ),
       prisma,
     };
   };

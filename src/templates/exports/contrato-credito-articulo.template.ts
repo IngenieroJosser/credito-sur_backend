@@ -71,9 +71,9 @@ export interface ContratoData {
   modelo?: string;
 
   // Condiciones financieras
-  precioContado: number; // precio base / valor total
+  precioVentaPactado: number;
   abonoInicial: number; // 0 si no hay
-  montoFinanciado: number; // precioContado – abonoInicial
+  montoFinanciado: number; // precio acordado menos la inicial
   tasaInteres?: number; // % sobre el monto (ej: 20)
   interesTotal?: number;
   totalAPagar?: number; // montoFinanciado + interesTotal
@@ -299,7 +299,7 @@ export async function generarContratoPDF(
 
   fieldLine(
     'Valor total del artículo:',
-    data.precioContado ? `${fmtCOP(data.precioContado)}` : LINE,
+    data.precioVentaPactado ? `${fmtCOP(data.precioVentaPactado)}` : LINE,
   );
   fieldLine(
     'Abono inicial:',

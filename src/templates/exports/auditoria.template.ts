@@ -22,6 +22,10 @@ export interface AuditoriaRow {
   accion: string;
   entidad: string;
   entidadId: string;
+  /** Nombre legible de la entidad cuando el backend lo resolvio (cliente,
+   *  credito, pago...). Vacio cuando la entidad no tiene nombre o el id ya
+   *  no existe; en ese caso la columna de id sigue siendo la referencia. */
+  entidadNombre?: string;
   // Solo se les hace `JSON.stringify(...).substring(0, 150)` para la columna del Excel
   // (linea 107): `unknown` es exactamente lo que hace falta y lo que la columna es, un
   // Json que nadie interpreta aqui.
@@ -50,6 +54,7 @@ export async function generarExcelAuditoria(
     { header: 'Usuario', key: 'usuario', width: 28 },
     { header: 'Acción', key: 'accion', width: 24 },
     { header: 'Entidad', key: 'entidad', width: 18 },
+    { header: 'Nombre Entidad', key: 'entidadNombre', width: 30 },
     { header: 'ID Entidad', key: 'entidadId', width: 20 },
     { header: 'Datos Anteriores', key: 'datosAnteriores', width: 40 },
     { header: 'Datos Nuevos', key: 'datosNuevos', width: 40 },
@@ -63,7 +68,7 @@ export async function generarExcelAuditoria(
     pattern: 'solid',
     fgColor: { argb: 'FF475569' },
   };
-  ws.mergeCells('A1:G1');
+  ws.mergeCells('A1:H1');
   ws.getRow(1).height = 32;
   ws.getRow(2).height = 22;
 
@@ -96,7 +101,7 @@ export async function generarExcelAuditoria(
     cell.alignment = { horizontal: 'center', vertical: 'middle' };
   });
   headerRow.height = 22;
-  ws.autoFilter = { from: 'A4', to: 'G4' };
+  ws.autoFilter = { from: 'A4', to: 'H4' };
 
   // Datos
   filas.forEach((fila, idx) => {
@@ -105,6 +110,7 @@ export async function generarExcelAuditoria(
       usuario: fila.usuario || '',
       accion: fila.accion?.replace(/_/g, ' ') || '',
       entidad: fila.entidad || '',
+      entidadNombre: fila.entidadNombre || '',
       entidadId: fila.entidadId || '',
       datosAnteriores: fila.datosAnteriores
         ? JSON.stringify(fila.datosAnteriores).substring(0, 150)
@@ -279,11 +285,12 @@ export async function generarPDFAuditoria(
 
   const cols = [
     { label: 'Fecha', width: 90 },
-    { label: 'Usuario', width: 110 },
-    { label: 'Acción', width: 120 },
+    { label: 'Usuario', width: 100 },
+    { label: 'Acción', width: 105 },
     { label: 'Entidad', width: 80 },
-    { label: 'ID Entidad', width: 100 },
-    { label: 'Detalle (Nuevos / Cambio)', width: 232 },
+    { label: 'Nombre Entidad', width: 95 },
+    { label: 'ID Entidad', width: 85 },
+    { label: 'Detalle (Nuevos / Cambio)', width: 177 },
   ];
 
   const tableLeft = 30;
@@ -331,6 +338,7 @@ export async function generarPDFAuditoria(
       fila.usuario || '',
       fila.accion?.replace(/_/g, ' ') || '',
       fila.entidad || '',
+      fila.entidadNombre || '',
       fila.entidadId || '',
       detalle,
     ];
