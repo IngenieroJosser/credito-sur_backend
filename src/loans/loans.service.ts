@@ -3611,6 +3611,10 @@ export class LoansService implements OnModuleInit {
           );
         }
 
+        if (Number(prestamo.saldoPendiente) <= 0 ||
+            !prestamo.cuotas.some(c => Number(c.monto) > Number(c.montoPagado))) {
+          throw new BadRequestException('El crédito no tiene deuda pendiente. Corrija la cuota desde el editor para reabrirlo solo si queda saldo.');
+        }
         const estadoRestaurado = estadoDePlanEditado(
           EstadoPrestamo.ACTIVO,
           prestamo.cuotas.map((c) => ({
@@ -4359,7 +4363,33 @@ export class LoansService implements OnModuleInit {
         orderBy: { numeroCuota: 'asc' },
       });
 
-      return this.agregarGestionRutaACuotas(prestamo.clienteId, cuotas);
+      const conGestion = await this.agregarGestionRutaACuotas(prestamo.clienteId, cuotas);
+      if ((actor?.rol !== RolUsuario.ADMIN && actor?.rol !== RolUsuario.SUPER_ADMINISTRADOR) ||
+          !cuotas.some(c => c.extensionId && Number(c.montoInteresMora) > 0)) return conGestion;
+
+      // Una prórroga puede abarcar varias cuotas, pero el cargo pertenece a una sola.
+      const eventos = await this.prisma.registroAuditoria.findMany({
+        where: { entidad: 'Prestamo', entidadId: prestamoId,
+          accion: { in: ['APROBAR_PRORROGA', 'REVERSAR_CARGO_PRORROGA'] } },
+        select: { accion: true, cambios: true },
+      });
+      const cargos = new Map<string, { cuotaId: string; monto: number }>();
+      const excluidas = new Set<string>();
+      for (const evento of eventos) {
+        const datos = evento.cambios;
+        if (!datos || typeof datos !== 'object' || Array.isArray(datos)) continue;
+        const { extensionId, cuotaDelCargoId, montoInteres, concepto } = datos;
+        if (typeof extensionId !== 'string') continue;
+        if (evento.accion === 'REVERSAR_CARGO_PRORROGA' || cargos.has(extensionId)) excluidas.add(extensionId);
+        if (concepto !== 'MORA_MANUAL' && typeof cuotaDelCargoId === 'string' &&
+            typeof montoInteres === 'number' && montoInteres > 0) {
+          cargos.set(extensionId, { cuotaId: cuotaDelCargoId, monto: montoInteres });
+        }
+      }
+      return conGestion.map(c => {
+        const cargo = c.extensionId && !excluidas.has(c.extensionId) ? cargos.get(c.extensionId) : null;
+        return cargo?.cuotaId === c.id ? { ...c, cargoProrroga: cargo.monto } : c;
+      });
     } catch (error) {
       this.logger.error(`Error getting cuotas for loan ${prestamoId}:`, error);
       throw error;

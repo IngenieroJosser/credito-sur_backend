@@ -1,4 +1,4 @@
-import { RolUsuario } from '@prisma/client';
+import { Prisma, RolUsuario } from '@prisma/client';
 import type { UsuarioAutenticado } from '../common/types';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
 import type { PrismaService } from '../prisma/prisma.service';
@@ -101,9 +101,11 @@ function prismaDePrueba(opciones: { conAsiento?: boolean } = {}) {
     },
     transaccion: {
       findFirst: jest.fn().mockResolvedValue({ id: 'trx-1' }),
+      findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn().mockResolvedValue({ id: 'trx-dev-1' }),
     },
     detallePago: { findMany: jest.fn().mockResolvedValue([]) },
+    caja: { findFirst: jest.fn().mockResolvedValue({ id: 'caja', nombre: 'Banco', codigo: 'CAJA-BANCO' }) },
     ajusteCuota: { create: jest.fn().mockResolvedValue({ id: 'ajuste-cuota-1' }) },
     aprobacion: { findFirst: jest.fn().mockResolvedValue(null) },
     cuota: {
@@ -123,6 +125,52 @@ function prismaDePrueba(opciones: { conAsiento?: boolean } = {}) {
 }
 
 describe('editarPlanAdministrativo', () => {
+  const correccion = {
+    version: 3, correccionesCuotas: [{ cuotaId: 'cuota-1', montoCapital: 250000, montoInteres: 15000 }],
+  };
+  function liquidado() {
+    const base = prismaDePrueba();
+    base.tx.prestamo.findFirst.mockResolvedValue({
+      ...creditoContabilizado, estado: 'PAGADO', saldoPendiente: 0,
+      cuotas: creditoContabilizado.cuotas.map(c => ({
+        ...c, estado: 'PAGADA', montoPagado: c.monto, fechaPago: c.fechaVencimiento,
+      })),
+    });
+    return base;
+  }
+
+  it('la simulación no reabre; al confirmar solo se reabre la cuota con saldo', async () => {
+    const { prisma, tx } = liquidado();
+    const datos = { version: 3, correccionesCuotas: [
+      { cuotaId: 'cuota-1', montoCapital: 250000, montoInteres: 35000 },
+    ] };
+    const sim = await editarPlanAdministrativo(prisma, 'prestamo-1', datos, admin, calcular, undefined, ledger);
+    expect(sim.saldoPendiente).toBe(10000);
+    expect(tx.prestamo.update).not.toHaveBeenCalled();
+    await editarPlanAdministrativo(prisma, 'prestamo-1', datos, admin, calcular, {
+      ...datos, motivo: 'Corregir obligación pactada', huella: sim.huella, tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
+    }, ledger);
+    expect(tx.cuota.update).toHaveBeenCalledTimes(1);
+    expect(tx.cuota.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ estado: 'PARCIAL', fechaPago: null, montoPagado: 275000 }),
+    }));
+  });
+
+  it('no selecciona una caja por defecto ni el último de dos ingresos de cajas distintas', async () => {
+    const { prisma, tx } = liquidado();
+    const cambios = { ...correccion, tratamientoExcedente: 'DEVOLUCION' as const };
+    const simular = () => editarPlanAdministrativo(prisma, 'prestamo-1', cambios, admin, calcular, undefined, ledger);
+    await expect(simular()).rejects.toThrow(/pagos vigentes/);
+    tx.detallePago.findMany.mockResolvedValue(['a', 'b'].map(numeroPago => ({
+      cuotaId: 'cuota-1', monto: 5000, pago: { numeroPago, montoTotal: new Prisma.Decimal(5000) },
+    })));
+    tx.transaccion.findMany.mockResolvedValue(['a', 'b'].map(cajaId => ({
+      referenciaId: cajaId, monto: new Prisma.Decimal(5000), cajaId,
+    })));
+    await expect(simular()).rejects.toThrow(/única caja/);
+    expect(tx.transaccion.create).not.toHaveBeenCalled();
+  });
+
   it('corrige la fecha de origen de un crédito ya desembolsado sin exigir ajuste de cartera', async () => {
     const { prisma, tx } = prismaDePrueba();
     const cambios = { version: 3, fechaInicio: '2026-06-01' };
@@ -496,6 +544,7 @@ describe('editarPlanAdministrativo', () => {
       expect.objectContaining({
         data: expect.objectContaining({
           productoId: 'prod-nuevo',
+          precioProductoId: null,
           costoArticulo: 1_400_000,
           margenArticulo: 280_000,
         }),

@@ -65,6 +65,7 @@ export async function reversarCargoProrroga(
     );
     if (
       aprobaciones.length !== 1 ||
+      datosJson(original?.cambios ?? null).concepto === 'MORA_MANUAL' ||
       typeof cuotaDelCargoId !== 'string' ||
       typeof montoInteres !== 'number' ||
       !Number.isSafeInteger(montoInteres) ||
@@ -108,7 +109,12 @@ export async function reversarCargoProrroga(
       _sum: { montoInteresMora: true },
     });
     // El cobro aplica primero a la mora. Si excede la mora previa, ya consumió parte del cargo.
-    if (cobroVigente._sum.montoInteresMora?.gt(moraOriginal)) {
+    const ajustes = await tx.ajusteCuota.aggregate({
+      where: { cuotaDestinoId: cuota.id },
+      _sum: { montoInteresMora: true },
+    });
+    if (new Prisma.Decimal(cobroVigente._sum.montoInteresMora ?? 0)
+      .plus(ajustes._sum.montoInteresMora ?? 0).gt(moraOriginal)) {
       throw new ConflictException(
         'La cuota tiene interés de mora o prórroga cobrado. Concílielo antes de reversar el cargo.',
       );

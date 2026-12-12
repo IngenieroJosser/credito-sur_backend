@@ -4,7 +4,7 @@ import { codigoDeError } from '../common/error.util';
 import type { LedgerService } from '../accounting/ledger.service';
 import type { UpdateLoanData, UsuarioAutenticado } from '../common/types';
 import { huellaSnapshot } from '../importaciones/preparacion/calendario-historico';
-import type { PrismaService } from '../prisma/prisma.service';
+import type { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import { unidadesDeJson } from '../common/json.util';
 import { getBogotaDayKey } from '../utils/date-utils';
 import type { ConfirmarPlanAdministrativoDto, EditarPlanAdministrativoDto } from './dto/editar-plan-administrativo.dto';
@@ -19,6 +19,44 @@ type Calculadora = (prestamo: Prestamo, propuesta: UpdateLoanData) => {
   monto: number; interesTotal: number; cantidad: number; plazoInteresMeses: number | null;
   cuotas: { fechaVencimiento: Date }[];
 };
+
+async function cajaDeDevolucion(
+  tx: TransaccionPrisma, prestamoId: string, remanentes: ResultadoExcedente['remanentes'],
+) {
+  const detalles = await tx.detallePago.findMany({
+    where: {
+      cuotaId: { in: remanentes.map(r => r.origenCuotaId) },
+      pago: { prestamoId, reversion: null },
+    },
+    select: { cuotaId: true, monto: true, pago: { select: { numeroPago: true, montoTotal: true } } },
+  });
+  const porCuota = new Map<string, number>();
+  const pagos = new Map<string, Prisma.Decimal>();
+  for (const d of detalles) {
+    porCuota.set(d.cuotaId, (porCuota.get(d.cuotaId) ?? 0) + Number(d.monto));
+    pagos.set(d.pago.numeroPago, d.pago.montoTotal);
+  }
+  if (remanentes.some(r => (porCuota.get(r.origenCuotaId) ?? 0) < r.monto)) {
+    throw new BadRequestException('La devolución requiere pagos vigentes comprobables. Concilie el excedente antes de devolver dinero.');
+  }
+  const ingresos = await tx.transaccion.findMany({
+    where: { tipoReferencia: 'PAGO', referenciaId: { in: [...pagos.keys()] }, tipo: 'INGRESO' },
+    select: { cajaId: true, referenciaId: true, monto: true },
+  });
+  const cajas = new Set(ingresos.map(t => t.cajaId));
+  if (cajas.size !== 1 || ingresos.length !== pagos.size ||
+      new Set(ingresos.map(t => t.referenciaId)).size !== pagos.size ||
+      ingresos.some(t => !t.referenciaId || !pagos.get(t.referenciaId)?.eq(t.monto))) {
+    throw new BadRequestException('No se puede acreditar una única caja receptora. Concilie los ingresos antes de devolver el excedente.');
+  }
+  const caja = await tx.caja.findFirst({
+    where: { id: ingresos[0].cajaId, activa: true },
+    select: { id: true, codigo: true, tipo: true, nombre: true },
+  });
+  if (!caja) throw new BadRequestException('La caja receptora no está activa.');
+  return { cajaId: caja.id, nombre: caja.nombre, cuentaCaja: caja.codigo === 'CAJA-BANCO'
+    ? '1.1.2' : caja.tipo === 'RUTA' ? '1.2.1' : '1.1.1' };
+}
 
 export async function editarPlanAdministrativo(
   prisma: PrismaService, id: string, cambios: EditarPlanAdministrativoDto, actor: UsuarioAutenticado,
@@ -41,6 +79,7 @@ export async function editarPlanAdministrativo(
         where: { id, eliminadoEn: null },
         include: { cuotas: { orderBy: { numeroCuota: 'asc' }, include: {
           _count: { select: { detallesPago: true } },
+          ajustesDestino: { select: { monto: true, montoCapital: true, montoInteres: true, montoInteresMora: true } },
           detallesPago: {
             where: { pago: { reversion: null } },
             select: { monto: true, montoCapital: true, montoInteres: true, montoInteresMora: true },
@@ -51,7 +90,8 @@ export async function editarPlanAdministrativo(
       if (cambios.version !== credito.version) {
         throw new ConflictException('El crédito cambió. Vuelva a abrir el expediente para editarlo.');
       }
-      if (credito.estado === EstadoPrestamo.PAGADO || credito.estado === EstadoPrestamo.INCUMPLIDO ||
+      const corrigeLiquidado = credito.estado === EstadoPrestamo.PAGADO && Boolean(cambios.correccionesCuotas?.length);
+      if ((!corrigeLiquidado && credito.estado === EstadoPrestamo.PAGADO) || credito.estado === EstadoPrestamo.INCUMPLIDO ||
           credito.estado === EstadoPrestamo.PERDIDA) {
         throw new BadRequestException('Para cambiar el saldo de un crédito cerrado se requiere autorizar su reapertura y conciliar su cierre.');
       }
@@ -70,6 +110,10 @@ export async function editarPlanAdministrativo(
         throw new BadRequestException('Indique el primer cobro o la primera cuota futura, no ambos.');
       }
       const correcciones = cambios.correccionesCuotas ?? [];
+      if (corrigeLiquidado && (cambios.frecuenciaPago !== undefined || cambios.cantidadCuotas !== undefined ||
+          cambios.fechaSiguienteCuota !== undefined || cambios.productoId !== undefined)) {
+        throw new BadRequestException('En un crédito liquidado corrija primero las cuotas afectadas.');
+      }
       if (correcciones.length && (
         cambios.monto !== undefined || cambios.precioPactado !== undefined ||
         cambios.cuotaInicial !== undefined || cambios.tasaInteres !== undefined ||
@@ -126,23 +170,12 @@ export async function editarPlanAdministrativo(
             }
             const inicialAnterior = Number(credito.cuotaInicial);
             const dInicial = inicial - inicialAnterior;
-            const cajaLine = venta.lines?.find(l => l.cajaId) ?? null;
-            let cajaId = cajaLine?.cajaId ?? null;
-            let cuentaCaja = cajaLine?.accountCode ?? null;
+            const lineasCaja = venta.lines.filter(l => l.cajaId);
+            const cajaLine = lineasCaja.length === 1 ? lineasCaja[0] : null;
+            const cajaId = cajaLine?.cajaId ?? null;
+            const cuentaCaja = cajaLine?.accountCode ?? null;
             if (dInicial !== 0 && (!cajaId || !cuentaCaja)) {
-              const caja = await tx.caja.findFirst({
-                where: { activa: true, OR: [
-                  { codigo: 'CAJA-OFICINA' }, { codigo: 'CAJA-PRINCIPAL' }, { tipo: 'PRINCIPAL' },
-                ] },
-                orderBy: { codigo: 'asc' },
-                select: { id: true, codigo: true, tipo: true },
-              });
-              if (!caja) {
-                throw new BadRequestException('No hay una caja activa para registrar el ajuste de la cuota inicial.');
-              }
-              cajaId = caja.id;
-              cuentaCaja = caja.codigo === 'CAJA-BANCO' ? '1.1.2'
-                : String(caja.tipo || '').toUpperCase() === 'RUTA' ? '1.2.1' : '1.1.1';
+              throw new BadRequestException('No hay una única caja receptora acreditada para ajustar la inicial. Concilie la venta antes de continuar.');
             }
             ajusteVenta = {
               precioAnterior: precioAnterior ?? Number(credito.monto) + inicialAnterior,
@@ -185,7 +218,7 @@ export async function editarPlanAdministrativo(
               select: { nombre: true },
             })
           : null;
-        if (Number(nuevo.stock) < unidades) {
+        if (!credito.cargaHistoricaEn && Number(nuevo.stock) < unidades) {
           throw new BadRequestException(`Stock insuficiente: se necesitan ${unidades} unidades de este producto.`);
         }
         cambioArticulo = {
@@ -215,12 +248,10 @@ export async function editarPlanAdministrativo(
         ...c, monto: Number(c.monto), montoCapital: Number(c.montoCapital),
         montoInteres: Number(c.montoInteres), montoPagado: Number(c.montoPagado),
         montoInteresMora: Number(c.montoInteresMora), detalles: c._count.detallesPago,
-        pagos: {
-          capital: c.detallesPago.reduce((s, d) => s + Number(d.montoCapital), 0),
-          interes: c.detallesPago.reduce((s, d) => s + Number(d.montoInteres), 0),
-          mora: c.detallesPago.reduce((s, d) => s + Number(d.montoInteresMora), 0),
-          monto: c.detallesPago.reduce((s, d) => s + Number(d.monto), 0),
-        },
+        pagos: [...c.detallesPago, ...(c.ajustesDestino ?? [])].reduce((s, d) => ({
+          capital: s.capital + Number(d.montoCapital), interes: s.interes + Number(d.montoInteres),
+          mora: s.mora + Number(d.montoInteresMora), monto: s.monto + Number(d.monto),
+        }), { capital: 0, interes: 0, mora: 0, monto: 0 }),
       }));
       // Corrección directa de la obligación: las cuotas corregidas se
       // conservan íntegras (mismo id y relaciones) y los totales del crédito
@@ -240,7 +271,11 @@ export async function editarPlanAdministrativo(
         ? Number(credito.precioVentaArticulo) + deltaCapital
         : precio;
       const idsProtegidos = new Set(correcciones.map(c => c.cuotaId));
-      const plan = proyectarCuotasRestantes(cuotasCorregidas, {
+      const soloProducto = cambioArticulo && Object.entries(cambios).every(([k, valor]) => valor === undefined ||
+        ['version', 'productoId', 'notas', 'motivo', 'huella', 'tipoCambio', 'autorizaAjusteCartera'].includes(k));
+      const plan = soloProducto
+        ? { conservadas: cuotasCorregidas, futuras: [], saldo: Number(credito.saldoPendiente) }
+        : proyectarCuotasRestantes(cuotasCorregidas, {
         capital: Number(credito.monto) + deltaCapital,
         interes: Number(credito.interesTotal) + deltaInteres,
         // El saldo base son las obligaciones pendientes tras la corrección:
@@ -287,9 +322,9 @@ export async function editarPlanAdministrativo(
       const saldoFinal = Math.max(0, plan.saldo - excedenteAplicado - excedenteResult.interesCondonadoAdicional);
       const fechaPrimerCobro = conservadas.length > 0 ? credito.fechaPrimerCobro
         : futuras[0]?.fechaVencimiento;
-      const estado = saldoFinal <= 0 && nuevas.every(c => c.estado === EstadoCuota.PAGADA)
+      const estado = soloProducto ? credito.estado : saldoFinal <= 0 && nuevas.every(c => c.estado === EstadoCuota.PAGADA)
         ? EstadoPrestamo.PAGADO
-        : estadoDePlanEditado(credito.estado, conservadas, hoy);
+        : estadoDePlanEditado(corrigeLiquidado ? EstadoPrestamo.ACTIVO : credito.estado, conservadas, hoy);
       const tabla = (filas: typeof nuevas) => filas.map(c => ({
         numeroCuota: c.numeroCuota, monto: c.monto, montoCapital: c.montoCapital, montoInteres: c.montoInteres,
         montoPagado: c.montoPagado, fechaVencimiento: c.fechaVencimiento,
@@ -387,13 +422,18 @@ export async function editarPlanAdministrativo(
           };
         }
       }
-      const huella = huellaSnapshot({ id, version: credito.version, antes, despues, ajusteCartera, ajusteVenta, cambioArticulo, ajusteCorreccion,
+      const devolucion = remanenteTotal > 0 && cambios.tratamientoExcedente === 'DEVOLUCION'
+        ? await cajaDeDevolucion(tx, id, excedenteResult.remanentes) : null;
+      if (devolucion && !ledger?.registrarExcedenteCuota) {
+        throw new BadRequestException('La devolución requiere el registro contable de la salida.');
+      }
+      const huella = huellaSnapshot({ id, version: credito.version, antes, despues, ajusteCartera, ajusteVenta, cambioArticulo, ajusteCorreccion, devolucion,
         correccionesCuotas: correccionesInfo, excedente: excedenteInfo,
         totalesPagados: [credito.totalPagado, credito.capitalPagado, credito.interesPagado, credito.interesMoraPagado],
         cuotas: cuotas.map(c => [c.id, c.detalles, c.estado, c.fechaPago, c.extensionId, c.montoInteresMora]),
       });
       const resultado = {
-        huella, interesTotal: interesTotalEfectivo,
+        huella, interesTotal: interesTotalEfectivo, devolucion,
         totalFinal: montoEfectivo + interesTotalEfectivo - Number(credito.interesCondonado) - excedenteResult.interesCondonadoAdicional,
         ajusteCartera, ajusteVenta, cambioArticulo, ajusteCorreccion,
         estadoPropuesto: estado,
@@ -407,7 +447,7 @@ export async function editarPlanAdministrativo(
       }
       const requiereAutorizacion = Boolean(
         ajusteCartera || ajusteVenta || cambioArticulo || ajusteCorreccion ||
-        correccionesInfo.length > 0 || excedenteInfo.total > 0,
+        corrigeLiquidado || correccionesInfo.length > 0 || excedenteInfo.total > 0,
       );
       if (requiereAutorizacion && (!confirmar.autorizaAjusteCartera || confirmar.tipoCambio !== 'CORRECCION')) {
         throw new BadRequestException('Autorice el ajuste de cartera como corrección de datos antes de guardar.');
@@ -423,7 +463,7 @@ export async function editarPlanAdministrativo(
           where: { id: c.id, prestamoId: id },
           data: {
             monto: c.monto, montoCapital: c.montoCapital, montoInteres: c.montoInteres,
-            montoInteresMora: c.montoInteresMora, montoPagado: c.montoPagado, estado: c.estado,
+            montoInteresMora: c.montoInteresMora, montoPagado: c.montoPagado, estado: c.estado, fechaPago: c.fechaPago,
           },
         });
       }
@@ -443,10 +483,11 @@ export async function editarPlanAdministrativo(
             ? Number(credito.interesCondonado) + excedenteResult.interesCondonadoAdicional : undefined,
           tasaInteres: cambios.tasaInteres, tipoAmortizacion: cambios.tipoAmortizacion,
           plazoMeses: cambios.plazoMeses !== undefined ? Math.max(1, Math.round(cambios.plazoMeses)) : undefined,
-          cantidadCuotas: correcciones.length ? nuevas.length : calculado.cantidad,
+          cantidadCuotas: correcciones.length || soloProducto ? nuevas.length : calculado.cantidad,
           frecuenciaPago: frecuencia, fechaInicio: inicio, fechaPrimerCobro,
-          fechaFin: nuevas.at(-1)?.fechaVencimiento ?? credito.fechaFin, estado, notas: cambios.notas,
+          fechaFin: soloProducto ? credito.fechaFin : nuevas.at(-1)?.fechaVencimiento ?? credito.fechaFin, estado, notas: cambios.notas,
           productoId: cambioArticulo?.productoNuevoId,
+          precioProductoId: cambioArticulo ? null : undefined,
           costoArticulo: cambioArticulo ? cambioArticulo.costoNuevo : undefined,
           version: { increment: 1 }, estadoSincronizacion: 'PENDIENTE',
         },
@@ -487,6 +528,9 @@ export async function editarPlanAdministrativo(
             createdBy: actor.id,
           }, tx)
         : null;
+      if (dInicialVenta !== 0 && !asientoVentaAjuste?.id) {
+        throw new ConflictException('No se pudo contabilizar la corrección de la inicial.');
+      }
       let asientoCostoAjuste = null;
       if (cambioArticulo) {
         if (!credito.cargaHistoricaEn) {
@@ -550,41 +594,8 @@ export async function editarPlanAdministrativo(
         const capEx = excedenteResult.remanentes.reduce((s, r) => s + r.montoCapital, 0);
         const intEx = excedenteResult.remanentes.reduce((s, r) => s + r.montoInteres, 0);
         const morEx = excedenteResult.remanentes.reduce((s, r) => s + r.montoInteresMora, 0);
-        if (esDevolucion) {
-          // La devolución solo se registra cuando el dinero sale de verdad:
-          // movimiento EGRESO en la caja que recibió el pago original.
-          const pagosOrigen = await tx.detallePago.findMany({
-            where: { cuotaId: { in: excedenteResult.remanentes.map(r => r.origenCuotaId) } },
-            select: { pago: { select: { numeroPago: true } } },
-          });
-          const numerosPago = pagosOrigen.map(d => d.pago.numeroPago);
-          const trxOrigen = numerosPago.length
-            ? await tx.transaccion.findFirst({
-                where: { tipoReferencia: 'PAGO', referenciaId: { in: numerosPago }, tipo: TipoTransaccion.INGRESO },
-                orderBy: { creadoEn: 'desc' }, select: { cajaId: true },
-              })
-            : null;
-          let cajaId = trxOrigen?.cajaId ?? null;
-          let cuentaCaja: string | null = null;
-          if (!cajaId) {
-            const caja = await tx.caja.findFirst({
-              where: { activa: true, OR: [
-                { codigo: 'CAJA-OFICINA' }, { codigo: 'CAJA-PRINCIPAL' }, { tipo: 'PRINCIPAL' },
-              ] },
-              orderBy: { codigo: 'asc' },
-              select: { id: true, codigo: true, tipo: true },
-            });
-            if (!caja) {
-              throw new BadRequestException('No hay una caja activa para registrar la devolución del excedente.');
-            }
-            cajaId = caja.id;
-            cuentaCaja = caja.codigo === 'CAJA-BANCO' ? '1.1.2'
-              : String(caja.tipo || '').toUpperCase() === 'RUTA' ? '1.2.1' : '1.1.1';
-          } else {
-            const caja = await tx.caja.findUnique({ where: { id: cajaId }, select: { codigo: true, tipo: true } });
-            cuentaCaja = caja?.codigo === 'CAJA-BANCO' ? '1.1.2'
-              : String(caja?.tipo || '').toUpperCase() === 'RUTA' ? '1.2.1' : '1.1.1';
-          }
+        if (devolucion) {
+          const { cajaId, cuentaCaja } = devolucion;
           if (!generarNumero) {
             throw new BadRequestException('No se pudo numerar la devolución del excedente.');
           }
@@ -598,12 +609,13 @@ export async function editarPlanAdministrativo(
             tipoReferencia: 'DEVOLUCION_EXCEDENTE',
             referenciaId: id,
           } });
-          if (contabilizado && ledger?.registrarExcedenteCuota) {
-            asientoExcedente = await ledger.registrarExcedenteCuota({
-              prestamoId: id, capital: capEx, interes: intEx, mora: morEx,
-              contrapartida: { cuentaCaja: cuentaCaja!, cajaId },
-              createdBy: actor.id,
-            }, tx);
+          asientoExcedente = await ledger?.registrarExcedenteCuota({
+            prestamoId: id, capital: capEx, interes: intEx, mora: morEx,
+            contrapartida: { cuentaCaja, cajaId },
+            createdBy: actor.id,
+          }, tx);
+          if (!asientoExcedente?.id) {
+            throw new ConflictException('No se pudo contabilizar la devolución. No se registró la salida.');
           }
         } else if (contabilizado && ledger?.registrarExcedenteCuota) {
           asientoExcedente = await ledger.registrarExcedenteCuota({
@@ -650,7 +662,7 @@ export async function editarPlanAdministrativo(
         cambios: { motivo: confirmar.motivo, tipoCambio: confirmar.tipoCambio, cuotasConservadas: conservadas.length,
           ajusteCartera, ajusteVenta, cambioArticulo, ajusteCorreccion,
           correccionesCuotas: correccionesInfo, excedente: excedenteInfo,
-          ajustesCuotaIds, transaccionDevolucionId: transaccionDevolucion?.id ?? null,
+          ajustesCuotaIds, devolucion, transaccionDevolucionId: transaccionDevolucion?.id ?? null,
           asientoAjusteId: asientoAjuste?.id ?? null,
           asientoVentaAjusteId: asientoVentaAjuste?.id ?? null,
           asientoCostoAjusteId: asientoCostoAjuste?.id ?? null,

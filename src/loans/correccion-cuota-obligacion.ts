@@ -184,7 +184,9 @@ export function aplicarCorreccionesCuotas(
       });
     }
     const montoPagado = Math.min(pagado, monto);
+    const reabierta = cuota.estado === EstadoCuota.PAGADA && montoPagado < monto;
     const estado = montoPagado >= monto ? EstadoCuota.PAGADA
+      : reabierta ? (montoPagado > 0 ? EstadoCuota.PARCIAL : EstadoCuota.PENDIENTE)
       : cuota.estado === EstadoCuota.PENDIENTE && montoPagado > 0 ? EstadoCuota.PARCIAL
       : cuota.estado;
     return {
@@ -194,6 +196,7 @@ export function aplicarCorreccionesCuotas(
       montoInteres: cambio.interes,
       montoInteresMora: cambio.mora,
       montoPagado,
+      fechaPago: reabierta ? null : cuota.fechaPago,
       estado,
     };
   });
@@ -308,6 +311,11 @@ export function distribuirExcedente(
     const aplicado = mora + interes + capital;
     if (aplicado <= 0) return disponible;
     const nuevoPagado = Number(cuota.montoPagado) + aplicado;
+    // La siguiente aplicación del mismo lote también debe ver este desglose.
+    cuota.pagos = {
+      capital: cuota.pagos.capital + capital, interes: cuota.pagos.interes + interes,
+      mora: cuota.pagos.mora + mora, monto: cuota.pagos.monto + aplicado,
+    };
     const completa = truncCop(nuevoPagado) >= truncCop(Number(cuota.monto));
     mutar(cuota, {
       montoPagado: completa ? Number(cuota.monto) : nuevoPagado,
@@ -364,7 +372,7 @@ export function distribuirExcedente(
         // Misma regla del abono: con DetallePago se usa la cascada exacta;
         // sin detalle (cuota futura recién proyectada) el pagado se imputa
         // primero a capital.
-        const pendientes = cuota.detalles > 0 ? partesPendientesCuota(cuota) : null;
+        const pendientes = cuota.detalles > 0 || cuota.pagos.monto > 0 ? partesPendientesCuota(cuota) : null;
         const capitalPendiente = pendientes?.faltaCapital ?? cCapital - Math.min(yaPagado, cCapital);
         const interesPendiente = pendientes?.faltaInteres ?? cInteres;
         if (capitalPendiente <= 0) continue;
@@ -376,6 +384,7 @@ export function distribuirExcedente(
         const nuevoInteres = cInteres - condonadoCuota;
         const nuevoMonto = cCapital + nuevoInteres;
         const nuevoPagado = yaPagado + aplicar;
+        cuota.pagos = { ...cuota.pagos, capital: cuota.pagos.capital + aplicar, monto: cuota.pagos.monto + aplicar };
         const completa = truncCop(nuevoPagado) >= truncCop(nuevoMonto);
         mutar(cuota, {
           monto: nuevoMonto,

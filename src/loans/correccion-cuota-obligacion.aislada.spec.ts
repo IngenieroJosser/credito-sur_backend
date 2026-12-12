@@ -644,6 +644,42 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
       }
     });
 
+    it('no inventa caja para un excedente histórico sin recaudo comprobable', async () => {
+      const m = await montarCredito({
+        historico: true, cuotas: [{ capital: 90000, interes: 15000, pagado: 50000 }],
+      });
+      try {
+        await expect(editarPlanAdministrativo(prisma, m.credito.id, {
+          version: m.credito.version, tratamientoExcedente: 'DEVOLUCION',
+          correccionesCuotas: [{ cuotaId: m.credito.cuotas[0].id, montoCapital: 30000, montoInteres: 10000 }],
+        }, actorDe(m), calcular, undefined, ledger())).rejects.toThrow(/pagos vigentes/);
+        expect(await prisma.transaccion.count({ where: { creadoPorId: m.usuario.id } })).toBe(0);
+      } finally { await limpiar(m); }
+    });
+
+    it('solo reabre el crédito al confirmar una cuota corregida con deuda', async () => {
+      const m = await montarCredito({
+        historico: true, cuotas: [{ capital: 90000, interes: 10000, pagado: 100000 }],
+      });
+      try {
+        const where = { id: m.credito.id };
+        await prisma.prestamo.update({ where, data: { estado: 'PAGADO' } });
+        const cambios = {
+          version: m.credito.version,
+          correccionesCuotas: [{ cuotaId: m.credito.cuotas[0].id, montoCapital: 90000, montoInteres: 20000 }],
+        };
+        const sim = await editarPlanAdministrativo(prisma, where.id, cambios, actorDe(m), calcular, undefined, ledger());
+        expect((await prisma.prestamo.findUniqueOrThrow({ where })).estado).toBe('PAGADO');
+        await editarPlanAdministrativo(prisma, where.id, cambios, actorDe(m), calcular, {
+          ...cambios, huella: sim.huella, motivo: 'Corregir interés pactado', tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
+        }, ledger());
+        const despues = await prisma.prestamo.findUniqueOrThrow({ where, include: { cuotas: true } });
+        expect(Number(despues.saldoPendiente)).toBe(10000);
+        expect(despues.estado).toBe('EN_MORA');
+        expect(despues.cuotas[0]).toMatchObject({ estado: 'PARCIAL', fechaPago: null });
+      } finally { await limpiar(m); }
+    });
+
     it('devolución autorizada registra EGRESO de caja en la caja que recibió el pago', async () => {
       const m = await montarCredito({
         conDesembolso: true,
@@ -690,6 +726,8 @@ const urlPruebas = process.env.CREDISUR_IMPORTACION_TEST_URL;
         expect(egreso.tipo).toBe('EGRESO');
         expect(Number(egreso.monto)).toBe(10000);
         expect(egreso.cajaId).toBe(m.cajaId);
+        const caja = await prisma.caja.findUniqueOrThrow({ where: { id: m.cajaId! } });
+        expect(Number(caja.saldoActual)).toBe(40000);
         const ajustes = await prisma.ajusteCuota.findMany({ where: { prestamoId: m.credito.id } });
         expect(ajustes[0]).toMatchObject({
           tratamiento: 'DEVOLUCION', transaccionId: egreso.id,

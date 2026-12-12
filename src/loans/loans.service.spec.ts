@@ -4139,8 +4139,18 @@ describe('Reapertura autorizada de un crédito cerrado', () => {
 
   const motivo = 'Corrección autorizada del capital registrado.';
 
-  it('devuelve un PAGADO a ACTIVO sin tocar cuotas ni pagos, con auditoría', async () => {
+  it('no deja un crédito liquidado activo sin saldo al cancelar una corrección', async () => {
     const { prisma, tx } = prismaDeReapertura('PAGADO', [cuotaPagada]);
+    await expect(makeService(prisma).reabrirCreditoCerrado(
+      'prestamo-1', 'admin-1', motivo, 'ADMIN',
+    )).rejects.toThrow(/no tiene deuda pendiente/);
+    expect(tx.prestamo.update).not.toHaveBeenCalled();
+  });
+
+  it('recupera un crédito mal cerrado con deuda futura y auditoría', async () => {
+    const { prisma, tx } = prismaDeReapertura('PAGADO', [cuotaPagada, {
+      ...cuotaVencida, estado: 'PENDIENTE', fechaVencimiento: new Date('2099-01-01'),
+    }]);
     const resultado = await makeService(prisma).reabrirCreditoCerrado(
       'prestamo-1', 'admin-1', motivo, 'ADMIN',
     );
