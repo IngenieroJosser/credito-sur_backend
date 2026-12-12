@@ -1,13 +1,19 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import { EstadoPrestamo, Prisma, RolUsuario, type Prestamo } from '@prisma/client';
+import { EstadoCuota, EstadoPrestamo, Prisma, RolUsuario, TipoTransaccion, type Prestamo } from '@prisma/client';
 import { codigoDeError } from '../common/error.util';
 import type { LedgerService } from '../accounting/ledger.service';
 import type { UpdateLoanData, UsuarioAutenticado } from '../common/types';
 import { huellaSnapshot } from '../importaciones/preparacion/calendario-historico';
 import type { PrismaService } from '../prisma/prisma.service';
+import { unidadesDeJson } from '../common/json.util';
 import { getBogotaDayKey } from '../utils/date-utils';
 import type { ConfirmarPlanAdministrativoDto, EditarPlanAdministrativoDto } from './dto/editar-plan-administrativo.dto';
 import { estadoDePlanEditado, guardarCuotasFuturas, leerFechaDeEdicion, proyectarCuotasRestantes } from './edicion-plan-con-historial';
+import { editarSoloCalendario } from './editar-solo-calendario';
+import {
+  aplicarCorreccionesCuotas, distribuirExcedente,
+  type CuotaCorreccion, type CuotaCorregida, type ResultadoExcedente,
+} from './correccion-cuota-obligacion';
 
 type Calculadora = (prestamo: Prestamo, propuesta: UpdateLoanData) => {
   monto: number; interesTotal: number; cantidad: number; plazoInteresMeses: number | null;
@@ -17,17 +23,29 @@ type Calculadora = (prestamo: Prestamo, propuesta: UpdateLoanData) => {
 export async function editarPlanAdministrativo(
   prisma: PrismaService, id: string, cambios: EditarPlanAdministrativoDto, actor: UsuarioAutenticado,
   calcular: Calculadora, confirmar?: ConfirmarPlanAdministrativoDto,
-  ledger?: Pick<LedgerService, 'registrarAjusteCartera'>,
+  ledger?: Pick<LedgerService, 'registrarAjusteCartera' | 'registrarAjusteVentaArticulo' | 'registrarAjusteCostoArticulo' | 'registrarExcedenteCuota'>,
+  generarNumero?: (prefijo: string) => string,
 ) {
   if (actor.rol !== RolUsuario.ADMIN && actor.rol !== RolUsuario.SUPER_ADMINISTRADOR) {
     throw new ForbiddenException('Esta edición del plan solo está disponible para la administración.');
+  }
+  // La corrección exclusivamente de calendario no reparte importes: tiene
+  // su propio camino porque el plan protegido no admite redistribución.
+  if (cambios.soloCalendario) {
+    return editarSoloCalendario(prisma, id, cambios, actor, confirmar);
   }
   try {
     return await prisma.$transaction(async tx => {
       if (confirmar) await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${id} FOR UPDATE`;
       const credito = await tx.prestamo.findFirst({
         where: { id, eliminadoEn: null },
-        include: { cuotas: { orderBy: { numeroCuota: 'asc' }, include: { _count: { select: { detallesPago: true } } } } },
+        include: { cuotas: { orderBy: { numeroCuota: 'asc' }, include: {
+          _count: { select: { detallesPago: true } },
+          detallesPago: {
+            where: { pago: { reversion: null } },
+            select: { monto: true, montoCapital: true, montoInteres: true, montoInteresMora: true },
+          },
+        } } },
       });
       if (!credito) throw new NotFoundException('Crédito no encontrado.');
       if (cambios.version !== credito.version) {
@@ -45,8 +63,21 @@ export async function editarPlanAdministrativo(
       if (!articulo && (cambios.precioPactado !== undefined || cambios.cuotaInicial !== undefined)) {
         throw new BadRequestException('El precio y la inicial solo corresponden a créditos de artículo.');
       }
+      if (cambios.productoId !== undefined && !articulo) {
+        throw new BadRequestException('El artículo asociado solo corresponde a créditos de artículo.');
+      }
       if (cambios.fechaPrimerCobro && cambios.fechaSiguienteCuota) {
         throw new BadRequestException('Indique el primer cobro o la primera cuota futura, no ambos.');
+      }
+      const correcciones = cambios.correccionesCuotas ?? [];
+      if (correcciones.length && (
+        cambios.monto !== undefined || cambios.precioPactado !== undefined ||
+        cambios.cuotaInicial !== undefined || cambios.tasaInteres !== undefined ||
+        cambios.tipoAmortizacion !== undefined || cambios.plazoMeses !== undefined
+      )) {
+        throw new BadRequestException(
+          'La corrección de cuotas no se combina con cambios de capital, precio, inicial, tasa, método ni plazo. Corrija las cuotas o el plan, no ambos.',
+        );
       }
       const frecuencia = cambios.frecuenciaPago ?? credito.frecuenciaPago;
       const inicial = cambios.cuotaInicial ?? Number(credito.cuotaInicial);
@@ -70,25 +101,102 @@ export async function editarPlanAdministrativo(
         throw new BadRequestException('El primer vencimiento no puede ser anterior al inicio del crédito.');
       }
       let ajusteCartera: { desembolsoId: string; diferenciaCapital: number } | null = null;
-      if (editaCapital || cambios.fechaInicio !== undefined) {
+      let ajusteVenta: {
+        precioAnterior: number; precioNuevo: number;
+        inicialAnterior: number; inicialNueva: number;
+        cajaId: string | null; cuentaCaja: string | null;
+      } | null = null;
+      // La fecha de origen solo re-ancla el calendario: el interés simple ya está
+      // prefijado y las cuotas exigibles se conservan, así que corregirla no mueve
+      // caja ni cartera. El ajuste contable se exige únicamente cuando cambian los
+      // importes (capital, precio pactado o inicial).
+      if (editaCapital) {
         const asiento = await tx.journalEntry.findFirst({ where: { referenceId: id }, select: { id: true } });
         const movimiento = await tx.transaccion.findFirst({ where: { referenciaId: id }, select: { id: true } });
         const desembolsado = !credito.cargaHistoricaEn &&
           (credito.estado === EstadoPrestamo.ACTIVO || credito.estado === EstadoPrestamo.EN_MORA);
         if (asiento || movimiento || desembolsado) {
-          const desembolso = ledger && desembolsado && credito.tipoPrestamo === 'EFECTIVO' &&
-            credito.estadoAprobacion === 'APROBADO' && editaCapital && cambios.fechaInicio === undefined
-            ? await tx.journalEntry.findFirst({
-                where: { referenceId: id, referenceType: 'DESEMBOLSO',
-                  lines: { some: { accountCode: '1.3.1', debitAmount: { gt: 0 } } } },
-                select: { id: true },
-              })
-            : null;
-          if (!desembolso) {
-            throw new BadRequestException('El capital, la inicial o la fecha de origen de una operación contabilizada requieren un ajuste contable autorizado.');
+          if (articulo) {
+            const venta = await tx.journalEntry.findFirst({
+              where: { referenceType: 'VENTA_ARTICULO', referenceId: id },
+              include: { lines: true },
+            });
+            if (!venta) {
+              throw new BadRequestException('El precio pactado o la inicial de una venta de artículo contabilizada requieren un ajuste contable autorizado.');
+            }
+            const inicialAnterior = Number(credito.cuotaInicial);
+            const dInicial = inicial - inicialAnterior;
+            const cajaLine = venta.lines?.find(l => l.cajaId) ?? null;
+            let cajaId = cajaLine?.cajaId ?? null;
+            let cuentaCaja = cajaLine?.accountCode ?? null;
+            if (dInicial !== 0 && (!cajaId || !cuentaCaja)) {
+              const caja = await tx.caja.findFirst({
+                where: { activa: true, OR: [
+                  { codigo: 'CAJA-OFICINA' }, { codigo: 'CAJA-PRINCIPAL' }, { tipo: 'PRINCIPAL' },
+                ] },
+                orderBy: { codigo: 'asc' },
+                select: { id: true, codigo: true, tipo: true },
+              });
+              if (!caja) {
+                throw new BadRequestException('No hay una caja activa para registrar el ajuste de la cuota inicial.');
+              }
+              cajaId = caja.id;
+              cuentaCaja = caja.codigo === 'CAJA-BANCO' ? '1.1.2'
+                : String(caja.tipo || '').toUpperCase() === 'RUTA' ? '1.2.1' : '1.1.1';
+            }
+            ajusteVenta = {
+              precioAnterior: precioAnterior ?? Number(credito.monto) + inicialAnterior,
+              precioNuevo: precio ?? Number(credito.monto) + inicialAnterior,
+              inicialAnterior, inicialNueva: inicial, cajaId, cuentaCaja,
+            };
+          } else {
+            const desembolso = ledger && desembolsado && credito.tipoPrestamo === 'EFECTIVO' &&
+              credito.estadoAprobacion === 'APROBADO' && cambios.fechaInicio === undefined
+              ? await tx.journalEntry.findFirst({
+                  where: { referenceId: id, referenceType: 'DESEMBOLSO',
+                    lines: { some: { accountCode: '1.3.1', debitAmount: { gt: 0 } } } },
+                  select: { id: true },
+                })
+              : null;
+            if (!desembolso) {
+              throw new BadRequestException('El capital, el precio pactado o la inicial de una operación contabilizada requieren un ajuste contable autorizado.');
+            }
+            ajusteCartera = { desembolsoId: desembolso.id, diferenciaCapital: monto - Number(credito.monto) };
           }
-          ajusteCartera = { desembolsoId: desembolso.id, diferenciaCapital: monto - Number(credito.monto) };
         }
+      }
+      let cambioArticulo: {
+        productoAnteriorId: string | null; productoNuevoId: string;
+        nombreAnterior: string | null; nombreNuevo: string;
+        unidades: number; costoAnterior: number; costoNuevo: number;
+      } | null = null;
+      if (articulo && cambios.productoId !== undefined && cambios.productoId !== credito.productoId) {
+        const unidades = unidadesDeJson(credito.cantidadProducto);
+        const nuevo = await tx.producto.findFirst({
+          where: { id: cambios.productoId, activo: true, eliminadoEn: null },
+          select: { id: true, nombre: true, costo: true, stock: true },
+        });
+        if (!nuevo) {
+          throw new BadRequestException('El artículo indicado no existe o no está disponible.');
+        }
+        const anterior = credito.productoId
+          ? await tx.producto.findUnique({
+              where: { id: credito.productoId },
+              select: { nombre: true },
+            })
+          : null;
+        if (Number(nuevo.stock) < unidades) {
+          throw new BadRequestException(`Stock insuficiente: se necesitan ${unidades} unidades de este producto.`);
+        }
+        cambioArticulo = {
+          productoAnteriorId: credito.productoId,
+          productoNuevoId: nuevo.id,
+          nombreAnterior: anterior?.nombre ?? null,
+          nombreNuevo: nuevo.nombre,
+          unidades,
+          costoAnterior: Number(credito.costoArticulo ?? 0),
+          costoNuevo: Number(nuevo.costo) * unidades,
+        };
       }
       const revisionPendiente = await tx.aprobacion.findFirst({
         where: {
@@ -107,23 +215,81 @@ export async function editarPlanAdministrativo(
         ...c, monto: Number(c.monto), montoCapital: Number(c.montoCapital),
         montoInteres: Number(c.montoInteres), montoPagado: Number(c.montoPagado),
         montoInteresMora: Number(c.montoInteresMora), detalles: c._count.detallesPago,
+        pagos: {
+          capital: c.detallesPago.reduce((s, d) => s + Number(d.montoCapital), 0),
+          interes: c.detallesPago.reduce((s, d) => s + Number(d.montoInteres), 0),
+          mora: c.detallesPago.reduce((s, d) => s + Number(d.montoInteresMora), 0),
+          monto: c.detallesPago.reduce((s, d) => s + Number(d.monto), 0),
+        },
       }));
-      const plan = proyectarCuotasRestantes(cuotas, {
-        capital: Number(credito.monto), interes: Number(credito.interesTotal),
-        saldo: Number(credito.saldoPendiente), condonado: Number(credito.interesCondonado),
+      // Corrección directa de la obligación: las cuotas corregidas se
+      // conservan íntegras (mismo id y relaciones) y los totales del crédito
+      // se derivan de ellas. Los pagos recibidos no se tocan.
+      const { cuotas: cuotasCorregidas, excedentes } = correcciones.length
+        ? aplicarCorreccionesCuotas(cuotas as CuotaCorreccion[], correcciones)
+        : { cuotas: cuotas as unknown as CuotaCorregida[], excedentes: [] };
+      const deltaCapital = correcciones.length
+        ? cuotasCorregidas.reduce((s, c) => s + c.montoCapital - c.antes.montoCapital, 0) : 0;
+      const deltaInteres = correcciones.length
+        ? cuotasCorregidas.reduce((s, c) => s + c.montoInteres - c.antes.montoInteres, 0) : 0;
+      const deltaObligacion = correcciones.length
+        ? cuotasCorregidas.reduce((s, c) => s + c.monto - c.antes.monto, 0) : 0;
+      const montoEfectivo = correcciones.length ? Number(credito.monto) + deltaCapital : monto;
+      const interesTotalEfectivo = correcciones.length ? Number(credito.interesTotal) + deltaInteres : interesTotal;
+      const precioEfectivo = articulo && !editaPrecio && credito.precioVentaArticulo !== null
+        ? Number(credito.precioVentaArticulo) + deltaCapital
+        : precio;
+      const idsProtegidos = new Set(correcciones.map(c => c.cuotaId));
+      const plan = proyectarCuotasRestantes(cuotasCorregidas, {
+        capital: Number(credito.monto) + deltaCapital,
+        interes: Number(credito.interesTotal) + deltaInteres,
+        // El saldo base son las obligaciones pendientes tras la corrección:
+        // el cambio de importe más el excedente que quedó sin obligación.
+        saldo: Number(credito.saldoPendiente) + deltaObligacion +
+          excedentes.reduce((s, e) => s + e.monto, 0),
+        condonado: Number(credito.interesCondonado),
       }, {
-        capital: monto, interes: interesTotal, frecuencia, cantidad: calculado.cantidad,
+        capital: montoEfectivo, interes: interesTotalEfectivo, frecuencia, cantidad: calculado.cantidad,
         cambiaFrecuencia: frecuencia !== credito.frecuenciaPago,
         primeraFutura: nuevaPrimera ?? (cambios.fechaInicio ? calculado.cuotas[0]?.fechaVencimiento : undefined),
-      }, hoy);
+      }, hoy, {
+        idsProtegidos,
+        permitirLiquidar: correcciones.length > 0,
+      });
       if (plan.conservadas.length && (cambios.fechaInicio !== undefined || primerCobro)) {
         throw new BadRequestException('El inicio y el primer cobro tienen historial. Puede programar la primera cuota futura sin cambiar esas fechas.');
       }
-      const { conservadas, futuras, saldo } = plan;
+      const { conservadas, futuras } = plan;
+      const nuevas = [...conservadas, ...futuras] as unknown as CuotaCorreccion[];
+      // Las cuotas futuras aún no tienen fila: se les agregan los campos del
+      // motor para que la distribución del excedente las pueda tocar; sus
+      // ids reales se resuelven después de persistirlas.
+      for (const c of nuevas) {
+        if ((c as { pagos?: unknown }).pagos === undefined) {
+          Object.assign(c, {
+            id: `futura-${c.numeroCuota}`,
+            fechaVencimientoProrroga: null, fechaPago: null, extensionId: null,
+            detalles: 0, pagos: { capital: 0, interes: 0, mora: 0, monto: 0 },
+          });
+        }
+      }
+      if (excedentes.length && !cambios.tratamientoExcedente) {
+        throw new BadRequestException('La corrección genera un excedente a favor del cliente: indique su tratamiento.');
+      }
+      const excedenteResult: ResultadoExcedente = excedentes.length
+        ? distribuirExcedente(nuevas, excedentes, cambios.tratamientoExcedente!, hoy)
+        : { cuotasTocadas: new Set<number>(), aplicaciones: [], remanentes: [], interesCondonadoAdicional: 0 };
+      // El dinero del excedente ya estaba recibido: aplicarlo a cuotas
+      // reduce la obligación pendiente; lo que queda sin aplicar es saldo
+      // a favor del cliente (pasivo propio), no deuda suya.
+      const excedenteAplicado = excedenteResult.aplicaciones.reduce((s, a) => s + a.monto, 0);
+      const remanenteTotal = excedenteResult.remanentes.reduce((s, r) => s + r.monto, 0);
+      const saldoFinal = Math.max(0, plan.saldo - excedenteAplicado - excedenteResult.interesCondonadoAdicional);
       const fechaPrimerCobro = conservadas.length > 0 ? credito.fechaPrimerCobro
-        : futuras[0].fechaVencimiento;
-      const nuevas = [...conservadas, ...futuras];
-      const estado = estadoDePlanEditado(credito.estado, conservadas, hoy);
+        : futuras[0]?.fechaVencimiento;
+      const estado = saldoFinal <= 0 && nuevas.every(c => c.estado === EstadoCuota.PAGADA)
+        ? EstadoPrestamo.PAGADO
+        : estadoDePlanEditado(credito.estado, conservadas, hoy);
       const tabla = (filas: typeof nuevas) => filas.map(c => ({
         numeroCuota: c.numeroCuota, monto: c.monto, montoCapital: c.montoCapital, montoInteres: c.montoInteres,
         montoPagado: c.montoPagado, fechaVencimiento: c.fechaVencimiento,
@@ -134,42 +300,154 @@ export async function editarPlanAdministrativo(
         precio: precioAnterior, interes: Number(credito.interesTotal), saldo: Number(credito.saldoPendiente),
         notas: credito.notas, estado: credito.estado, plazo: credito.plazoMeses, frecuencia: credito.frecuenciaPago,
         tasa: Number(credito.tasaInteres), tipo: credito.tipoAmortizacion, fechaInicio: credito.fechaInicio,
-        fechaPrimerCobro: credito.fechaPrimerCobro, cuotas: tabla(cuotas),
+        fechaPrimerCobro: credito.fechaPrimerCobro, productoId: credito.productoId,
+        costoArticulo: credito.costoArticulo === null ? null : Number(credito.costoArticulo),
+        cuotas: tabla(cuotas),
       };
       const despues = {
-        monto, inicial, precio, interes: interesTotal, saldo, notas: cambios.notas ?? credito.notas, estado,
+        monto: montoEfectivo, inicial, precio: precioEfectivo, interes: interesTotalEfectivo, saldo: saldoFinal, notas: cambios.notas ?? credito.notas, estado,
         plazo: cambios.plazoMeses ?? credito.plazoMeses, frecuencia, tasa: cambios.tasaInteres ?? Number(credito.tasaInteres),
         tipo: cambios.tipoAmortizacion ?? credito.tipoAmortizacion,
-        fechaInicio: inicio, fechaPrimerCobro, cuotas: tabla(nuevas),
+        fechaInicio: inicio, fechaPrimerCobro,
+        productoId: cambioArticulo?.productoNuevoId ?? credito.productoId,
+        costoArticulo: cambioArticulo ? cambioArticulo.costoNuevo
+          : credito.costoArticulo === null ? null : Number(credito.costoArticulo),
+        cuotas: tabla(nuevas),
       };
-      const huella = huellaSnapshot({ id, version: credito.version, antes, despues, ajusteCartera,
+      const correccionesInfo = correcciones.length
+        ? cuotasCorregidas
+          .filter(c => c.monto !== c.antes.monto || c.montoCapital !== c.antes.montoCapital ||
+            c.montoInteres !== c.antes.montoInteres || c.montoInteresMora !== c.antes.montoInteresMora ||
+            c.montoPagado !== c.antes.montoPagado)
+          .map(c => ({
+            cuotaId: c.id, numeroCuota: c.numeroCuota, antes: c.antes,
+            despues: {
+              monto: c.monto, montoCapital: c.montoCapital, montoInteres: c.montoInteres,
+              montoInteresMora: c.montoInteresMora, montoPagado: c.montoPagado,
+            },
+          }))
+        : [];
+      const excedenteInfo = {
+        total: excedentes.reduce((s, e) => s + e.monto, 0),
+        tratamiento: cambios.tratamientoExcedente ?? null,
+        aplicaciones: excedenteResult.aplicaciones,
+        remanentes: excedenteResult.remanentes,
+        interesCondonadoAdicional: excedenteResult.interesCondonadoAdicional,
+        saldoAFavor: remanenteTotal,
+      };
+      // La corrección de obligación solo genera ajuste contable cuando el
+      // crédito ya está contabilizado (asiento, movimiento o desembolsado).
+      // Sin correcciones no hay nada que consultar ni ajustar.
+      const desembolsado = !credito.cargaHistoricaEn &&
+        (credito.estado === EstadoPrestamo.ACTIVO || credito.estado === EstadoPrestamo.EN_MORA);
+      let contabilizado = false;
+      if (correcciones.length) {
+        const asientoPrevia = await tx.journalEntry.findFirst({
+          where: { referenceId: id }, select: { id: true },
+        });
+        const movimientoPrevio = await tx.transaccion.findFirst({
+          where: { referenciaId: id }, select: { id: true },
+        });
+        contabilizado = Boolean(asientoPrevia || movimientoPrevio || desembolsado);
+      }
+      let ajusteCorreccion: {
+        tipo: 'EFECTIVO' | 'ARTICULO';
+        diferenciaCapital: number;
+        precioAnterior: number | null;
+        precioNuevo: number | null;
+      } | null = null;
+      if (correcciones.length && contabilizado &&
+          (deltaCapital !== 0 || (articulo && precioEfectivo !== precioAnterior))) {
+        if (articulo) {
+          if (precioEfectivo !== precioAnterior) {
+            const venta = await tx.journalEntry.findFirst({
+              where: { referenceType: 'VENTA_ARTICULO', referenceId: id },
+              select: { id: true },
+            });
+            if (!venta) {
+              throw new BadRequestException('La corrección del capital de una venta de artículo contabilizada requiere un ajuste contable autorizado.');
+            }
+            ajusteCorreccion = {
+              tipo: 'ARTICULO', diferenciaCapital: deltaCapital,
+              precioAnterior, precioNuevo: precioEfectivo,
+            };
+          }
+        } else if (deltaCapital !== 0) {
+          const desembolso = await tx.journalEntry.findFirst({
+            where: { referenceId: id, referenceType: 'DESEMBOLSO',
+              lines: { some: { accountCode: '1.3.1', debitAmount: { gt: 0 } } } },
+            select: { id: true },
+          });
+          if (!desembolso) {
+            throw new BadRequestException('La corrección del capital de una operación contabilizada requiere un ajuste contable autorizado.');
+          }
+          ajusteCorreccion = {
+            tipo: 'EFECTIVO', diferenciaCapital: deltaCapital,
+            precioAnterior: null, precioNuevo: null,
+          };
+        }
+      }
+      const huella = huellaSnapshot({ id, version: credito.version, antes, despues, ajusteCartera, ajusteVenta, cambioArticulo, ajusteCorreccion,
+        correccionesCuotas: correccionesInfo, excedente: excedenteInfo,
         totalesPagados: [credito.totalPagado, credito.capitalPagado, credito.interesPagado, credito.interesMoraPagado],
         cuotas: cuotas.map(c => [c.id, c.detalles, c.estado, c.fechaPago, c.extensionId, c.montoInteresMora]),
       });
       const resultado = {
-        huella, interesTotal, totalFinal: monto + interesTotal - Number(credito.interesCondonado),
-        ajusteCartera,
+        huella, interesTotal: interesTotalEfectivo,
+        totalFinal: montoEfectivo + interesTotalEfectivo - Number(credito.interesCondonado) - excedenteResult.interesCondonadoAdicional,
+        ajusteCartera, ajusteVenta, cambioArticulo, ajusteCorreccion,
         estadoPropuesto: estado,
         cuotaProyectada: futuras[0]?.monto ?? null, plazoInteresMeses: calculado.plazoInteresMeses,
-        cuotas: despues.cuotas, cuotasConservadas: conservadas.length, saldoPendiente: saldo,
+        cuotas: despues.cuotas, cuotasConservadas: conservadas.length, saldoPendiente: saldoFinal,
+        correccionesCuotas: correccionesInfo, excedente: excedenteInfo,
       };
       if (!confirmar) return resultado;
       if (confirmar.huella !== huella) {
         throw new ConflictException('El crédito cambió después de la simulación. Revise el nuevo plan antes de guardar.');
       }
-      if (ajusteCartera && (!confirmar.autorizaAjusteCartera || confirmar.tipoCambio !== 'CORRECCION')) {
+      const requiereAutorizacion = Boolean(
+        ajusteCartera || ajusteVenta || cambioArticulo || ajusteCorreccion ||
+        correccionesInfo.length > 0 || excedenteInfo.total > 0,
+      );
+      if (requiereAutorizacion && (!confirmar.autorizaAjusteCartera || confirmar.tipoCambio !== 'CORRECCION')) {
         throw new BadRequestException('Autorice el ajuste de cartera como corrección de datos antes de guardar.');
       }
-      await guardarCuotasFuturas(tx, id, cuotas.slice(conservadas.length), futuras);
+      await guardarCuotasFuturas(tx, id, cuotasCorregidas.slice(conservadas.length), futuras);
+      // Las cuotas conservadas corregidas o tocadas por el excedente se
+      // actualizan aquí: `guardarCuotasFuturas` solo escribe la zona futura.
+      const numerosTocados = excedenteResult.cuotasTocadas;
+      const idsCorregidas = new Set(correcciones.map(c => c.cuotaId));
+      for (const c of conservadas) {
+        if (!numerosTocados.has(c.numeroCuota) && !idsCorregidas.has(c.id)) continue;
+        await tx.cuota.update({
+          where: { id: c.id, prestamoId: id },
+          data: {
+            monto: c.monto, montoCapital: c.montoCapital, montoInteres: c.montoInteres,
+            montoInteresMora: c.montoInteresMora, montoPagado: c.montoPagado, estado: c.estado,
+          },
+        });
+      }
       await tx.prestamo.update({
         where: { id, version: credito.version, eliminadoEn: null },
         data: {
-          monto, cuotaInicial: editaPrecio ? inicial : undefined, precioVentaArticulo: editaPrecio ? precio : undefined,
-          margenArticulo: editaPrecio && precio !== null && credito.costoArticulo !== null ? precio - Number(credito.costoArticulo) : undefined,
-          saldoPendiente: saldo, interesTotal, tasaInteres: cambios.tasaInteres, tipoAmortizacion: cambios.tipoAmortizacion,
+          monto: montoEfectivo,
+          cuotaInicial: editaPrecio ? inicial : undefined,
+          precioVentaArticulo: editaPrecio ? precio
+            : correcciones.length && articulo && precioEfectivo !== precioAnterior ? precioEfectivo : undefined,
+          margenArticulo: cambioArticulo && precio !== null ? precio - cambioArticulo.costoNuevo
+            : editaPrecio && precio !== null && credito.costoArticulo !== null ? precio - Number(credito.costoArticulo)
+            : correcciones.length && articulo && precioEfectivo !== null && credito.costoArticulo !== null
+              ? precioEfectivo - Number(credito.costoArticulo) : undefined,
+          saldoPendiente: saldoFinal, interesTotal: interesTotalEfectivo,
+          interesCondonado: excedenteResult.interesCondonadoAdicional > 0
+            ? Number(credito.interesCondonado) + excedenteResult.interesCondonadoAdicional : undefined,
+          tasaInteres: cambios.tasaInteres, tipoAmortizacion: cambios.tipoAmortizacion,
           plazoMeses: cambios.plazoMeses !== undefined ? Math.max(1, Math.round(cambios.plazoMeses)) : undefined,
-          cantidadCuotas: calculado.cantidad, frecuenciaPago: frecuencia, fechaInicio: inicio, fechaPrimerCobro,
-          fechaFin: futuras.at(-1)?.fechaVencimiento, estado, notas: cambios.notas,
+          cantidadCuotas: correcciones.length ? nuevas.length : calculado.cantidad,
+          frecuenciaPago: frecuencia, fechaInicio: inicio, fechaPrimerCobro,
+          fechaFin: nuevas.at(-1)?.fechaVencimiento ?? credito.fechaFin, estado, notas: cambios.notas,
+          productoId: cambioArticulo?.productoNuevoId,
+          costoArticulo: cambioArticulo ? cambioArticulo.costoNuevo : undefined,
           version: { increment: 1 }, estadoSincronizacion: 'PENDIENTE',
         },
       });
@@ -181,11 +459,203 @@ export async function editarPlanAdministrativo(
             createdBy: actor.id,
           }, tx)
         : null;
+      const dInicialVenta = ajusteVenta ? ajusteVenta.inicialNueva - ajusteVenta.inicialAnterior : 0;
+      if (ajusteVenta && dInicialVenta !== 0) {
+        if (!ajusteVenta.cajaId || !generarNumero) {
+          throw new BadRequestException('No se pudo resolver la caja del ajuste de la cuota inicial.');
+        }
+        await tx.transaccion.create({ data: {
+          numeroTransaccion: generarNumero('AJS'),
+          cajaId: ajusteVenta.cajaId,
+          tipo: dInicialVenta > 0 ? TipoTransaccion.INGRESO : TipoTransaccion.EGRESO,
+          monto: Math.abs(dInicialVenta),
+          descripcion: `Ajuste de cuota inicial por corrección — crédito artículo #${credito.numeroPrestamo}`,
+          creadoPorId: actor.id,
+          tipoReferencia: 'AJUSTE_CUOTA_INICIAL',
+          referenciaId: id,
+        } });
+      }
+      const asientoVentaAjuste = ajusteVenta && ledger?.registrarAjusteVentaArticulo
+        ? await ledger.registrarAjusteVentaArticulo({
+            prestamoId: id,
+            precioAnterior: ajusteVenta.precioAnterior,
+            precioNuevo: ajusteVenta.precioNuevo,
+            inicialAnterior: ajusteVenta.inicialAnterior,
+            inicialNueva: ajusteVenta.inicialNueva,
+            cajaId: ajusteVenta.cajaId ?? undefined,
+            cuentaCaja: ajusteVenta.cuentaCaja ?? undefined,
+            createdBy: actor.id,
+          }, tx)
+        : null;
+      let asientoCostoAjuste = null;
+      if (cambioArticulo) {
+        if (!credito.cargaHistoricaEn) {
+          const movido = await tx.producto.updateMany({
+            where: { id: cambioArticulo.productoNuevoId, stock: { gte: cambioArticulo.unidades } },
+            data: { stock: { decrement: cambioArticulo.unidades } },
+          });
+          if (movido.count !== 1) {
+            throw new BadRequestException('Stock insuficiente: el artículo de reemplazo no tiene unidades disponibles.');
+          }
+          if (cambioArticulo.productoAnteriorId &&
+              cambioArticulo.productoAnteriorId !== cambioArticulo.productoNuevoId) {
+            await tx.producto.update({
+              where: { id: cambioArticulo.productoAnteriorId },
+              data: { stock: { increment: cambioArticulo.unidades } },
+            });
+          }
+        }
+        const ventaContabilizada = await tx.journalEntry.findFirst({
+          where: { referenceType: 'VENTA_ARTICULO', referenceId: id },
+          select: { id: true },
+        });
+        asientoCostoAjuste = ventaContabilizada && ledger?.registrarAjusteCostoArticulo
+          ? await ledger.registrarAjusteCostoArticulo({
+              prestamoId: id,
+              costoAnterior: cambioArticulo.costoAnterior,
+              costoNuevo: cambioArticulo.costoNuevo,
+              createdBy: actor.id,
+            }, tx)
+          : null;
+      }
+      // Ajuste contable de la corrección de obligación: capital por el
+      // mecanismo de cartera (EFECTIVO) o de venta (ARTICULO), según la
+      // naturaleza del crédito. El interés no se reconoce hasta cobrarse.
+      let asientoCorreccion = null;
+      if (ajusteCorreccion && ledger) {
+        if (ajusteCorreccion.tipo === 'EFECTIVO' && ajusteCorreccion.diferenciaCapital !== 0) {
+          asientoCorreccion = await ledger.registrarAjusteCartera({
+            prestamoId: id,
+            montoDiferencia: ajusteCorreccion.diferenciaCapital,
+            createdBy: actor.id,
+          }, tx);
+        } else if (ajusteCorreccion.tipo === 'ARTICULO' &&
+            ajusteCorreccion.precioNuevo !== null && ajusteCorreccion.precioAnterior !== null) {
+          asientoCorreccion = await ledger.registrarAjusteVentaArticulo({
+            prestamoId: id,
+            precioAnterior: ajusteCorreccion.precioAnterior,
+            precioNuevo: ajusteCorreccion.precioNuevo,
+            inicialAnterior: Number(credito.cuotaInicial),
+            inicialNueva: Number(credito.cuotaInicial),
+            createdBy: actor.id,
+          }, tx);
+        }
+      }
+      // Excedente: redistribución sin asiento (mismo dinero re-designado),
+      // saldo a favor como pasivo 2.4, devolución como salida de caja.
+      let transaccionDevolucion = null;
+      let asientoExcedente = null;
+      const esDevolucion = cambios.tratamientoExcedente === 'DEVOLUCION';
+      if (remanenteTotal > 0) {
+        const capEx = excedenteResult.remanentes.reduce((s, r) => s + r.montoCapital, 0);
+        const intEx = excedenteResult.remanentes.reduce((s, r) => s + r.montoInteres, 0);
+        const morEx = excedenteResult.remanentes.reduce((s, r) => s + r.montoInteresMora, 0);
+        if (esDevolucion) {
+          // La devolución solo se registra cuando el dinero sale de verdad:
+          // movimiento EGRESO en la caja que recibió el pago original.
+          const pagosOrigen = await tx.detallePago.findMany({
+            where: { cuotaId: { in: excedenteResult.remanentes.map(r => r.origenCuotaId) } },
+            select: { pago: { select: { numeroPago: true } } },
+          });
+          const numerosPago = pagosOrigen.map(d => d.pago.numeroPago);
+          const trxOrigen = numerosPago.length
+            ? await tx.transaccion.findFirst({
+                where: { tipoReferencia: 'PAGO', referenciaId: { in: numerosPago }, tipo: TipoTransaccion.INGRESO },
+                orderBy: { creadoEn: 'desc' }, select: { cajaId: true },
+              })
+            : null;
+          let cajaId = trxOrigen?.cajaId ?? null;
+          let cuentaCaja: string | null = null;
+          if (!cajaId) {
+            const caja = await tx.caja.findFirst({
+              where: { activa: true, OR: [
+                { codigo: 'CAJA-OFICINA' }, { codigo: 'CAJA-PRINCIPAL' }, { tipo: 'PRINCIPAL' },
+              ] },
+              orderBy: { codigo: 'asc' },
+              select: { id: true, codigo: true, tipo: true },
+            });
+            if (!caja) {
+              throw new BadRequestException('No hay una caja activa para registrar la devolución del excedente.');
+            }
+            cajaId = caja.id;
+            cuentaCaja = caja.codigo === 'CAJA-BANCO' ? '1.1.2'
+              : String(caja.tipo || '').toUpperCase() === 'RUTA' ? '1.2.1' : '1.1.1';
+          } else {
+            const caja = await tx.caja.findUnique({ where: { id: cajaId }, select: { codigo: true, tipo: true } });
+            cuentaCaja = caja?.codigo === 'CAJA-BANCO' ? '1.1.2'
+              : String(caja?.tipo || '').toUpperCase() === 'RUTA' ? '1.2.1' : '1.1.1';
+          }
+          if (!generarNumero) {
+            throw new BadRequestException('No se pudo numerar la devolución del excedente.');
+          }
+          transaccionDevolucion = await tx.transaccion.create({ data: {
+            numeroTransaccion: generarNumero('DEV'),
+            cajaId,
+            tipo: TipoTransaccion.EGRESO,
+            monto: remanenteTotal,
+            descripcion: `Devolución de excedente por corrección de obligación — crédito #${credito.numeroPrestamo}`,
+            creadoPorId: actor.id,
+            tipoReferencia: 'DEVOLUCION_EXCEDENTE',
+            referenciaId: id,
+          } });
+          if (contabilizado && ledger?.registrarExcedenteCuota) {
+            asientoExcedente = await ledger.registrarExcedenteCuota({
+              prestamoId: id, capital: capEx, interes: intEx, mora: morEx,
+              contrapartida: { cuentaCaja: cuentaCaja!, cajaId },
+              createdBy: actor.id,
+            }, tx);
+          }
+        } else if (contabilizado && ledger?.registrarExcedenteCuota) {
+          asientoExcedente = await ledger.registrarExcedenteCuota({
+            prestamoId: id, capital: capEx, interes: intEx, mora: morEx,
+            contrapartida: 'SALDO_FAVOR',
+            createdBy: actor.id,
+          }, tx);
+        }
+      }
+      // Trazabilidad de cada aplicación y de cada remanente en ajustes_cuota.
+      const ajustesCuotaIds: string[] = [];
+      if (excedenteResult.aplicaciones.length || excedenteResult.remanentes.length) {
+        const cuotasPorNumero = new Map(
+          (await tx.cuota.findMany({ where: { prestamoId: id }, select: { id: true, numeroCuota: true } }))
+            .map(c => [c.numeroCuota, c.id]),
+        );
+        for (const app of excedenteResult.aplicaciones) {
+          const destinoId = cuotasPorNumero.get(app.numeroCuota);
+          if (!destinoId) throw new ConflictException('La cuota destino del excedente no existe.');
+          const fila = await tx.ajusteCuota.create({ data: {
+            prestamoId: id, cuotaOrigenId: app.origenCuotaId, cuotaDestinoId: destinoId,
+            monto: app.monto, montoCapital: app.montoCapital,
+            montoInteres: app.montoInteres, montoInteresMora: app.montoInteresMora,
+            tratamiento: app.tratamiento, creadoPorId: actor.id,
+          } });
+          ajustesCuotaIds.push(fila.id);
+        }
+        for (const rem of excedenteResult.remanentes) {
+          const fila = await tx.ajusteCuota.create({ data: {
+            prestamoId: id, cuotaOrigenId: rem.origenCuotaId,
+            monto: rem.monto, montoCapital: rem.montoCapital,
+            montoInteres: rem.montoInteres, montoInteresMora: rem.montoInteresMora,
+            tratamiento: esDevolucion ? 'DEVOLUCION' : 'SALDO_FAVOR',
+            journalEntryId: asientoExcedente?.id ?? null,
+            transaccionId: transaccionDevolucion?.id ?? null,
+            creadoPorId: actor.id,
+          } });
+          ajustesCuotaIds.push(fila.id);
+        }
+      }
       await tx.registroAuditoria.create({ data: {
         usuarioId: actor.id, rolUsuario: actor.rol, accion: 'EDITAR_PLAN_ADMINISTRATIVO',
         entidad: 'Prestamo', entidadId: id, valoresAnteriores: json(antes), valoresNuevos: json(despues),
         cambios: { motivo: confirmar.motivo, tipoCambio: confirmar.tipoCambio, cuotasConservadas: conservadas.length,
-          ajusteCartera, asientoAjusteId: asientoAjuste?.id ?? null },
+          ajusteCartera, ajusteVenta, cambioArticulo, ajusteCorreccion,
+          correccionesCuotas: correccionesInfo, excedente: excedenteInfo,
+          ajustesCuotaIds, transaccionDevolucionId: transaccionDevolucion?.id ?? null,
+          asientoAjusteId: asientoAjuste?.id ?? null,
+          asientoVentaAjusteId: asientoVentaAjuste?.id ?? null,
+          asientoCostoAjusteId: asientoCostoAjuste?.id ?? null,
+          asientoCorreccionId: asientoCorreccion?.id ?? null,
+          asientoExcedenteId: asientoExcedente?.id ?? null },
       } });
       return resultado;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });

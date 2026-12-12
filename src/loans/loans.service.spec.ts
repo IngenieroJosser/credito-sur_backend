@@ -1,4 +1,8 @@
-import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
 import {
   EstadoAprobacion,
   FrecuenciaPago,
@@ -11,6 +15,7 @@ import {
 import { TipoPrestamoDto } from './dto/create-loan.dto';
 import { ArgsDePrismaEnMock } from '../common/testing/prisma-mock.types';
 import { LoansService } from './loans.service';
+import * as ContratoArticulo from '../templates/exports/contrato-credito-articulo.template';
 import type { NotificacionesService } from '../notificaciones/notificaciones.service';
 import type { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
 import type { AuditService } from '../audit/audit.service';
@@ -879,6 +884,49 @@ describe('LoansService accounting impact for approved loans', () => {
     );
   });
 
+  it('fecha el desembolso en efectivo con la fechaInicio del crédito', async () => {
+    const prisma = {
+      usuario: {
+        findUnique: jest.fn().mockResolvedValue({ rol: RolUsuario.ADMIN }),
+      },
+      ruta: { findFirst: jest.fn().mockResolvedValue(null) },
+      caja: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'caja-oficina',
+          tipo: 'PRINCIPAL',
+          codigo: 'CAJA-OFICINA',
+          saldoActual: 500000,
+        }),
+      },
+      transaccion: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        count: jest.fn().mockResolvedValue(0),
+        create: jest.fn().mockResolvedValue({ id: 'trx-fecha-1' }),
+      },
+    };
+    const fechaInicio = new Date('2026-01-10T00:00:00-05:00');
+
+    await makeService(prisma).registrarImpactoContablePrestamoAprobado({
+      id: 'prestamo-fecha-2',
+      numeroPrestamo: 'PRES-F2',
+      clienteId: 'cliente-1',
+      tipoPrestamo: 'EFECTIVO',
+      monto: 100000,
+      creadoPorId: 'admin-1',
+      fechaInicio,
+    });
+
+    expect(prisma.transaccion.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          tipo: TipoTransaccion.EGRESO,
+          tipoReferencia: 'PRESTAMO',
+          fechaTransaccion: fechaInicio,
+        }),
+      }),
+    );
+  });
+
   it('registra desembolso contable desde caja de ruta cuando el préstamo en efectivo lo hace un cobrador', async () => {
     const prisma = {
       usuario: {
@@ -971,6 +1019,7 @@ describe('LoansService accounting impact for approved loans', () => {
       precioVentaArticulo: 100000,
       costoArticulo: 65000,
       creadoPorId: 'admin-1',
+      fechaInicio: new Date('2026-01-15T00:00:00-05:00'),
     });
 
     expect(prisma.transaccion.create).toHaveBeenCalledWith(
@@ -980,6 +1029,9 @@ describe('LoansService accounting impact for approved loans', () => {
           monto: 20000,
           tipoReferencia: 'CUOTA_INICIAL',
           referenciaId: 'prestamo-art-1',
+          // La cuota inicial se cobra el día del desembolso (fechaInicio),
+          // no el día en que el sistema registró la operación.
+          fechaTransaccion: new Date('2026-01-15T00:00:00-05:00'),
         }),
       }),
     );
@@ -2082,40 +2134,71 @@ describe('LoansService accounting impact for approved loans', () => {
         cuotaProyectada: 190500,
         plazoInteresMeses: 1.5,
       });
-      expect(plan.cuotas[0].fechaVencimiento.toISOString().slice(0, 10)).toBe('2026-08-08');
+      expect(plan.cuotas[0].fechaVencimiento.toISOString().slice(0, 10)).toBe(
+        '2026-08-08',
+      );
       expect(prisma.prestamo.update).not.toHaveBeenCalled();
 
       await service.updateLoan(credito.id, cambios, 'admin-1');
 
       expect(prisma.cuota.createMany).toHaveBeenCalledWith({
-        data: plan.cuotas.map((cuota) => ({ ...cuota, prestamoId: credito.id })),
+        data: plan.cuotas.map((cuota) => ({
+          ...cuota,
+          prestamoId: credito.id,
+        })),
       });
-      expect(prisma.prestamo.update).toHaveBeenCalledWith(expect.objectContaining({
-        where: { id: credito.id, version: 4, eliminadoEn: null },
-        data: expect.objectContaining({ interesTotal: 243000, saldoPendiente: 1143000 }),
-      }));
-      expect(prisma.prestamo.update.mock.calls[0][0].data).not.toHaveProperty('estado');
+      expect(prisma.prestamo.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: credito.id, version: 4, eliminadoEn: null },
+          data: expect.objectContaining({
+            interesTotal: 243000,
+            saldoPendiente: 1143000,
+          }),
+        }),
+      );
+      expect(prisma.prestamo.update.mock.calls[0][0].data).not.toHaveProperty(
+        'estado',
+      );
     });
 
     it('al elegir dos meses explícitos los conserva al guardar, reabrir y volver a editar', async () => {
       const { prisma, service } = fixture();
       const cambios = { plazoMeses: 2, version: 4 };
       const antes = await service.getLoanById(credito.id);
-      expect(antes).toMatchObject({ plazoMeses: 2, plazoInteresMeses: 1.5, interesTotal: 270000 });
+      expect(antes).toMatchObject({
+        plazoMeses: 2,
+        plazoInteresMeses: 1.5,
+        interesTotal: 270000,
+      });
 
       const plan = await service.simularEdicion(credito.id, cambios);
       expect(plan).toMatchObject({
-        plazoInteresMeses: 2, interesTotal: 360000, cuotaProyectada: 210000,
+        plazoInteresMeses: 2,
+        interesTotal: 360000,
+        cuotaProyectada: 210000,
       });
       await service.updateLoan(credito.id, cambios, 'admin-1');
       const guardado = prisma.prestamo.update.mock.calls[0][0].data;
-      expect(guardado).toMatchObject({ plazoMeses: 2, interesTotal: 360000, saldoPendiente: 1260000 });
-      prisma.prestamo.findFirst.mockResolvedValue({ ...credito, ...guardado, version: 5 });
+      expect(guardado).toMatchObject({
+        plazoMeses: 2,
+        interesTotal: 360000,
+        saldoPendiente: 1260000,
+      });
+      prisma.prestamo.findFirst.mockResolvedValue({
+        ...credito,
+        ...guardado,
+        version: 5,
+      });
 
       const reabierto = await service.getLoanById(credito.id);
-      expect(reabierto).toMatchObject({ plazoMeses: 2, plazoInteresMeses: 2, interesTotal: 360000 });
-      await expect(service.simularEdicion(credito.id, { tasaInteres: 18, version: 5 }))
-        .resolves.toMatchObject({ plazoInteresMeses: 2, interesTotal: 324000 });
+      expect(reabierto).toMatchObject({
+        plazoMeses: 2,
+        plazoInteresMeses: 2,
+        interesTotal: 360000,
+      });
+      await expect(
+        service.simularEdicion(credito.id, { tasaInteres: 18, version: 5 }),
+      ).resolves.toMatchObject({ plazoInteresMeses: 2, interesTotal: 324000 });
     });
 
     it('cambiar la cantidad de cuotas no cambia por sí solo el plazo del interés pactado', async () => {
@@ -2123,63 +2206,124 @@ describe('LoansService accounting impact for approved loans', () => {
       const cambios = { cantidadCuotas: 5 };
       await service.updateLoan(credito.id, cambios, 'admin-1');
       const guardado = prisma.prestamo.update.mock.calls[0][0].data;
-      expect(guardado).toMatchObject({ cantidadCuotas: 5, interesTotal: 270000 });
-      prisma.prestamo.findFirst.mockResolvedValue({ ...credito, ...guardado, version: 5 });
-      await expect(service.simularEdicion(credito.id, { tasaInteres: 18, version: 5 }))
-        .resolves.toMatchObject({ plazoInteresMeses: 1.5, interesTotal: 243000 });
-    });
-
-    it.each([1.5, 2])('en Amortización la tasa se aplica una sola vez con plazo %s', async (plazoMeses) => {
-      const { prisma, service } = fixture();
-      const cambios = { tipoAmortizacion: TipoAmortizacion.INTERES_PLANO, plazoMeses };
-      const plan = await service.simularEdicion(credito.id, cambios);
-      expect(plan).toMatchObject({ interesTotal: 180000, cuotaProyectada: 180000, plazoInteresMeses: null });
-      await service.updateLoan(credito.id, cambios, 'admin-1');
-      expect(prisma.prestamo.update.mock.calls[0][0].data).toMatchObject({
-        interesTotal: 180000, tipoAmortizacion: TipoAmortizacion.INTERES_PLANO,
+      expect(guardado).toMatchObject({
+        cantidadCuotas: 5,
+        interesTotal: 270000,
+      });
+      prisma.prestamo.findFirst.mockResolvedValue({
+        ...credito,
+        ...guardado,
+        version: 5,
+      });
+      await expect(
+        service.simularEdicion(credito.id, { tasaInteres: 18, version: 5 }),
+      ).resolves.toMatchObject({
+        plazoInteresMeses: 1.5,
+        interesTotal: 243000,
       });
     });
 
+    it.each([1.5, 2])(
+      'en Amortización la tasa se aplica una sola vez con plazo %s',
+      async (plazoMeses) => {
+        const { prisma, service } = fixture();
+        const cambios = {
+          tipoAmortizacion: TipoAmortizacion.INTERES_PLANO,
+          plazoMeses,
+        };
+        const plan = await service.simularEdicion(credito.id, cambios);
+        expect(plan).toMatchObject({
+          interesTotal: 180000,
+          cuotaProyectada: 180000,
+          plazoInteresMeses: null,
+        });
+        await service.updateLoan(credito.id, cambios, 'admin-1');
+        expect(prisma.prestamo.update.mock.calls[0][0].data).toMatchObject({
+          interesTotal: 180000,
+          tipoAmortizacion: TipoAmortizacion.INTERES_PLANO,
+        });
+      },
+    );
+
     it('el crédito de artículo se edita sin generar interés de préstamo', async () => {
       const { prisma, service } = fixture();
-      prisma.prestamo.findFirst.mockResolvedValue({ ...credito, tipoPrestamo: 'ARTICULO' });
+      prisma.prestamo.findFirst.mockResolvedValue({
+        ...credito,
+        tipoPrestamo: 'ARTICULO',
+      });
       const cambios = { monto: 600000, cantidadCuotas: 3 };
       const plan = await service.simularEdicion(credito.id, cambios);
-      expect(plan).toMatchObject({ interesTotal: 0, totalFinal: 600000, cuotaProyectada: 200000 });
+      expect(plan).toMatchObject({
+        interesTotal: 0,
+        totalFinal: 600000,
+        cuotaProyectada: 200000,
+      });
       await service.updateLoan(credito.id, cambios, 'admin-1');
-      expect(prisma.prestamo.update.mock.calls[0][0].data).toMatchObject({ monto: 600000, interesTotal: 0 });
+      expect(prisma.prestamo.update.mock.calls[0][0].data).toMatchObject({
+        monto: 600000,
+        interesTotal: 0,
+      });
     });
 
     it.each([EstadoPrestamo.ACTIVO, EstadoPrestamo.PENDIENTE_APROBACION])(
       'no cambia EN_MORA a %s desde el editor',
       async (estado) => {
         const { prisma, service } = fixture();
-        await expect(service.updateLoan(credito.id, { estado }, 'admin-1')).rejects.toBeInstanceOf(BadRequestException);
+        await expect(
+          service.updateLoan(credito.id, { estado }, 'admin-1'),
+        ).rejects.toBeInstanceOf(BadRequestException);
         expect(prisma.prestamo.update).not.toHaveBeenCalled();
         expect(prisma.cuota.deleteMany).not.toHaveBeenCalled();
       },
     );
 
     it('permite observaciones sin reemplazar cuotas que ya tienen cobros', async () => {
-      const { prisma, service } = fixture([{ estado: EstadoCuota.PARCIAL, montoPagado: 12000 }]);
+      const { prisma, service } = fixture([
+        { estado: EstadoCuota.PARCIAL, montoPagado: 12000 },
+      ]);
       const cambios = { tasaInteres: 18, version: 4 };
-      await expect(service.simularEdicion(credito.id, cambios)).rejects.toBeInstanceOf(BadRequestException);
-      await expect(service.updateLoan(credito.id, cambios, 'admin-1', RolUsuario.ADMIN)).rejects.toBeInstanceOf(BadRequestException);
-      await expect(service.updateLoan(credito.id, { notas: 'No autorizada' }, 'coord-1', RolUsuario.COORDINADOR))
-        .rejects.toBeInstanceOf(ForbiddenException);
-      await expect(service.updateLoan(credito.id, { garantia: 'Cambiar contrato' }, 'admin-1', RolUsuario.SUPER_ADMINISTRADOR))
-        .rejects.toBeInstanceOf(BadRequestException);
-      await service.updateLoan(credito.id, { notas: 'Nota revisada', version: 4 }, 'admin-1', RolUsuario.ADMIN);
+      await expect(
+        service.simularEdicion(credito.id, cambios),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(
+        service.updateLoan(credito.id, cambios, 'admin-1', RolUsuario.ADMIN),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(
+        service.updateLoan(
+          credito.id,
+          { notas: 'No autorizada' },
+          'coord-1',
+          RolUsuario.COORDINADOR,
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(
+        service.updateLoan(
+          credito.id,
+          { garantia: 'Cambiar contrato' },
+          'admin-1',
+          RolUsuario.SUPER_ADMINISTRADOR,
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      await service.updateLoan(
+        credito.id,
+        { notas: 'Nota revisada', version: 4 },
+        'admin-1',
+        RolUsuario.ADMIN,
+      );
       expect(prisma.cuota.deleteMany).not.toHaveBeenCalled();
       expect(prisma.prestamo.update.mock.calls[0][0].data).toEqual({
-        notas: 'Nota revisada', estadoSincronizacion: 'PENDIENTE', version: { increment: 1 },
+        notas: 'Nota revisada',
+        estadoSincronizacion: 'PENDIENTE',
+        version: { increment: 1 },
       });
     });
 
     it('rechaza guardar si cambió una cuota después de leer el calendario', async () => {
       const { prisma, service } = fixture([{ estado: EstadoCuota.PENDIENTE }]);
       prisma.cuota.deleteMany.mockResolvedValueOnce({ count: 0 });
-      await expect(service.updateLoan(credito.id, { tasaInteres: 18 }, 'admin-1')).rejects.toBeInstanceOf(ConflictException);
+      await expect(
+        service.updateLoan(credito.id, { tasaInteres: 18 }, 'admin-1'),
+      ).rejects.toBeInstanceOf(ConflictException);
       expect(prisma.cuota.createMany).not.toHaveBeenCalled();
       expect(prisma.prestamo.update).not.toHaveBeenCalled();
     });
@@ -2856,27 +3000,89 @@ describe('LoansService role scoping', () => {
       prestamo: {
         findMany: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(0),
-        aggregate: jest.fn().mockResolvedValue({ _sum: { monto: 0, saldoPendiente: 0 } }),
+        aggregate: jest
+          .fn()
+          .mockResolvedValue({ _sum: { monto: 0, saldoPendiente: 0 } }),
       },
     };
-    await makeService(prisma).getAllLoans({ tipo: 'EFECTIVO' }, {
-      id: 'vendedor-1',
-      rol: RolUsuario.PUNTO_DE_VENTA,
+    await makeService(prisma).getAllLoans(
+      { tipo: 'EFECTIVO' },
+      {
+        id: 'vendedor-1',
+        rol: RolUsuario.PUNTO_DE_VENTA,
+      },
+    );
+    const where = expect.objectContaining({
+      tipoPrestamo: 'ARTICULO',
+      creadoPorId: 'vendedor-1',
     });
-    const where = expect.objectContaining({ tipoPrestamo: 'ARTICULO', creadoPorId: 'vendedor-1' });
-    expect(prisma.prestamo.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+    expect(prisma.prestamo.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where }),
+    );
     expect(prisma.prestamo.count).toHaveBeenCalledWith({ where });
   });
 
   it('busca el contrato de un vendedor dentro de sus propios créditos de artículo', async () => {
-    const prisma = { prestamo: { findUnique: jest.fn().mockResolvedValue(null) } };
-    await expect(makeService(prisma).generarContrato('credito-ajeno', {
-      id: 'vendedor-1',
-      rol: RolUsuario.PUNTO_DE_VENTA,
-    })).rejects.toMatchObject({ status: 404 });
-    expect(prisma.prestamo.findUnique).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'credito-ajeno', eliminadoEn: null, AND: [{ tipoPrestamo: 'ARTICULO', creadoPorId: 'vendedor-1' }] },
-    }));
+    const prisma = {
+      prestamo: { findUnique: jest.fn().mockResolvedValue(null) },
+    };
+    await expect(
+      makeService(prisma).generarContrato('credito-ajeno', {
+        id: 'vendedor-1',
+        rol: RolUsuario.PUNTO_DE_VENTA,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(prisma.prestamo.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: 'credito-ajeno',
+          eliminadoEn: null,
+          AND: [{ tipoPrestamo: 'ARTICULO', creadoPorId: 'vendedor-1' }],
+        },
+      }),
+    );
+  });
+
+  it('emite el contrato con el precio pactado, no con el precio unitario del catálogo', async () => {
+    const pdf = jest
+      .spyOn(ContratoArticulo, 'generarContratoPDF')
+      .mockResolvedValue({
+        data: Buffer.alloc(0),
+        contentType: 'application/pdf',
+        filename: 'contrato.pdf',
+      });
+    try {
+      const credito = {
+        tipoPrestamo: 'ARTICULO',
+        numeroPrestamo: 'ART-PRUEBA',
+        fechaInicio: new Date('2026-12-10'),
+        frecuenciaPago: 'QUINCENAL',
+        cantidadCuotas: 16,
+        cuotas: [],
+        precioProducto: { precio: 2500000 },
+        precioVentaArticulo: 1680000,
+        cuotaInicial: 240000,
+        monto: 1440000,
+      };
+      const findUnique = jest.fn().mockResolvedValue(credito);
+      const servicio = makeService({ prestamo: { findUnique } });
+      await servicio.generarContrato('credito-prueba');
+      expect(pdf).toHaveBeenCalledWith(
+        expect.objectContaining({
+          precioVentaPactado: 1680000,
+          abonoInicial: 240000,
+          montoFinanciado: 1440000,
+          totalAPagar: 1440000,
+        }),
+      );
+      findUnique.mockResolvedValueOnce({ ...credito, monto: 1680000 });
+      await expect(servicio.generarContrato('credito-prueba')).rejects.toThrow(
+        /no coinciden con el capital registrado/,
+      );
+      expect(pdf).toHaveBeenCalledTimes(1);
+    } finally {
+      pdf.mockRestore();
+    }
   });
 
   it('forces loan list queries from collectors to loans assigned to their routes', async () => {
@@ -3103,6 +3309,42 @@ describe('LoansService role scoping', () => {
     expect(result.estadisticas.montoTotal).toBe(9200000);
     expect(result.estadisticas.montoPendiente).toBe(8852000);
     expect(result.estadisticas.moraTotal).toBe(8452000);
+  });
+
+  it('agrega sobre todos los créditos del filtro y del alcance, no solo la página', async () => {
+    const prisma = {
+      prestamo: {
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(2),
+        aggregate: jest.fn().mockResolvedValue({ _sum: {} }),
+      },
+    };
+    await makeService(prisma).getAllLoans(
+      {
+        frecuencia: 'QUINCENAL',
+        ruta: 'ruta-filtrada',
+        estado: 'PAGADO',
+        search: 'PRES',
+        page: 2,
+        limit: 1,
+      },
+      { id: 'supervisor-1', rol: RolUsuario.SUPERVISOR },
+    );
+    const { where } = prisma.prestamo.findMany.mock.calls[0][0];
+    expect(where).toMatchObject({
+      frecuenciaPago: 'QUINCENAL',
+      rutaId: 'ruta-filtrada',
+      estado: 'PAGADO',
+      ruta: { is: { supervisorId: 'supervisor-1' } },
+    });
+    expect(prisma.prestamo.aggregate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ AND: [where] }),
+      }),
+    );
+    expect(prisma.prestamo.aggregate).toHaveBeenCalledWith(
+      expect.not.objectContaining({ skip: expect.anything() }),
+    );
   });
 
   it('does not return loan detail to a collector when the loan is not assigned to them', async () => {
@@ -3502,12 +3744,17 @@ describe('LoansService archive accounting reversal', () => {
           tipoPrestamo: 'ARTICULO',
           estado: 'PERDIDA',
           eliminadoEn: new Date('2026-05-09T12:00:00-05:00'),
+          cuotas: [],
         }),
       },
       $transaction: jest.fn().mockImplementation((cb) => cb(tx)),
     };
 
-    await makeService(prisma).restoreLoan('prestamo-art-restaurar', 'admin-1');
+    await makeService(prisma).restoreLoan(
+      'prestamo-art-restaurar',
+      'admin-1',
+      'El cliente pagó la deuda; se reabre la cuenta.',
+    );
 
     expect(tx.transaccion.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -3555,6 +3802,384 @@ describe('LoansService archive accounting reversal', () => {
       }),
     );
     expect(mockGateway.broadcastDashboardsActualizados).toHaveBeenCalled();
+  });
+
+  it('reapertura de un crédito de dinero: revierte el castigo y vuelve a EN_MORA si hay cuotas vencidas', async () => {
+    const ayer = new Date();
+    ayer.setDate(ayer.getDate() - 10);
+    const cuotaVencida = {
+      numeroCuota: 1,
+      estado: 'VENCIDA',
+      monto: 100_000,
+      montoCapital: 90_000,
+      montoInteres: 10_000,
+      montoPagado: 0,
+      montoInteresMora: 0,
+      fechaVencimiento: ayer,
+      fechaVencimientoProrroga: null,
+      extensionId: null,
+      fechaPago: null,
+      _count: { detallesPago: 0 },
+    };
+    const tx = {
+      prestamo: {
+        update: jest.fn().mockImplementation(({ data }: ArgsDePrismaEnMock) => ({
+          id: 'prestamo-efectivo',
+          ...data,
+        })),
+      },
+      journalEntry: {
+        findFirst: jest
+          .fn()
+          // EFECTIVO: la reversa de artículo no consulta; la primera llamada
+          // es la del CASTIGO_CARTERA.
+          .mockResolvedValueOnce({
+            id: 'castigo-1',
+            lines: [
+              { accountCode: '4.3', debitAmount: 300_000, creditAmount: 0 },
+              { accountCode: '1.3.1', debitAmount: 0, creditAmount: 300_000 },
+            ],
+          })
+          .mockResolvedValueOnce(null), // REVERSION_CASTIGO: no existía
+      },
+      transaccion: { findFirst: jest.fn().mockResolvedValue(null) },
+    };
+    const prisma = {
+      prestamo: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'prestamo-efectivo',
+          numeroPrestamo: 'EF-1',
+          tipoPrestamo: 'EFECTIVO',
+          estado: 'PERDIDA',
+          eliminadoEn: new Date('2026-05-09T12:00:00-05:00'),
+          saldoPendiente: 300_000,
+          cuotas: [cuotaVencida],
+        }),
+      },
+      $transaction: jest.fn().mockImplementation((cb) => cb(tx)),
+    };
+
+    await expect(
+      makeService(prisma).restoreLoan('prestamo-efectivo', 'admin-1', 'corto'),
+    ).rejects.toThrow(/motivo/);
+
+    await makeService(prisma).restoreLoan(
+      'prestamo-efectivo',
+      'admin-1',
+      'El cliente se comprometió a pagar la obligación.',
+    );
+
+    expect(tx.prestamo.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ estado: 'EN_MORA', eliminadoEn: null }),
+      }),
+    );
+    expect(mockLedger.registrarAsiento).toHaveBeenCalledWith(
+      expect.objectContaining({
+        referenceType: 'AJUSTE',
+        referenceId: 'REVERSION_CASTIGO:prestamo-efectivo',
+        lines: [
+          { accountCode: '1.3.1', debitAmount: 300_000 },
+          { accountCode: '4.3', creditAmount: 300_000 },
+        ],
+      }),
+      tx,
+    );
+  });
+});
+
+describe('Corrección administrativa de la fecha de una cuota', () => {
+  const en30 = new Date();
+  en30.setDate(en30.getDate() + 30);
+  const hace10 = new Date();
+  hace10.setDate(hace10.getDate() - 10);
+  const hace5 = new Date();
+  hace5.setDate(hace5.getDate() - 5);
+
+  const cuotaBase = {
+    id: 'cuota-1',
+    numeroCuota: 1,
+    estado: 'PENDIENTE',
+    monto: 100_000,
+    montoCapital: 90_000,
+    montoInteres: 10_000,
+    montoPagado: 0,
+    montoInteresMora: 0,
+    fechaPago: null,
+    extensionId: null,
+    fechaVencimientoProrroga: null,
+    fechaVencimiento: en30,
+  };
+
+  function prismaDeCuota(cuotas: object[], prestamoExtra: object = {}) {
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'prestamo-1' }]),
+      prestamo: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'prestamo-1',
+          estado: 'ACTIVO',
+          eliminadoEn: null,
+          cuotas,
+          ...prestamoExtra,
+        }),
+        update: jest.fn().mockResolvedValue({ id: 'prestamo-1' }),
+      },
+      cuota: {
+        update: jest
+          .fn()
+          .mockImplementation(({ data }: ArgsDePrismaEnMock) => ({
+            id: 'cuota-1',
+            ...data,
+          })),
+      },
+      detallePago: { count: jest.fn().mockResolvedValue(0) },
+    };
+    const prisma = {
+      $transaction: jest.fn().mockImplementation((cb) => cb(tx)),
+    };
+    return { prisma, tx };
+  }
+
+  it('mueve una cuota al pasado: queda VENCIDA y el crédito pasa a EN_MORA', async () => {
+    const { prisma, tx } = prismaDeCuota([cuotaBase]);
+    const servicio = makeService(prisma);
+
+    const resultado = await servicio.corregirFechaCuota('prestamo-1', 'cuota-1', 'admin-1', {
+      nuevaFechaVencimiento: hace10.toISOString(),
+      motivo: 'La cuota se digitó con la fecha equivocada.',
+    });
+
+    expect(tx.cuota.update).toHaveBeenCalledWith({
+      where: { id: 'cuota-1' },
+      data: expect.objectContaining({ estado: 'VENCIDA' }),
+    });
+    expect(tx.prestamo.update).toHaveBeenCalledWith({
+      where: { id: 'prestamo-1' },
+      data: expect.objectContaining({ estado: 'EN_MORA' }),
+    });
+    expect(resultado.estadoPrestamo).toBe('EN_MORA');
+    expect(mockAudit.create).toHaveBeenCalledWith(
+      expect.objectContaining({ accion: 'CORREGIR_FECHA_CUOTA' }),
+    );
+  });
+
+  it('saca una cuota vencida al futuro: vuelve a PENDIENTE y el crédito a ACTIVO', async () => {
+    const cuotaVencida = { ...cuotaBase, estado: 'VENCIDA', fechaVencimiento: hace10 };
+    const { prisma, tx } = prismaDeCuota([cuotaVencida], { estado: 'EN_MORA' });
+
+    const resultado = await makeService(prisma).corregirFechaCuota(
+      'prestamo-1', 'cuota-1', 'admin-1',
+      { nuevaFechaVencimiento: en30.toISOString(), motivo: 'El vencimiento real era otro.' },
+    );
+
+    expect(tx.cuota.update).toHaveBeenCalledWith({
+      where: { id: 'cuota-1' },
+      data: expect.objectContaining({ estado: 'PENDIENTE' }),
+    });
+    expect(tx.prestamo.update).toHaveBeenCalledWith({
+      where: { id: 'prestamo-1' },
+      data: expect.objectContaining({ estado: 'ACTIVO' }),
+    });
+    expect(resultado.estadoPrestamo).toBe('ACTIVO');
+  });
+
+  it('corrige cuotas con pagos o prórrogas conservando su estado y sus relaciones', async () => {
+    // Con pagos aplicados la cuota conserva su estado PAGADA: la corrección
+    // es del vencimiento pactado, no del cobro ya registrado.
+    const conPago = { ...cuotaBase, estado: 'PAGADA', montoPagado: 50_000, fechaPago: hace5 };
+    const { prisma, tx } = prismaDeCuota([conPago]);
+    const resultado = await makeService(prisma).corregirFechaCuota('prestamo-1', 'cuota-1', 'admin-1', {
+      nuevaFechaVencimiento: hace10.toISOString(),
+      motivo: 'La fecha de vencimiento se digitó mal.',
+    });
+    expect(tx.cuota.update).toHaveBeenCalledWith({
+      where: { id: 'cuota-1' },
+      data: expect.objectContaining({ estado: 'PAGADA' }),
+    });
+    expect(resultado.cuota.estado).toBe('PAGADA');
+
+    // Con prórroga el estado PRORROGADA se conserva y la fecha efectiva
+    // sigue siendo la de la prórroga, no la del vencimiento corregido.
+    const conProrroga = {
+      ...cuotaBase,
+      estado: 'PRORROGADA',
+      extensionId: 'ext-1',
+      fechaVencimientoProrroga: en30,
+    };
+    const { prisma: prisma2, tx: tx2 } = prismaDeCuota([conProrroga]);
+    await makeService(prisma2).corregirFechaCuota('prestamo-1', 'cuota-1', 'admin-1', {
+      nuevaFechaVencimiento: hace10.toISOString(),
+      motivo: 'Se corrige el vencimiento original de la cuota.',
+    });
+    expect(tx2.cuota.update).toHaveBeenCalledWith({
+      where: { id: 'cuota-1' },
+      data: expect.objectContaining({ estado: 'PRORROGADA' }),
+    });
+  });
+
+  it('exige motivo y permite la corrección documental en créditos cerrados', async () => {
+    const { prisma } = prismaDeCuota([cuotaBase]);
+    await expect(
+      makeService(prisma).corregirFechaCuota('prestamo-1', 'cuota-1', 'admin-1', {
+        nuevaFechaVencimiento: en30.toISOString(),
+        motivo: 'corto',
+      }),
+    ).rejects.toThrow(/motivo/);
+
+    // Un crédito PAGADO conserva sus cuotas pagadas; corregir la fecha del
+    // vencimiento es un ajuste documental que no reabre el crédito.
+    const cuotaPagada = { ...cuotaBase, estado: 'PAGADA', montoPagado: 80_000, fechaPago: hace5 };
+    const { prisma: prismaCerrado, tx: txCerrado } = prismaDeCuota([cuotaPagada], { estado: 'PAGADO' });
+    const resultado = await makeService(prismaCerrado).corregirFechaCuota('prestamo-1', 'cuota-1', 'admin-1', {
+      nuevaFechaVencimiento: hace10.toISOString(),
+      motivo: 'El vencimiento registrado era incorrecto.',
+    });
+    // El crédito no se reabre: si el servicio escribe en `prestamo` es solo
+    // para sincronizar `fechaFin` con la última cuota corregida; el estado
+    // debe seguir siendo PAGADO en cualquier escritura.
+    for (const llamada of txCerrado.prestamo.update.mock.calls) {
+      expect(llamada[0].data.estado).toBe('PAGADO');
+    }
+    expect(resultado.estadoPrestamo).toBe('PAGADO');
+    expect(resultado.cuota.estado).toBe('PAGADA');
+  });
+
+  it('corrige la fecha del abono histórico sin tocar el vencimiento', async () => {
+    // Cartera importada: la cuota tiene fechaPago pero ningún DetallePago real.
+    const historica = {
+      ...cuotaBase,
+      estado: 'PAGADA',
+      montoPagado: 100_000,
+      fechaPago: hace5,
+      _count: { detallesPago: 0 },
+    };
+    const { prisma, tx } = prismaDeCuota([historica]);
+    const resultado = await makeService(prisma).corregirFechaCuota('prestamo-1', 'cuota-1', 'admin-1', {
+      nuevaFechaPago: hace10.toISOString(),
+      motivo: 'El abono importado quedó con la fecha del día siguiente.',
+    });
+    expect(tx.cuota.update).toHaveBeenCalledWith({
+      where: { id: 'cuota-1' },
+      data: { fechaPago: expect.any(Date) },
+    });
+    expect(resultado.cuota.fechaPago).toEqual(expect.any(Date));
+  });
+
+  it('rechaza corregir la fecha del abono cuando la cuota tiene un pago real', async () => {
+    const conPagoReal = {
+      ...cuotaBase,
+      estado: 'PAGADA',
+      montoPagado: 100_000,
+      fechaPago: hace5,
+      _count: { detallesPago: 1 },
+    };
+    const { prisma, tx } = prismaDeCuota([conPagoReal]);
+    await expect(
+      makeService(prisma).corregirFechaCuota('prestamo-1', 'cuota-1', 'admin-1', {
+        nuevaFechaPago: hace10.toISOString(),
+        motivo: 'Intento de corregir un pago real desde la cuota.',
+      }),
+    ).rejects.toThrow(/pago real/);
+    expect(tx.cuota.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('Reapertura autorizada de un crédito cerrado', () => {
+  const cuotaPagada = {
+    id: 'cuota-1',
+    numeroCuota: 1,
+    estado: 'PAGADA',
+    monto: 100_000,
+    montoCapital: 90_000,
+    montoInteres: 10_000,
+    montoPagado: 100_000,
+    montoInteresMora: 0,
+    fechaVencimiento: new Date(),
+    fechaVencimientoProrroga: null,
+    extensionId: null,
+    fechaPago: new Date(),
+    _count: { detallesPago: 1 },
+  };
+  const cuotaVencida = {
+    ...cuotaPagada,
+    id: 'cuota-2',
+    numeroCuota: 2,
+    estado: 'VENCIDA',
+    montoPagado: 0,
+    fechaPago: null,
+    fechaVencimiento: new Date(Date.now() - 10 * 86400000),
+    _count: { detallesPago: 0 },
+  };
+
+  function prismaDeReapertura(estado: string, cuotas: object[]) {
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'prestamo-1' }]),
+      prestamo: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'prestamo-1',
+          estado,
+          version: 3,
+          eliminadoEn: null,
+          cuotas,
+        }),
+        update: jest.fn().mockImplementation(({ data }: ArgsDePrismaEnMock) => ({
+          id: 'prestamo-1',
+          ...data,
+        })),
+      },
+      registroAuditoria: {
+        create: jest.fn().mockResolvedValue({ id: 'aud-1' }),
+      },
+    };
+    const prisma = {
+      $transaction: jest.fn().mockImplementation((cb: (t: unknown) => unknown) => cb(tx)),
+    };
+    return { prisma, tx };
+  }
+
+  const motivo = 'Corrección autorizada del capital registrado.';
+
+  it('devuelve un PAGADO a ACTIVO sin tocar cuotas ni pagos, con auditoría', async () => {
+    const { prisma, tx } = prismaDeReapertura('PAGADO', [cuotaPagada]);
+    const resultado = await makeService(prisma).reabrirCreditoCerrado(
+      'prestamo-1', 'admin-1', motivo, 'ADMIN',
+    );
+    expect(tx.prestamo.update).toHaveBeenCalledWith({
+      where: { id: 'prestamo-1', version: 3 },
+      data: expect.objectContaining({ estado: 'ACTIVO', estadoSincronizacion: 'PENDIENTE' }),
+    });
+    expect(tx.registroAuditoria.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        accion: 'REABRIR_CREDITO_CERRADO',
+        entidadId: 'prestamo-1',
+        usuarioId: 'admin-1',
+        rolUsuario: 'ADMIN',
+      }),
+    });
+    expect(resultado.estadoRestaurado).toBe('ACTIVO');
+  });
+
+  it('un INCUMPLIDO con cuotas vencidas vuelve a EN_MORA', async () => {
+    const { prisma } = prismaDeReapertura('INCUMPLIDO', [cuotaPagada, cuotaVencida]);
+    const resultado = await makeService(prisma).reabrirCreditoCerrado(
+      'prestamo-1', 'admin-1', motivo, 'SUPER_ADMINISTRADOR',
+    );
+    expect(resultado.estadoRestaurado).toBe('EN_MORA');
+  });
+
+  it('rechaza roles sin autorización, motivo corto y créditos no cerrados', async () => {
+    const { prisma } = prismaDeReapertura('PAGADO', [cuotaPagada]);
+    await expect(
+      makeService(prisma).reabrirCreditoCerrado('prestamo-1', 'cob-1', motivo, 'COBRADOR'),
+    ).rejects.toThrow(/administración/);
+    await expect(
+      makeService(prisma).reabrirCreditoCerrado('prestamo-1', 'admin-1', 'corto', 'ADMIN'),
+    ).rejects.toThrow(/motivo/);
+
+    const { prisma: prismaActivo } = prismaDeReapertura('ACTIVO', [cuotaPagada]);
+    await expect(
+      makeService(prismaActivo).reabrirCreditoCerrado('prestamo-1', 'admin-1', motivo, 'ADMIN'),
+    ).rejects.toThrow(/cerrados/);
   });
 });
 
@@ -3902,6 +4527,13 @@ describe('La reprogramacion del modal deja el rastro para revertir', () => {
       },
       efectoProvisional: {
         create: jest.fn().mockResolvedValue({ id: 'efecto-1' }),
+      },
+      registroAuditoria: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 'auditoria-1' }),
+      },
+      usuario: {
+        findUnique: jest.fn().mockResolvedValue({ rol: 'COBRADOR' }),
       },
       prestamo: { update: jest.fn().mockResolvedValue({}) },
       notificacion: { create: jest.fn().mockResolvedValue({}) },

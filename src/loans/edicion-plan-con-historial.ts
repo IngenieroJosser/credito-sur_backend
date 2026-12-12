@@ -51,6 +51,7 @@ export function proyectarCuotasRestantes(
     cambiaFrecuencia: boolean; primeraFutura?: Date;
   },
   hoy: string,
+  opciones?: { idsProtegidos?: ReadonlySet<string>; permitirLiquidar?: boolean },
 ) {
   let ultimaProtegida = -1;
   let capitalAnterior = 0;
@@ -64,6 +65,7 @@ export function proyectarCuotasRestantes(
     interesAnterior += centavos(c.montoInteres);
     if (c.detalles || c.fechaPago || c.montoPagado > 0 || c.montoInteresMora > 0 ||
         c.extensionId || c.fechaVencimientoProrroga || c.estado !== EstadoCuota.PENDIENTE ||
+        opciones?.idsProtegidos?.has(c.id) ||
         getBogotaDayKey(efectivo(c)) <= hoy) ultimaProtegida = i;
   });
   const condonado = centavos(base.condonado);
@@ -72,7 +74,10 @@ export function proyectarCuotasRestantes(
   }
   const conservadas = cuotas.slice(0, ultimaProtegida + 1);
   const cantidad = propuesta.cantidad - conservadas.length;
-  if (cantidad < 1) {
+  if (cantidad < 1 && !opciones?.permitirLiquidar) {
+    throw new BadRequestException('El nuevo plan debe conservar las cuotas protegidas y dejar al menos una cuota futura.');
+  }
+  if (cantidad < 0) {
     throw new BadRequestException('El nuevo plan debe conservar las cuotas protegidas y dejar al menos una cuota futura.');
   }
 
@@ -80,7 +85,8 @@ export function proyectarCuotasRestantes(
   const interes = centavos(propuesta.interes) - condonado - conservadas.reduce((s, c) => s + centavos(c.montoInteres), 0);
   const saldo = centavos(base.saldo) + centavos(propuesta.capital) - capitalAnterior +
     centavos(propuesta.interes) - condonado - interesAnterior;
-  if (![capital, interes, saldo].every(Number.isSafeInteger) || capital < 0 || interes < 0 || saldo <= 0) {
+  if (![capital, interes, saldo].every(Number.isSafeInteger) || capital < 0 || interes < 0 ||
+      (saldo <= 0 && !opciones?.permitirLiquidar)) {
     throw new BadRequestException('La propuesta reduce el importe por debajo de lo protegido o requiere liquidar el crédito.');
   }
   // Las cuotas del sistema se cobran en pesos; el residuo exacto queda en la última.
@@ -95,8 +101,8 @@ export function proyectarCuotasRestantes(
   const ultimaOriginal = anteriores.at(-1);
   const ancla = propuesta.primeraFutura ?? (propuesta.cambiaFrecuencia && ultima
     ? efectivo(ultima) : anteriores[0]?.fechaVencimiento ?? (ultima && efectivo(ultima)));
-  if (!ancla) throw new BadRequestException('Informe el vencimiento de la primera cuota futura.');
-  const futuras = Array.from({ length: cantidad }, (_, i) => {
+  if (cantidad > 0 && !ancla) throw new BadRequestException('Informe el vencimiento de la primera cuota futura.');
+  const futuras = cantidad === 0 ? [] : Array.from({ length: cantidad }, (_, i) => {
     const fechaVencimiento = propuesta.primeraFutura
       ? (i === 0 ? propuesta.primeraFutura : calcularFechaVencimiento(ancla, i + 1, propuesta.frecuencia))
       : propuesta.cambiaFrecuencia
@@ -125,20 +131,44 @@ export function proyectarCuotasRestantes(
 }
 
 export async function guardarCuotasFuturas(
-  tx: TransaccionPrisma, prestamoId: string, actuales: readonly { id: string }[],
-  futuras: ReturnType<typeof proyectarCuotasRestantes>['futuras'],
+  tx: TransaccionPrisma, prestamoId: string,
+  actuales: readonly { id: string }[],
+  futuras: ReadonlyArray<{
+    numeroCuota: number; fechaVencimiento: Date; monto: number;
+    montoCapital: number; montoInteres: number; montoPagado: number;
+    montoInteresMora?: number; estado?: EstadoCuota;
+  }>,
 ) {
   for (const [i, futura] of futuras.entries()) {
     const actual = actuales[i];
+    const data = {
+      monto: futura.monto, montoCapital: futura.montoCapital,
+      montoInteres: futura.montoInteres, fechaVencimiento: futura.fechaVencimiento,
+      // El tratamiento de excedentes puede dejar una cuota futura con abono
+      // o condonación ya aplicados: hay que persistir ese resultado.
+      ...(futura.montoPagado !== undefined ? { montoPagado: futura.montoPagado } : {}),
+      ...(futura.montoInteresMora !== undefined ? { montoInteresMora: futura.montoInteresMora } : {}),
+      ...(futura.estado !== undefined ? { estado: futura.estado } : {}),
+    };
     if (actual) {
-      const { monto, montoCapital, montoInteres, fechaVencimiento } = futura;
-      await tx.cuota.update({ where: { id: actual.id, prestamoId },
-        data: { monto, montoCapital, montoInteres, fechaVencimiento } });
+      await tx.cuota.update({ where: { id: actual.id, prestamoId }, data });
     }
   }
   if (actuales.length > futuras.length) {
     await tx.cuota.deleteMany({ where: { prestamoId, id: { in: actuales.slice(futuras.length).map(c => c.id) } } });
   } else if (futuras.length > actuales.length) {
-    await tx.cuota.createMany({ data: futuras.slice(actuales.length).map(c => ({ ...c, prestamoId })) });
+    await tx.cuota.createMany({
+      data: futuras.slice(actuales.length).map(c => ({
+        prestamoId,
+        numeroCuota: c.numeroCuota,
+        fechaVencimiento: c.fechaVencimiento,
+        monto: c.monto,
+        montoCapital: c.montoCapital,
+        montoInteres: c.montoInteres,
+        montoPagado: c.montoPagado,
+        montoInteresMora: c.montoInteresMora ?? 0,
+        estado: c.estado ?? EstadoCuota.PENDIENTE,
+      })),
+    });
   }
 }

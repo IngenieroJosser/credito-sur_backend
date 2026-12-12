@@ -1,7 +1,37 @@
 import { PickType } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
-import { IsBoolean, IsIn, IsOptional, IsString, Length, Matches } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import {
+  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt,
+  IsOptional, IsString, IsUUID, Length, Matches, Max, Min, ValidateNested,
+} from 'class-validator';
 import { UpdateLoanDto } from './update-loan.dto';
+
+/**
+ * Corrección directa de la obligación de una cuota: nuevo capital,
+ * interés y opcionalmente el cargo de mora/prórroga. Los pagos ya
+ * recibidos se conservan; si el nuevo valor queda por debajo de lo
+ * abonado, la diferencia se trata como excedente del cliente.
+ */
+export class CorreccionCuotaDto {
+  @IsUUID()
+  cuotaId!: string;
+
+  @IsInt()
+  @Min(0)
+  @Max(999_999_999)
+  montoCapital!: number;
+
+  @IsInt()
+  @Min(0)
+  @Max(999_999_999)
+  montoInteres!: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(999_999_999)
+  montoInteresMora?: number;
+}
 
 export class EditarPlanAdministrativoDto extends PickType(UpdateLoanDto, [
   'monto', 'cuotaInicial', 'tasaInteres', 'plazoMeses', 'cantidadCuotas',
@@ -23,6 +53,33 @@ export class EditarPlanAdministrativoDto extends PickType(UpdateLoanDto, [
   @IsString()
   @Matches(/^([1-9][0-9]{0,9})$/)
   precioPactado?: string;
+
+  @IsOptional()
+  @IsString()
+  productoId?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => CorreccionCuotaDto)
+  correccionesCuotas?: CorreccionCuotaDto[];
+
+  /**
+   * Corrección exclusivamente de calendario en créditos de carga
+   * histórica: reescribe solo las fechas de vencimiento y el estado
+   * derivado de cada cuota, conservando importes, abonos, pagos,
+   * prórrogas y saldos. No admite cambios financieros.
+   */
+  @IsOptional()
+  @IsBoolean()
+  soloCalendario?: boolean;
+
+  /** Obligatorio cuando la corrección genera excedente a favor del cliente. */
+  @IsOptional()
+  @IsIn(['VENCIDAS', 'CAPITAL', 'SALDO_FAVOR', 'DEVOLUCION'])
+  tratamientoExcedente?: 'VENCIDAS' | 'CAPITAL' | 'SALDO_FAVOR' | 'DEVOLUCION';
 }
 
 export class ConfirmarPlanAdministrativoDto extends EditarPlanAdministrativoDto {
