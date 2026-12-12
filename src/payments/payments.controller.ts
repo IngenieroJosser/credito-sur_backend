@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Post,
+  Patch,
   Body,
   Param,
   Query,
@@ -29,6 +30,9 @@ import { Response } from 'express';
 import { RequestConUsuario } from '../common/types';
 import { memoryStorage } from 'multer';
 import { unoDeLosPermitidos } from '../common/texto.util';
+import { CorregirFechaPagoDto } from './dto/corregir-fecha-pago.dto';
+import { corregirFechaPago } from './corregir-fecha-pago';
+import { PrismaService } from '../prisma/prisma.service';
 import {
   codigoDeError,
   mensajeDeError,
@@ -41,7 +45,10 @@ import {
 export class PaymentsController {
   private readonly logger = new Logger(PaymentsController.name);
 
-  constructor(private readonly paymentsService: PaymentsService) {}
+  constructor(
+    private readonly paymentsService: PaymentsService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   @Post()
   /*
@@ -51,7 +58,7 @@ export class PaymentsController {
    * `RolesGuard` sin metadatos deja pasar —`if (!rolesRequeridos) return
    * true`—. O sea que cualquier usuario con sesion podia registrar un pago
    * sobre cualquier credito: tambien el CONTADOR y el PUNTO_DE_VENTA, que no
-   * cobran (`credisur.md`: costos y reportes el uno, ventas el otro).
+   * cobran (`AGENTS.md` raíz: costos y reportes el uno, ventas el otro).
    *
    * Y registrar un pago no es leer: baja la deuda de un cliente y mete
    * efectivo en una caja.
@@ -206,6 +213,7 @@ export class PaymentsController {
     @Query('page') page: string | undefined,
     @Query('limit') limit: string | undefined,
     @Request() req: RequestConUsuario,
+    @Query('soloRevertidos') soloRevertidos?: string,
   ) {
     return this.paymentsService.findAll(
       {
@@ -213,6 +221,7 @@ export class PaymentsController {
         clienteId,
         rutaId,
         cobradorId,
+        ...(soloRevertidos === 'true' ? { soloRevertidos: true } : {}),
         fechaOperativa: /^\d{4}-\d{2}-\d{2}$/.test(String(fechaOperativa || ''))
           ? fechaOperativa
           : undefined,
@@ -286,6 +295,27 @@ export class PaymentsController {
       motivo: body?.motivo,
       actor: req?.user,
     });
+  }
+
+  @Patch(':id/fecha')
+  @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.ADMIN)
+  @ApiOperation({
+    summary: 'Corregir la fecha efectiva de un pago registrado',
+    description:
+      'Corrige Pago.fechaPago y el fechaPago de las cuotas que ese pago terminó de pagar. No mueve montos, caja ni asientos.',
+  })
+  corregirFechaPago(
+    @Param('id') id: string,
+    @Body() datos: CorregirFechaPagoDto,
+    @Request() req: RequestConUsuario,
+  ) {
+    return corregirFechaPago(
+      this.prisma,
+      id,
+      req.user,
+      datos.fechaPago,
+      datos.motivo,
+    );
   }
 
   @Get(':id')

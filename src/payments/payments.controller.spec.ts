@@ -1,8 +1,9 @@
 import { PaymentsController } from './payments.controller';
 import { MetodoPago, RolUsuario } from '@prisma/client';
 import type { PaymentsService } from './payments.service';
-import { comoDependencia } from '../common/testing/dobles';
+import { comoDependencia, dependenciaSinUsar } from '../common/testing/dobles';
 import type { CreatePaymentDto } from './dto/create-payment.dto';
+import type { PrismaService } from '../prisma/prisma.service';
 
 describe('PaymentsController', () => {
   it('preserva campos de cierre pendiente al normalizar el dto', async () => {
@@ -11,6 +12,7 @@ describe('PaymentsController', () => {
     };
     const controller = new PaymentsController(
       comoDependencia<PaymentsService>(paymentsService),
+      dependenciaSinUsar<PrismaService>(),
     );
 
     // El cuerpo entra como llega del cable: multipart manda TODO en texto, y el punto de

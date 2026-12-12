@@ -1,31 +1,63 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { EstadoCuota, type Cuota, type DetallePago } from '@prisma/client';
-import { formatCurrency, getBogotaDayKey, getBogotaStartEndOfDayFromKey } from '../utils/date-utils';
+import {
+  formatCurrency,
+  getBogotaDayKey,
+  getBogotaStartEndOfDayFromKey,
+} from '../utils/date-utils';
 
-type CuotaDeCobro = Pick<Cuota, 'id' | 'numeroCuota' | 'estado' | 'monto' |
-  'montoCapital' | 'montoInteres' | 'montoInteresMora' | 'montoPagado' |
-  'fechaVencimiento' | 'fechaVencimientoProrroga'> & {
-    detallesPago?: Pick<DetallePago, 'montoCapital' | 'montoInteres' | 'montoInteresMora'>[];
-  };
+type CuotaDeCobro = Pick<
+  Cuota,
+  | 'id'
+  | 'numeroCuota'
+  | 'estado'
+  | 'monto'
+  | 'montoCapital'
+  | 'montoInteres'
+  | 'montoInteresMora'
+  | 'montoPagado'
+  | 'fechaVencimiento'
+  | 'fechaVencimientoProrroga'
+> & {
+  detallesPago?: Pick<
+    DetallePago,
+    'montoCapital' | 'montoInteres' | 'montoInteresMora'
+  >[];
+};
 type CreditoParaAplicar = { cuotas: CuotaDeCobro[] };
 
-export const desgloseDelPago = {
-  montoCapital: true, montoInteres: true, montoInteresMora: true,
+export const desgloseVigente = {
+  where: { pago: { reversion: null } },
+  select: { montoCapital: true, montoInteres: true, montoInteresMora: true },
 } as const;
 
-function partesPendientes(cuota: CuotaDeCobro) {
+export function partesPendientes(cuota: CuotaDeCobro) {
   const totales = {
-    capital: 0, interes: 0, mora: 0,
+    capital: 0,
+    interes: 0,
+    mora: 0,
   };
   for (const detalle of cuota.detallesPago ?? []) {
     totales.capital += Number(detalle.montoCapital);
     totales.interes += Number(detalle.montoInteres);
     totales.mora += Number(detalle.montoInteresMora);
   }
-  const faltaInteres = Math.max(0, Number(cuota.montoInteres) - totales.interes);
-  const faltaCapital = Math.max(0, Number(cuota.montoCapital) - totales.capital);
+  const faltaInteres = Math.max(
+    0,
+    Number(cuota.montoInteres) - totales.interes,
+  );
+  const faltaCapital = Math.max(
+    0,
+    Number(cuota.montoCapital) - totales.capital,
+  );
   // Los abonos históricos sin detalle no pagaron cargos agregados después.
-  const historico = Math.max(0, Number(cuota.montoPagado) - totales.capital - totales.interes - totales.mora);
+  const historico = Math.max(
+    0,
+    Number(cuota.montoPagado) -
+      totales.capital -
+      totales.interes -
+      totales.mora,
+  );
   const interesHistorico = Math.min(historico, faltaInteres);
   return {
     faltaMora: Math.max(0, Number(cuota.montoInteresMora || 0) - totales.mora),
@@ -50,13 +82,19 @@ export function validarPagoOrdinario(
   objetivo?: string,
   numeroEsperado?: number,
 ) {
-  const cuota = objetivo ? credito.cuotas.find(c => c.id === objetivo) : credito.cuotas[0];
+  const cuota = objetivo
+    ? credito.cuotas.find((c) => c.id === objetivo)
+    : credito.cuotas[0];
   if (!cuota || (numeroEsperado && cuota.numeroCuota !== numeroEsperado)) {
-    throw new ConflictException('La cuota seleccionada cambió o ya no está pendiente. Actualice antes de pagar.');
+    throw new ConflictException(
+      'La cuota seleccionada cambió o ya no está pendiente. Actualice antes de pagar.',
+    );
   }
   const pendiente = truncCop(Number(cuota.monto) - Number(cuota.montoPagado));
   if (pendiente <= 0 || monto !== pendiente) {
-    throw new BadRequestException(`El pago ordinario debe ser exactamente ${formatCurrency(pendiente)}. Para otro importe use Abono.`);
+    throw new BadRequestException(
+      `El pago ordinario debe ser exactamente ${formatCurrency(pendiente)}. Para otro importe use Abono.`,
+    );
   }
   return cuota.id;
 }
@@ -90,9 +128,7 @@ export function calcularAplicacionPago(
 
   const plan = aplicarCascadaEnCuotas(cuotasAplicables, montoTotal);
 
-  if (
-    truncCop(plan.montoRestante) > 0
-  ) {
+  if (truncCop(plan.montoRestante) > 0) {
     throw new BadRequestException(
       'El monto del pago supera lo que se puede aplicar a las cuotas seleccionadas.',
     );
@@ -175,8 +211,7 @@ function aplicarCascadaEnCuotas(
 
       const nuevoMontoPagado = yaPagado + totalAplicadoCuota;
 
-      const cuotaCompleta =
-        truncCop(nuevoMontoPagado) >= truncCop(montoCuota);
+      const cuotaCompleta = truncCop(nuevoMontoPagado) >= truncCop(montoCuota);
       const montoPagadoFinal = cuotaCompleta ? montoCuota : nuevoMontoPagado;
 
       const nuevoEstadoCuota = cuotaCompleta
@@ -259,12 +294,22 @@ export function calcularAplicacionAbono(
   );
 
   const esExigible = (cuota: CreditoParaAplicar['cuotas'][number]) =>
-    new Date(cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento).getTime() <= finDelDia.getTime();
+    new Date(
+      cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
+    ).getTime() <= finDelDia.getTime();
 
   const exigibles = cuotasBase.filter(esExigible);
   const plan = aplicarCascadaEnCuotas(exigibles, montoTotal);
 
-  const detallesPago = plan.detallesPago;
+  const detallesPago: ((typeof plan.detallesPago)[number] & {
+    interesCondonado: number;
+    montoCuotaResultante?: number;
+    pagadoCuotaResultante?: number;
+    interesCuotaResultante?: number;
+  })[] = plan.detallesPago.map((detalle) => ({
+    ...detalle,
+    interesCondonado: 0,
+  }));
   const cuotasActualizar = plan.cuotasActualizar;
   let capitalTotal = plan.capitalTotal;
   let excedente = plan.montoRestante;
@@ -283,8 +328,12 @@ export function calcularAplicacionAbono(
     const cCapital = Number(cuota.montoCapital);
     const cInteres = Number(cuota.montoInteres);
     const yaPagado = Number(cuota.montoPagado);
-    const capitalPendiente = cuota.detallesPago?.length
-      ? partesPendientes(cuota).faltaCapital : cCapital - Math.min(yaPagado, cCapital);
+    const pendientes = cuota.detallesPago?.length
+      ? partesPendientes(cuota)
+      : null;
+    const capitalPendiente =
+      pendientes?.faltaCapital ?? cCapital - Math.min(yaPagado, cCapital);
+    const interesPendiente = pendientes?.faltaInteres ?? cInteres;
 
     if (capitalPendiente <= 0) continue;
 
@@ -292,17 +341,17 @@ export function calcularAplicacionAbono(
     excedente -= aplicar;
     capitalTotal += aplicar;
 
-    // El interes se condona en la misma proporcion en que se prepaga el
-    // capital de la cuota. Se trunca a pesos: el peso colombiano no tiene
-    // centavos y condonar de mas seria regalar dinero.
-    const condonadoCuota =
-      cCapital > 0 ? truncCop((cInteres * aplicar) / cCapital) : 0;
+    // Prorratea el interés aún no cobrado sobre el capital aún no pagado.
+    const condonadoCuota = truncCop(
+      (interesPendiente * aplicar) / capitalPendiente,
+    );
     interesCondonado += condonadoCuota;
 
     const nuevoInteres = cInteres - condonadoCuota;
     const nuevoMonto = cCapital + nuevoInteres;
     const nuevoMontoPagado = yaPagado + aplicar;
     const quedaPagada = truncCop(nuevoMontoPagado) >= truncCop(nuevoMonto);
+    const montoPagadoFinal = quedaPagada ? nuevoMonto : nuevoMontoPagado;
 
     detallesPago.push({
       cuotaId: cuota.id,
@@ -310,11 +359,17 @@ export function calcularAplicacionAbono(
       montoCapital: aplicar,
       montoInteres: 0,
       montoInteresMora: 0,
+      interesCondonado: condonadoCuota,
+      ...(condonadoCuota > 0 && {
+        montoCuotaResultante: nuevoMonto,
+        pagadoCuotaResultante: montoPagadoFinal,
+        interesCuotaResultante: nuevoInteres,
+      }),
     });
 
     cuotasActualizar.push({
       id: cuota.id,
-      montoPagado: quedaPagada ? nuevoMonto : nuevoMontoPagado,
+      montoPagado: montoPagadoFinal,
       estado: quedaPagada ? EstadoCuota.PAGADA : EstadoCuota.PARCIAL,
       monto: nuevoMonto,
       montoInteres: nuevoInteres,
@@ -342,13 +397,29 @@ export function aplicarCobro(
   credito: CreditoParaAplicar,
   monto: number,
   fecha: Date,
-  opciones: { tipo?: 'PAGO' | 'ABONO'; cuotaId?: string; numeroEsperado?: number; cierrePendiente?: boolean },
+  opciones: {
+    tipo?: 'PAGO' | 'ABONO';
+    cuotaId?: string;
+    numeroEsperado?: number;
+    cierrePendiente?: boolean;
+  },
 ) {
-  if (opciones.tipo === 'ABONO') return calcularAplicacionAbono(credito, monto, fecha);
+  if (opciones.tipo === 'ABONO')
+    return calcularAplicacionAbono(credito, monto, fecha);
   if (opciones.tipo === 'PAGO') {
-    const cuotaId = validarPagoOrdinario(credito, monto, opciones.cuotaId, opciones.numeroEsperado);
+    const cuotaId = validarPagoOrdinario(
+      credito,
+      monto,
+      opciones.cuotaId,
+      opciones.numeroEsperado,
+    );
     return calcularAplicacionPago(credito, monto, cuotaId);
   }
   // Solicitudes de transferencia previas al registro de la modalidad.
-  return calcularAplicacionPago(credito, monto, opciones.cuotaId, opciones.cierrePendiente);
+  return calcularAplicacionPago(
+    credito,
+    monto,
+    opciones.cuotaId,
+    opciones.cierrePendiente,
+  );
 }
