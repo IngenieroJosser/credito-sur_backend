@@ -320,42 +320,49 @@ export class ClientsController {
       creadoPorId?: string;
       version?: number;
     },
+    @Request() req: RequestConUsuario,
   ) {
-    return this.clientsService.updateClient(id, {
-      nombres: body.nombres,
-      apellidos: body.apellidos,
-      dni: body.dni,
-      telefono: body.telefono,
-      correo: body.correo,
-      direccion: body.direccion,
-      referencia: body.referencia,
-      referencia1Nombre: body.referencia1Nombre,
-      referencia1Telefono: body.referencia1Telefono,
-      referencia2Nombre: body.referencia2Nombre,
-      referencia2Telefono: body.referencia2Telefono,
-      nivelRiesgo: body.nivelRiesgo as NivelRiesgo,
-      puntaje: body.puntaje,
-      archivos: body.archivos,
-      version: body.version,
-    });
+    return this.clientsService.updateClient(
+      id,
+      {
+        nombres: body.nombres,
+        apellidos: body.apellidos,
+        dni: body.dni,
+        telefono: body.telefono,
+        correo: body.correo,
+        direccion: body.direccion,
+        referencia: body.referencia,
+        referencia1Nombre: body.referencia1Nombre,
+        referencia1Telefono: body.referencia1Telefono,
+        referencia2Nombre: body.referencia2Nombre,
+        referencia2Telefono: body.referencia2Telefono,
+        nivelRiesgo: body.nivelRiesgo as NivelRiesgo,
+        puntaje: body.puntaje,
+        archivos: body.archivos,
+        version: body.version,
+      },
+      req.user,
+    );
   }
 
   @Post(':id/blacklist')
   @Roles(RolUsuario.COORDINADOR)
   async addToBlacklist(
     @Param('id') id: string,
-    @Body() body: { razon: string; agregadoPorId: string },
+    @Request() req: RequestConUsuario,
+    @Body() body: { razon: string },
   ) {
-    return this.clientsService.addToBlacklist(
-      id,
-      body.razon,
-      body.agregadoPorId,
-    );
+    // El actor sale del JWT, no del cuerpo: un `agregadoPorId` en el body
+    // permitía registrar la incorporación a nombre de otro usuario.
+    return this.clientsService.addToBlacklist(id, body.razon, req.user.id);
   }
 
   @Delete(':id/blacklist')
   @Roles(RolUsuario.COORDINADOR)
-  async removeFromBlacklist(@Param('id') id: string) {
-    return this.clientsService.removeFromBlacklist(id);
+  async removeFromBlacklist(
+    @Param('id') id: string,
+    @Request() req: RequestConUsuario,
+  ) {
+    return this.clientsService.removeFromBlacklist(id, req.user);
   }
 }

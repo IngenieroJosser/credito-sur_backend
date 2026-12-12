@@ -71,6 +71,7 @@ export async function leerRecaudoContable(
         CASE WHEN p."origenGestion"='CIERRE_PENDIENTE' THEN p."montoTotal" ELSE 0 END AS regularizado
       FROM "Pago" p JOIN "Prestamo" l ON l.id=p."prestamoId"
       WHERE l."rutaId" IN (${Prisma.join(ids)}) AND p."fechaPago" BETWEEN ${inicio} AND ${fin}
+        AND NOT EXISTS (SELECT 1 FROM "reversiones_pago" r WHERE r."pagoId" = p.id)
       UNION ALL
       SELECT c."rutaId", t.monto, 0 FROM "Transaccion" t JOIN cajas c ON c.id=t."cajaId"
       WHERE c."rutaId" IN (${Prisma.join(ids)}) AND c.activa AND t.tipo='INGRESO'
@@ -126,6 +127,7 @@ export async function leerEstadisticasDeRutas(db: TransaccionPrisma) {
 
         const result = await db.pago.aggregate({
           where: {
+            reversion: null,
             fechaPago: {
               gte: hoyInicio,
               lte: hoyFin,

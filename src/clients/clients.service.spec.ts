@@ -79,7 +79,7 @@ describe('ClientsService', () => {
         },
         {
           provide: AuditService,
-          useValue: {},
+          useValue: { create: jest.fn().mockResolvedValue({}) },
         },
         {
           provide: NotificacionesService,
