@@ -63,14 +63,14 @@ cuando se autorice, no al revés.
 ## Capacidad bajo las restricciones de Free
 
 Usar [consultar-volumen-operativo.sql](consultar-volumen-operativo.sql) desde
-una sesión autorizada de Neon y compartir únicamente los agregados. El
+una sesión autorizada del PostgreSQL desplegado y compartir únicamente los agregados. El
 script usa una transacción de solo lectura; no necesita exponer tokens,
 nombres, documentos ni importes. Se comprobó en PostgreSQL aislado.
 
 Los ensayos son locales con datos sintéticos, no mediciones de producción.
 Límites durante las mediciones: 0,1 vCPU, 512 MiB, sin swap adicional, pool de
 3 y Argon2 con un cupo. PostgreSQL estaba en otro contenedor del mismo equipo;
-no se incluyen latencia de Neon, arranque en frío en Render ni competencia
+no se incluyen latencia del PostgreSQL remoto, arranque en frío en Render ni competencia
 real con otros usuarios. El detalle medido es `daily-visits` del cobrador;
 sync mide una página HTTP, no la reconstrucción entera de la copia.
 
@@ -156,7 +156,7 @@ PostgreSQL: el ranking referenciaba nombres de tablas de Prisma en lugar
 de las tablas físicas y comparaba IDs de texto como UUID. El cambio
 conserva el cálculo y se verificó con pagos sintéticos en el período.
 
-Proyección agregada por ruta: es una opción si el volumen de Neon sitúa
+Proyección agregada por ruta: es una opción si el volumen real sitúa
 el despliegue cerca del límite. Antes de adoptarla, medir las filas y CPU
 del listado y comparar el resultado por ruta y fecha de Bogotá:
 capital, amortización, recaudo confirmado y metas. No reemplazar el

@@ -46,9 +46,10 @@ para volver a aplicarla.
 pg_dump "$DATABASE_URL" --format=custom --file=credisur-antes-de-estabilizacion.dump
 ```
 
-Comprobar que el archivo no está vacío y guardar su tamaño. Con Neon, además,
-anotar el nombre de la rama y la marca de tiempo para poder usar su
-recuperación a un punto en el tiempo.
+Comprobar que el archivo no está vacío y guardar su tamaño. Si el proveedor
+activo ofrece recuperación a un punto en el tiempo, registrar el origen y
+la hora de corte. Esa opción no sustituye comprobar el volcado mediante una
+restauración en un destino aislado autorizado.
 
 ---
 

@@ -8,6 +8,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { mensajeDeError } from '../common/error.util';
+import { AuditService } from '../audit/audit.service';
+import { RolUsuario } from '@prisma/client';
 
 @Injectable()
 export class SyncConflictsService {
@@ -15,15 +17,37 @@ export class SyncConflictsService {
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     private readonly jwtService: JwtService,
+    private readonly auditService: AuditService,
   ) {}
 
   async create(createSyncConflictDto: CreateSyncConflictDto, userId?: string) {
-    return this.prisma.syncConflict.create({
+    const conflicto = await this.prisma.syncConflict.create({
       data: {
         ...createSyncConflictDto,
         creadoPorId: userId,
       },
     });
+
+    // El conflicto es la evidencia de que una operacion offline fallo: queda
+    // auditado con el origen (quien la intento) y sin copiar el payload `datos`,
+    // que puede traer datos de pago o cliente.
+    await this.auditService.create({
+      usuarioId: userId ?? null,
+      accion: 'SYNC_CONFLICT_REPORTADO',
+      entidad: 'SyncConflict',
+      entidadId: conflicto.id,
+      datosNuevos: {
+        conflictoId: conflicto.id,
+        entidad: conflicto.entidad,
+        operacion: conflicto.operacion,
+        endpoint: conflicto.endpoint,
+        errorMotivo: conflicto.errorMotivo,
+        statusCode: conflicto.statusCode,
+        estadoResolucion: conflicto.estadoResolucion,
+      },
+    });
+
+    return conflicto;
   }
 
   // Solo se le leen el rol y el id, que es lo que decide el alcance de la consulta.
@@ -95,7 +119,11 @@ export class SyncConflictsService {
     return conflict;
   }
 
-  async resolveConflict(id: string, accion: string, userId: string) {
+  async resolveConflict(
+    id: string,
+    accion: string,
+    actor: { id: string; rol?: RolUsuario },
+  ) {
     const conflict = await this.prisma.syncConflict.findUnique({
       where: { id },
     });
@@ -111,68 +139,9 @@ export class SyncConflictsService {
     let extraError: string | null = null;
 
     if (accion === 'RESOLVER') {
-      // Intentar reprocesar CON LA IDENTIDAD DEL CREADOR del conflicto, no la
-      // de quien resuelve. Antes se reenviaba con el token del que hacía clic:
-      // un rol bajo podía guardar (report-failed) una operación privilegiada y,
-      // al resolverla un admin, se ejecutaba con privilegios de admin (deputy
-      // confundido / falsificación de petición almacenada). Al correr como el
-      // creador, la operación queda limitada a lo que ese usuario podía hacer.
-      const creador = conflict.creadoPorId
-        ? await this.prisma.usuario.findUnique({
-            where: { id: conflict.creadoPorId },
-            select: { id: true, nombres: true, rol: true, estado: true },
-          })
-        : null;
-
-      if (!creador || creador.estado !== 'ACTIVO') {
-        throw new BadRequestException(
-          'No se puede reprocesar: el usuario que originó el conflicto no existe o está inactivo.',
-        );
-      }
-
-      // Token efímero del creador. permisos vacío: los endpoints por rol
-      // (@Roles) se cubren; si alguno exige un permiso fino, el replay se
-      // deniega (a prueba de fallos), nunca se eleva.
-      const tokenCreador =
-        'Bearer ' +
-        this.jwtService.sign({
-          sub: creador.id,
-          nombres: creador.nombres,
-          rol: creador.rol,
-          permisos: [],
-        });
-
-      try {
-        let endpoint = conflict.endpoint;
-        // Asegurar que empiece con barra
-        if (!endpoint.startsWith('/')) endpoint = '/' + endpoint;
-
-        // Se quita /api/v1 del endpoint si viene incluido y se arma una petición HTTP
-        // contra el propio backend
-        const baseUrl =
-          this.configService.get<string>('API_URL') ||
-          'http://localhost:3000/api/v1';
-
-        const fullUrl = `${baseUrl}${endpoint.replace('/api/v1', '')}`;
-
-        const res = await fetch(fullUrl, {
-          method: conflict.operacion,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: tokenCreador, // Se reprocesa como el CREADOR del conflicto, no como quien resuelve.
-          },
-          body: JSON.stringify(conflict.datos),
-        });
-
-        if (!res.ok) {
-          const body = await res.text();
-          throw new Error(`Error ${res.status}: ${body}`);
-        }
-
-        success = true;
-      } catch (err) {
-        extraError = mensajeDeError(err, 'Fallo automatizado');
-      }
+      const resultado = await this.reprocesarComoCreador(conflict);
+      success = resultado.success;
+      extraError = resultado.extraError;
     } else {
       success = true; // Descartado siempre es éxito en la operación lógica
     }
@@ -183,18 +152,146 @@ export class SyncConflictsService {
       );
     }
 
-    return this.prisma.syncConflict.update({
+    const resuelto = await this.prisma.syncConflict.update({
       where: { id },
       data: {
         estadoResolucion: accion === 'RESOLVER' ? 'RESUELTO' : 'DESCARTADO',
-        resueltoPorId: userId,
+        resueltoPorId: actor.id,
       },
     });
+
+    // Quien resuelve NO es quien origino la operacion offline: el replay corre
+    // con la identidad del creador, asi que la auditoria distingue ambos.
+    await this.auditService.create({
+      usuarioId: actor.id,
+      accion:
+        accion === 'RESOLVER'
+          ? 'SYNC_CONFLICT_RESUELTO'
+          : 'SYNC_CONFLICT_DESCARTADO',
+      entidad: 'SyncConflict',
+      entidadId: id,
+      datosAnteriores: {
+        estadoResolucion: conflict.estadoResolucion,
+        creadoPorId: conflict.creadoPorId,
+      },
+      datosNuevos: {
+        conflictoId: id,
+        estadoResolucion: resuelto.estadoResolucion,
+        entidad: conflict.entidad,
+        operacion: conflict.operacion,
+        endpoint: conflict.endpoint,
+        errorMotivo: conflict.errorMotivo,
+        creadoPorId: conflict.creadoPorId,
+        reprocesadoComoCreador: accion === 'RESOLVER',
+      },
+    });
+
+    return resuelto;
   }
 
-  async remove(id: string) {
-    return this.prisma.syncConflict.delete({
+  // Intentar reprocesar CON LA IDENTIDAD DEL CREADOR del conflicto, no la
+  // de quien resuelve. Antes se reenviaba con el token del que hacía clic:
+  // un rol bajo podía guardar (report-failed) una operación privilegiada y,
+  // al resolverla un admin, se ejecutaba con privilegios de admin (deputy
+  // confundido / falsificación de petición almacenada). Al correr como el
+  // creador, la operación queda limitada a lo que ese usuario podía hacer.
+  private async reprocesarComoCreador(conflict: {
+    creadoPorId: string | null;
+    endpoint: string;
+    operacion: string;
+    datos: unknown;
+  }): Promise<{ success: boolean; extraError: string | null }> {
+    const creador = conflict.creadoPorId
+      ? await this.prisma.usuario.findUnique({
+          where: { id: conflict.creadoPorId },
+          select: { id: true, nombres: true, rol: true, estado: true },
+        })
+      : null;
+
+    if (!creador || creador.estado !== 'ACTIVO') {
+      throw new BadRequestException(
+        'No se puede reprocesar: el usuario que originó el conflicto no existe o está inactivo.',
+      );
+    }
+
+    // Token efímero del creador. permisos vacío: los endpoints por rol
+    // (@Roles) se cubren; si alguno exige un permiso fino, el replay se
+    // deniega (a prueba de fallos), nunca se eleva.
+    const tokenCreador =
+      'Bearer ' +
+      this.jwtService.sign({
+        sub: creador.id,
+        nombres: creador.nombres,
+        rol: creador.rol,
+        permisos: [],
+      });
+
+    try {
+      await this.ejecutarReplay(conflict, tokenCreador);
+      return { success: true, extraError: null };
+    } catch (err) {
+      return { success: false, extraError: mensajeDeError(err, 'Fallo automatizado') };
+    }
+  }
+
+  private async ejecutarReplay(
+    conflict: { endpoint: string; operacion: string; datos: unknown },
+    tokenCreador: string,
+  ): Promise<void> {
+    let endpoint = conflict.endpoint;
+    // Asegurar que empiece con barra
+    if (!endpoint.startsWith('/')) endpoint = '/' + endpoint;
+
+    // Se quita /api/v1 del endpoint si viene incluido y se arma una petición HTTP
+    // contra el propio backend
+    const baseUrl =
+      this.configService.get<string>('API_URL') ||
+      'http://localhost:3000/api/v1';
+
+    const fullUrl = `${baseUrl}${endpoint.replace('/api/v1', '')}`;
+
+    const res = await fetch(fullUrl, {
+      method: conflict.operacion,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: tokenCreador, // Se reprocesa como el CREADOR del conflicto, no como quien resuelve.
+      },
+      body: JSON.stringify(conflict.datos),
+    });
+
+    if (!res.ok) {
+      const body = await res.text();
+      throw new Error(`Error ${res.status}: ${body}`);
+    }
+  }
+
+  async remove(id: string, actor?: { id: string; rol?: RolUsuario }) {
+    const conflicto = await this.prisma.syncConflict.findUnique({
       where: { id },
     });
+    const eliminado = await this.prisma.syncConflict.delete({
+      where: { id },
+    });
+
+    if (actor?.id) {
+      await this.auditService.create({
+        usuarioId: actor.id,
+        accion: 'SYNC_CONFLICT_ELIMINADO',
+        entidad: 'SyncConflict',
+        entidadId: id,
+        datosAnteriores: conflicto
+          ? {
+              estadoResolucion: conflicto.estadoResolucion,
+              entidad: conflicto.entidad,
+              operacion: conflicto.operacion,
+              endpoint: conflicto.endpoint,
+              creadoPorId: conflicto.creadoPorId,
+              resueltoPorId: conflicto.resueltoPorId,
+            }
+          : undefined,
+      });
+    }
+
+    return eliminado;
   }
 }

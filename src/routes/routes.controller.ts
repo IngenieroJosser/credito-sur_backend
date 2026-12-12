@@ -295,7 +295,7 @@ export class RoutesController {
     @Param('id', ParseUUIDPipe) id: string,
     @Request() req: RequestConUsuario,
   ) {
-    return this.routesService.activarRutaHoy(id, req.user?.id);
+    return this.routesService.activarRutaHoy(id, req.user);
   }
 
   @Get(':id/cierre-pendiente')
@@ -397,8 +397,9 @@ export class RoutesController {
     @Body('clienteId', ParseUUIDPipe) clienteId: string,
     @Body('fromRutaId', ParseUUIDPipe) fromRutaId: string,
     @Body('toRutaId', ParseUUIDPipe) toRutaId: string,
+    @Request() req: RequestConUsuario,
   ) {
-    return this.routesService.moveClient(clienteId, fromRutaId, toRutaId);
+    return this.routesService.moveClient(clienteId, fromRutaId, toRutaId, req.user);
   }
 
   @Post('move-loan')
@@ -413,8 +414,9 @@ export class RoutesController {
   moveLoan(
     @Body('prestamoId', ParseUUIDPipe) prestamoId: string,
     @Body('toRutaId', ParseUUIDPipe) toRutaId: string,
+    @Request() req: RequestConUsuario,
   ) {
-    return this.routesService.moveLoan(prestamoId, toRutaId);
+    return this.routesService.moveLoan(prestamoId, toRutaId, req.user);
   }
 
   @Post('daily-visits/batch')
@@ -619,6 +621,37 @@ export class RoutesController {
       req.user,
       fechaOperativa,
       origenGestion,
+    );
+  }
+
+  @Delete(':id/clientes/:clienteId/visita')
+  @Roles(
+    RolUsuario.ADMIN,
+    RolUsuario.SUPER_ADMINISTRADOR,
+    RolUsuario.COORDINADOR,
+  )
+  @ApiOperation({
+    summary: 'Anular una visita marcada como ausente en una jornada pasada',
+  })
+  @ApiQuery({
+    name: 'fechaOperativa',
+    required: true,
+    type: String,
+    description: 'Fecha operativa (YYYY-MM-DD) de la jornada donde se marcó la ausencia',
+  })
+  @ApiResponse({ status: 200, description: 'Ausencia anulada exitosamente' })
+  @ApiResponse({ status: 404, description: 'No existe visita para esa fecha' })
+  anularVisitaAusencia(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('clienteId', ParseUUIDPipe) clienteId: string,
+    @Query('fechaOperativa') fechaOperativa: string,
+    @Request() req: RequestConUsuario,
+  ) {
+    return this.routesService.anularVisitaAusencia(
+      id,
+      clienteId,
+      fechaOperativa,
+      req.user,
     );
   }
 

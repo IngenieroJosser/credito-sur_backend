@@ -19,6 +19,17 @@ function makeService() {
     $queryRaw: jest
       .fn()
       .mockResolvedValue([{ saldoActual: 100000, nombre: 'Caja de Ruta' }]),
+    // El resolver de fecha contable consulta la entidad de origen; sin ella
+    // el asiento cae a `createdAt`.
+    pago: {
+      findUnique: jest.fn().mockResolvedValue({ fechaPago: new Date('2026-01-15T15:00:00Z') }),
+    },
+    prestamo: {
+      findUnique: jest.fn().mockResolvedValue({ fechaInicio: new Date('2026-01-10T15:00:00Z') }),
+    },
+    gasto: {
+      findUnique: jest.fn().mockResolvedValue({ fechaGasto: new Date('2026-01-12T15:00:00Z') }),
+    },
   };
 
   const prisma = {
@@ -86,12 +97,29 @@ describe('LedgerService article sales', () => {
 });
 
 describe('LedgerService payments', () => {
+  it.each([
+    ['CAJA-OFICINA', 'PRINCIPAL', 'EFECTIVO', '1.1.1'],
+    ['CAJA-BANCO', 'PRINCIPAL', 'TRANSFERENCIA', '1.1.2'],
+    ['CAJA-DE-RUTA', 'RUTA', 'TRANSFERENCIA', '1.2.1.T'],
+  ] as const)('debita la cuenta de la caja receptora %s', async (codigo, tipo, metodoPago, cuenta) => {
+    const { service, prisma } = makeService();
+    await service.registrarPago({
+      pagoId: 'pago-1', cajaReceptora: { id: 'receptora', tipo, codigo },
+      montoCapital: 900, montoInteres: 100, montoMora: 0, metodoPago, createdBy: 'admin-1',
+    });
+    const asiento = prisma._tx.journalEntry.create.mock.calls[0][0].data;
+    expect(asiento.lines.create[0]).toMatchObject({ accountCode: cuenta, cajaId: 'receptora', debitAmount: 1000 });
+    expect(prisma._tx.caja.update).toHaveBeenCalledWith({
+      where: { id: 'receptora' }, data: { saldoActual: { increment: 1000 } },
+    });
+  });
+
   it('registra pagos sin línea de cartera cuando el abono no amortiza capital', async () => {
     const { service, prisma } = makeService();
 
     await service.registrarPago({
       pagoId: 'pago-solo-interes',
-      cajaRutaId: 'caja-ruta',
+      cajaReceptora: { id: 'caja-ruta', tipo: 'RUTA', codigo: 'CAJA-RUTA' },
       montoCapital: 0,
       montoInteres: 1000,
       montoMora: 0,

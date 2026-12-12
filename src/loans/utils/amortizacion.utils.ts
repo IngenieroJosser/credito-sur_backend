@@ -4,6 +4,7 @@
  */
 import { FrecuenciaPago } from '@prisma/client';
 import { getBogotaDayKey, getBogotaWeekday } from '../../utils/date-utils';
+import { DIAS_ENTRE_CUOTAS } from '../../common/frecuencia-comercial';
 
 // ── Tipos ──────────────────────────────────────────────────────────────────────
 
@@ -157,40 +158,18 @@ export function calcularInteresSimple(
 
 // ── Fecha de vencimiento por cuota ─────────────────────────────────────────────
 //
-// Estas dos funciones vivian como metodos privados de LoansService, y este
-// archivo tenia ademas una tercera version que no saltaba domingos ni manejaba la
-// zona de Bogota, que nadie importaba. approvals.service.ts tenia una cuarta,
-// declarada "duplicada brevemente aqui para el tx". Con cuatro copias, un credito
-// recibia fechas distintas segun por donde pasara. Ahora hay una sola y las dos
-// rutas (crear el prestamo y aprobarlo con cambios) llaman a esta.
-
-/**
- * Avanza la fecha al siguiente día hábil si cae en domingo.
- * Para pagos DIARIO: si cae en domingo, se mueve al lunes siguiente.
- * Para SEMANAL/QUINCENAL: si cae en domingo, se mueve al sábado anterior.
- * Para MENSUAL: si cae en domingo, se mueve al lunes siguiente.
- */
-export function saltarDomingo(fecha: Date, frecuencia: FrecuenciaPago): Date {
-  // 0 = Domingo (en Bogotá)
-  if (getBogotaWeekday(fecha) !== 0) return fecha;
-
-  const key = getBogotaDayKey(fecha);
-  if (!key) return fecha;
-
-  const shiftDays = (days: number) =>
-    new Date(`${key}T12:00:00-05:00`).getTime() + days * 86_400_000;
-
-  // Para diario/mensual: mover al lunes (siguiente día hábil)
-  if (
-    frecuencia === FrecuenciaPago.DIARIO ||
-    frecuencia === FrecuenciaPago.MENSUAL
-  ) {
-    return new Date(shiftDays(1));
-  }
-
-  // Para semanal/quincenal: mover al sábado (día hábil anterior)
-  return new Date(shiftDays(-1));
-}
+// Vivio como metodo privado de LoansService y aprobar con cambios tenia otra
+// copia: con las dos versiones un mismo credito recibia fechas distintas segun
+// por donde pasara. Ahora hay una sola y las dos rutas (crear el prestamo y
+// aprobarlo con cambios) llaman a esta.
+//
+// La fecha de vencimiento es CONTRACTUAL: si el plazo la deja en domingo, se
+// conserva tal cual. Antes se desplazaba al sabado anterior (semanal/quincenal)
+// o al lunes siguiente (diario/mensual), falseando el cronograma pactado. La
+// exclusion de domingos aplica solo a la GENERACION del credito diario
+// (`addDaysSkippingSunday`), no a un vencimiento ya pactado. Como el domingo no
+// hay jornada, esa cuota entra en la proxima jornada operativa por si sola: los
+// listados y la proyeccion la traen con `fechaVencimiento <= fin`.
 
 export function calcularFechaVencimiento(
   fechaBase: Date,
@@ -260,10 +239,13 @@ export function calcularFechaVencimiento(
       targetKey = addDaysSkippingSunday(baseKey, offset);
       break;
     case FrecuenciaPago.SEMANAL:
-      targetKey = addDaysPlain(baseKey, offset * 7);
+      targetKey = addDaysPlain(baseKey, offset * DIAS_ENTRE_CUOTAS.SEMANAL);
       break;
     case FrecuenciaPago.QUINCENAL:
-      targetKey = addDaysPlain(baseKey, offset * 15);
+      // Eran 15 dias. La quincena comercial de Credisur son DOS SEMANAS: con
+      // 15 el dia de la semana del cobro se corre cada vez y 16 cuotas acaban
+      // 15 dias tarde. Ver `common/frecuencia-comercial.ts`.
+      targetKey = addDaysPlain(baseKey, offset * DIAS_ENTRE_CUOTAS.QUINCENAL);
       break;
     case FrecuenciaPago.MENSUAL:
       targetKey = addMonths(baseKey, offset);
@@ -273,5 +255,5 @@ export function calcularFechaVencimiento(
   }
 
   // devolver un instante al mediodía Bogotá; el consumidor compara por día con helpers Bogotá
-  return saltarDomingo(toNoonBogota(targetKey), frecuencia);
+  return toNoonBogota(targetKey);
 }

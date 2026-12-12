@@ -17,12 +17,14 @@
  */
 
 import * as PDFDocument from 'pdfkit';
-import * as fs from 'fs';
-import * as path from 'path';
 import {
   formatBogotaFecha,
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
+import {
+  PALETA_PDF,
+  dibujarMarcaDeAgua,
+} from './maquinaria-export';
 
 // ─── Constantes de empresa ────────────────────────────────────────────────────
 
@@ -72,9 +74,9 @@ export interface ContratoData {
   modelo?: string;
 
   // Condiciones financieras
-  precioContado: number; // precio base / valor total
+  precioVentaPactado: number;
   abonoInicial: number; // 0 si no hay
-  montoFinanciado: number; // precioContado – abonoInicial
+  montoFinanciado: number; // precio acordado menos la inicial
   tasaInteres?: number; // % sobre el monto (ej: 20)
   interesTotal?: number;
   totalAPagar?: number; // montoFinanciado + interesTotal
@@ -96,14 +98,14 @@ export interface ContratoData {
 // ─── Paleta ───────────────────────────────────────────────────────────────────
 
 const C = {
-  AZUL_DARK: '#1A5F8A',
-  AZUL_MED: '#2B7BB5',
-  GRIS_TXT: '#2D3748',
-  GRIS_MED: '#718096',
-  GRIS_CLR: '#E2E8F0',
-  GRIS_FONDO: '#F7FAFC',
+  AZUL_DARK: PALETA_PDF.AZUL_CORPORATIVO,
+  AZUL_MED: PALETA_PDF.AZUL_MEDIO_DOCUMENTO,
+  GRIS_TXT: PALETA_PDF.TEXTO_DOCUMENTO,
+  GRIS_MED: PALETA_PDF.ATENUADO_DOCUMENTO,
+  GRIS_CLR: PALETA_PDF.BORDE,
+  GRIS_FONDO: PALETA_PDF.GRIS_FONDO,
   NEGRO: '#000000',
-  BLANCO: '#FFFFFF',
+  BLANCO: PALETA_PDF.BLANCO,
 };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -130,12 +132,6 @@ export function nombreDeArticuloConCantidad(data: {
   const nombre = data.articulo || LINEL;
   const unidades = Math.max(1, Math.trunc(Number(data.cantidadArticulo) || 1));
   return unidades > 1 ? `${unidades} x ${nombre}` : nombre;
-}
-
-function getLogoPath(): string | null {
-  const pProd = path.join(process.cwd(), 'dist/assets/logo.png');
-  const pDev = path.join(process.cwd(), 'src/assets/logo.png');
-  return fs.existsSync(pProd) ? pProd : fs.existsSync(pDev) ? pDev : null;
 }
 
 // ─── Generador PDF ────────────────────────────────────────────────────────────
@@ -167,20 +163,7 @@ export async function generarContratoPDF(
   let y = MT;
 
   // ── Watermark ───────────────────────────────────────────────────────────────
-  const drawWatermark = () => {
-    try {
-      const lp = getLogoPath();
-      if (lp) {
-        doc.save();
-        doc.opacity(0.05);
-        doc.image(lp, (PW - 280) / 2, (PH - 280) / 2, { width: 280 });
-        doc.restore();
-      }
-    } catch {
-      // El watermark es decorativo: si el logo no se puede dibujar
-      // (falta el archivo, o el PDF ya se cerro), el reporte sale igual.
-    }
-  };
+  const drawWatermark = () => dibujarMarcaDeAgua(doc, { opacidad: 0.05, ancho: 280 });
 
   // ── Helpers de dibujo ───────────────────────────────────────────────────────
 
@@ -306,7 +289,7 @@ export async function generarContratoPDF(
 
   fieldLine(
     'Valor total del artículo:',
-    data.precioContado ? `${fmtCOP(data.precioContado)}` : LINE,
+    data.precioVentaPactado ? `${fmtCOP(data.precioVentaPactado)}` : LINE,
   );
   fieldLine(
     'Abono inicial:',

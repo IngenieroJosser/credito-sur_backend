@@ -197,7 +197,7 @@ describe('una peticion abandonada', () => {
     );
 
     expect(medido).toHaveLength(1);
-    const motivo = (medido[0] as PromiseRejectedResult).reason as {
+    const motivo = (medido[0]).reason as {
       status: number;
       response: { retryAfterSeconds: number };
     };

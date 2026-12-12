@@ -5,6 +5,7 @@ import {
   generarPlantillaInventario,
 } from './plantilla-inventario';
 import { baseDeContado, precioDelPlazo } from '../precios-articulo';
+import { textoDeValor } from '../../common/texto.util';
 
 /**
  * Las fórmulas de la plantilla contra filas reales de la empresa.
@@ -220,7 +221,7 @@ describe('Las fórmulas dan los precios reales de la empresa', () => {
       // limite: se puede poner el plazo que se quiera.
       const encabezados: string[] = [];
       ws.getRow(6).eachCell({ includeEmpty: true }, (celda) => {
-        encabezados.push(String(celda.value ?? ''));
+        encabezados.push(textoDeValor(celda.value));
       });
       expect(encabezados.filter((h) => h.startsWith('Recargo'))).toEqual([]);
 

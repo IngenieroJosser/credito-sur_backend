@@ -46,8 +46,9 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { SWAGGER_JWT_AUTH } from '../auth/constants/swagger-auth.constants';
 import { RolUsuario, TipoAprobacion } from '@prisma/client';
-import { CreateLoanDto } from './dto/create-loan.dto';
+import { CreateLoanDto, TipoPrestamoDto } from './dto/create-loan.dto';
 import { ReprogramarCuotaDto } from './dto/reprogramar-cuota.dto';
+import { CorregirCuotaDto } from './dto/corregir-cuota.dto';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
 import { AuditService } from '../audit/audit.service';
@@ -56,8 +57,20 @@ import { ApprovalsService } from '../approvals/approvals.service';
 import { formatBogotaOffsetIso } from '../utils/date-utils';
 
 import { RequestConUsuario } from '../common/types';
+import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
 import { UpdateLoanDto } from './dto/update-loan.dto';
 import { SimularCreditoDto } from './dto/simular-credito.dto';
+import {
+  ConfirmarCorreccionArticuloHistoricoDto,
+  SimularCorreccionArticuloHistoricoDto,
+} from './dto/corregir-articulo-historico.dto';
+import { corregirArticuloHistorico } from './correccion-articulo-historico';
+import {
+  ConfirmarPlanAdministrativoDto,
+  EditarPlanAdministrativoDto,
+} from './dto/editar-plan-administrativo.dto';
+import { ReversarCargoProrrogaDto } from './dto/reversar-cargo-prorroga.dto';
+import { reversarCargoProrroga } from './reversar-cargo-prorroga';
 
 @ApiTags('loans')
 @ApiBearerAuth(SWAGGER_JWT_AUTH)
@@ -164,6 +177,11 @@ export class LoansController {
     @Query('ruta', new DefaultValuePipe('todas')) ruta: string,
     @Query('search', new DefaultValuePipe('')) search: string,
     @Query('tipo', new DefaultValuePipe('todos')) tipo: string,
+    /**
+     * Frecuencia de pago del crédito (`DIARIO`, `SEMANAL`, `QUINCENAL`,
+     * `MENSUAL`). `todos` no filtra.
+     */
+    @Query('frecuencia', new DefaultValuePipe('todos')) frecuencia: string,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
     @Query('limit', new DefaultValuePipe(8), ParseIntPipe) limit: number,
     @Request() req: RequestConUsuario,
@@ -172,6 +190,7 @@ export class LoansController {
     @Query('cursorId') cursorId?: string,
     @Query('hasta') hasta?: string,
     @Query('ids') ids?: string,
+    @Query('excluirEstado') excluirEstado?: string | string[],
   ) {
     // Validar límite máximo
     const safeLimit = Math.min(limit, 100); // Máximo 100 por página
@@ -189,6 +208,8 @@ export class LoansController {
         cursorId,
         hasta,
         ids,
+        frecuencia,
+        excluirEstado,
       },
       req.user,
     );
@@ -229,11 +250,13 @@ export class LoansController {
     @Query('estado') estado?: string,
     @Query('ruta') ruta?: string,
     @Query('search') search?: string,
+    @Query('frecuencia') frecuencia?: string,
   ) {
     const result = await this.loansService.exportLoans(format, {
       estado,
       ruta,
       search,
+      frecuencia,
     });
     res.setHeader('Content-Type', result.contentType);
     res.setHeader(
@@ -320,13 +343,13 @@ export class LoansController {
   }
   @Get(':id/contrato')
   @Roles(
-   RolUsuario.SUPER_ADMINISTRADOR,
-   RolUsuario.ADMIN,
-   RolUsuario.COORDINADOR,
-   RolUsuario.SUPERVISOR,
-   RolUsuario.PUNTO_DE_VENTA,
-   RolUsuario.COBRADOR,
-   RolUsuario.CONTADOR,
+    RolUsuario.SUPER_ADMINISTRADOR,
+    RolUsuario.ADMIN,
+    RolUsuario.COORDINADOR,
+    RolUsuario.SUPERVISOR,
+    RolUsuario.PUNTO_DE_VENTA,
+    RolUsuario.COBRADOR,
+    RolUsuario.CONTADOR,
   )
   @ApiOperation({ summary: 'Exportar contrato de crédito de artículo en PDF' })
   @ApiQuery({ name: 'format', enum: ['pdf'], required: false })
@@ -583,8 +606,13 @@ export class LoansController {
       throw new UnauthorizedException('Usuario no autenticado');
     }
 
-    if (req.user.rol === RolUsuario.PUNTO_DE_VENTA && createLoanDto.tipoPrestamo !== 'ARTICULO') {
-      throw new ForbiddenException('Punto de Venta solo puede crear créditos de artículo.');
+    if (
+      req.user.rol === RolUsuario.PUNTO_DE_VENTA &&
+      createLoanDto.tipoPrestamo !== TipoPrestamoDto.ARTICULO
+    ) {
+      throw new ForbiddenException(
+        'Punto de Venta solo puede crear créditos de artículo.',
+      );
     }
 
     // Asignar creador automáticamente desde el JWT
@@ -749,11 +777,116 @@ export class LoansController {
   }
 
   @Post(':id/simular-edicion')
-  @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.COORDINADOR, RolUsuario.ADMIN)
+  @Roles(
+    RolUsuario.SUPER_ADMINISTRADOR,
+    RolUsuario.COORDINADOR,
+    RolUsuario.ADMIN,
+  )
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Previsualizar cambios en las cuotas de un crédito existente' })
-  async simularEdicion(@Param('id') id: string, @Body() cambios: UpdateLoanDto) {
+  @ApiOperation({
+    summary: 'Previsualizar cambios en las cuotas de un crédito existente',
+  })
+  async simularEdicion(
+    @Param('id') id: string,
+    @Body() cambios: UpdateLoanDto,
+  ) {
     return this.loansService.simularEdicion(id, cambios);
+  }
+
+  @Post(':id/correccion-articulo-historico/simular')
+  @Roles(RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Comparar importes de un crédito de artículo histórico sin modificarlo',
+  })
+  simularCorreccionArticulo(
+    @Param('id') id: string,
+    @Body() datos: SimularCorreccionArticuloHistoricoDto,
+    @Request() req: RequestConUsuario,
+  ) {
+    return corregirArticuloHistorico(this.prisma, id, req.user, datos);
+  }
+
+  @Patch(':id/correccion-articulo-historico')
+  @Roles(RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR)
+  @ApiOperation({
+    summary:
+      'Confirmar una corrección histórica simulada y registrar su motivo',
+  })
+  confirmarCorreccionArticulo(
+    @Param('id') id: string,
+    @Body() datos: ConfirmarCorreccionArticuloHistoricoDto,
+    @Request() req: RequestConUsuario,
+  ) {
+    return corregirArticuloHistorico(this.prisma, id, req.user, datos, datos);
+  }
+
+  @Post(':id/plan-administrativo/simular')
+  @Roles(RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR)
+  @HttpCode(HttpStatus.OK)
+  simularPlanAdministrativo(
+    @Param('id') id: string,
+    @Body() datos: EditarPlanAdministrativoDto,
+    @Request() req: RequestConUsuario,
+  ) {
+    return this.loansService.editarPlanAdministrativo(id, datos, req.user);
+  }
+
+  @Patch(':id/plan-administrativo')
+  @Roles(RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR)
+  confirmarPlanAdministrativo(
+    @Param('id') id: string,
+    @Body() datos: ConfirmarPlanAdministrativoDto,
+    @Request() req: RequestConUsuario,
+  ) {
+    return this.loansService.editarPlanAdministrativo(
+      id,
+      datos,
+      req.user,
+      datos,
+    );
+  }
+
+  @Post(':id/prorrogas/:extensionId/reversar-cargo')
+  @Roles(RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR)
+  @HttpCode(HttpStatus.OK)
+  reversarCargoDeProrroga(
+    @Param('id') id: string,
+    @Param('extensionId') extensionId: string,
+    @Body() datos: ReversarCargoProrrogaDto,
+    @Request() req: RequestConUsuario,
+  ) {
+    return reversarCargoProrroga(
+      this.prisma,
+      id,
+      extensionId,
+      req.user,
+      datos.motivo,
+    );
+  }
+
+  @Patch(':id/cuotas/:cuotaId')
+  @Roles(RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR)
+  @HttpCode(HttpStatus.OK)
+  @UsePipes(new ValidationPipe({ transform: true }))
+  @ApiOperation({
+    summary: 'Corregir la fecha de vencimiento de una cuota',
+    description:
+      'Corrección administrativa de la fecha de vencimiento de una cuota, con o sin historial: conserva la identidad de la cuota, sus pagos, prórrogas y cargos de mora. Recalcula el estado de la cuota y del crédito.',
+  })
+  corregirFechaCuota(
+    @Param('id') id: string,
+    @Param('cuotaId') cuotaId: string,
+    @Body() datos: CorregirCuotaDto,
+    @Request() req: RequestConUsuario,
+  ) {
+    return this.loansService.corregirFechaCuota(
+      id,
+      cuotaId,
+      req.user.id,
+      datos,
+    );
   }
 
   @Patch(':id')
@@ -793,8 +926,12 @@ export class LoansController {
     @Body() updateData: UpdateLoanDto,
     @Request() req: RequestConUsuario,
   ) {
-    const userId = req.user.id;
-    return this.loansService.updateLoan(id, updateData, userId);
+    return this.loansService.updateLoan(
+      id,
+      updateData,
+      req.user.id,
+      req.user.rol,
+    );
   }
 
   @Patch(':id/restore')
@@ -831,12 +968,34 @@ export class LoansController {
   })
   async restoreLoan(
     @Param('id') id: string,
+    @Body() body: { motivo?: string },
     @Request() req: RequestConUsuario,
   ) {
     // Obtener usuario del request (JWT)
     const userId = req.user.id;
 
-    return this.loansService.restoreLoan(id, userId);
+    return this.loansService.restoreLoan(id, userId, body?.motivo);
+  }
+
+  @Patch(':id/reabrir-cerrado')
+  @Roles(RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Reabrir un crédito cerrado (pagado o incumplido)',
+    description:
+      'Reapertura administrativa autorizada con motivo: devuelve el crédito a ACTIVO/EN_MORA sin tocar pagos, cuotas ni asientos, para poder corregirlo con la edición del plan. Los créditos PERDIDA usan la restauración de archivados.',
+  })
+  async reabrirCreditoCerrado(
+    @Param('id') id: string,
+    @Body() body: { motivo?: string },
+    @Request() req: RequestConUsuario,
+  ) {
+    return this.loansService.reabrirCreditoCerrado(
+      id,
+      req.user.id,
+      body?.motivo,
+      req.user.rol,
+    );
   }
 
   @Post(':id/archive')
@@ -1049,27 +1208,31 @@ export class LoansController {
     fechaLimite.setDate(fechaLimite.getDate() + body.diasGracia);
 
     // 1. Crear solicitud de aprobación
-    const aprobacion = await this.prisma.aprobacion.create({
-      data: {
-        tipoAprobacion: 'PRORROGA_PAGO' as TipoAprobacion, // reutilizamos tipo existente
-        solicitadoPorId: usuarioId,
-        referenciaId: prestamoId,
-        tablaReferencia: 'Prestamo',
-        montoSolicitud: body.montoInteres,
-        datosSolicitud: {
-          tipo: 'ASIGNAR_MORA',
-          prestamoId,
-          numeroPrestamo: prestamo.numeroPrestamo,
-          cliente: nombreCliente,
-          montoInteres: body.montoInteres,
-          diasGracia: body.diasGracia,
-          fechaLimite: formatBogotaOffsetIso(fechaLimite),
-          comentarios: body.comentarios,
-          saldoPendiente: Number(prestamo.saldoPendiente),
-          asignadoPor: nombreUsuario,
-          rolAsignador: usuario?.rol,
+    const aprobacion = await this.prisma.$transaction(async (tx) => {
+      const creada = await tx.aprobacion.create({
+        data: {
+          tipoAprobacion: 'PRORROGA_PAGO' as TipoAprobacion, // reutilizamos tipo existente
+          solicitadoPorId: usuarioId,
+          referenciaId: prestamoId,
+          tablaReferencia: 'Prestamo',
+          montoSolicitud: body.montoInteres,
+          datosSolicitud: {
+            tipo: 'ASIGNAR_MORA',
+            prestamoId,
+            numeroPrestamo: prestamo.numeroPrestamo,
+            cliente: nombreCliente,
+            montoInteres: body.montoInteres,
+            diasGracia: body.diasGracia,
+            fechaLimite: formatBogotaOffsetIso(fechaLimite),
+            comentarios: body.comentarios,
+            saldoPendiente: Number(prestamo.saldoPendiente),
+            asignadoPor: nombreUsuario,
+            rolAsignador: usuario?.rol,
+          },
         },
-      },
+      });
+      await auditarSolicitudAprobacion(tx, creada);
+      return creada;
     });
 
     // 2. Registrar en auditoría
@@ -1211,36 +1374,40 @@ export class LoansController {
     const nuevaFecha = new Date();
     nuevaFecha.setDate(nuevaFecha.getDate() + dias);
 
-    const aprobacion = await this.prisma.aprobacion.create({
-      data: {
-        tipoAprobacion,
-        solicitadoPorId: usuarioId,
-        referenciaId: prestamoId,
-        tablaReferencia: 'Prestamo',
-        montoSolicitud: Number(prestamo.saldoPendiente),
-        datosSolicitud: {
-          tipo: 'GESTION_VENCIDA',
-          decision: body.decision,
-          prestamoId,
-          cuotaId,
-          numeroPrestamo: prestamo.numeroPrestamo,
-          cliente: nombreCliente,
-          clienteNombre: nombreCliente,
-          saldoPendiente: Number(prestamo.saldoPendiente),
-          montoInteres: Number(body.montoInteres || 0),
-          diasGracia: body.decision === 'CASTIGAR' ? 0 : dias,
-          fechaVencimientoOriginal: prestamo.fechaFin
-            ? formatBogotaOffsetIso(new Date(prestamo.fechaFin))
-            : undefined,
-          nuevaFechaVencimiento:
-            body.decision === 'PRORROGAR'
-              ? formatBogotaOffsetIso(nuevaFecha)
+    const aprobacion = await this.prisma.$transaction(async (tx) => {
+      const creada = await tx.aprobacion.create({
+        data: {
+          tipoAprobacion,
+          solicitadoPorId: usuarioId,
+          referenciaId: prestamoId,
+          tablaReferencia: 'Prestamo',
+          montoSolicitud: Number(prestamo.saldoPendiente),
+          datosSolicitud: {
+            tipo: 'GESTION_VENCIDA',
+            decision: body.decision,
+            prestamoId,
+            cuotaId,
+            numeroPrestamo: prestamo.numeroPrestamo,
+            cliente: nombreCliente,
+            clienteNombre: nombreCliente,
+            saldoPendiente: Number(prestamo.saldoPendiente),
+            montoInteres: Number(body.montoInteres || 0),
+            diasGracia: body.decision === 'CASTIGAR' ? 0 : dias,
+            fechaVencimientoOriginal: prestamo.fechaFin
+              ? formatBogotaOffsetIso(new Date(prestamo.fechaFin))
               : undefined,
-          comentarios: body.comentarios,
-          gestionadoPor: nombreUsuario,
-          rolGestor: usuario?.rol,
+            nuevaFechaVencimiento:
+              body.decision === 'PRORROGAR'
+                ? formatBogotaOffsetIso(nuevaFecha)
+                : undefined,
+            comentarios: body.comentarios,
+            gestionadoPor: nombreUsuario,
+            rolGestor: usuario?.rol,
+          },
         },
-      },
+      });
+      await auditarSolicitudAprobacion(tx, creada);
+      return creada;
     });
 
     await this.auditService.create({

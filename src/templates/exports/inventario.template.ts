@@ -10,12 +10,16 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
-import * as fs from 'fs';
-import * as path from 'path';
+import { formatBogotaFechaHora } from '../../utils/date-utils';
 import {
-  formatBogotaFecha,
-  formatBogotaFechaHora,
-} from '../../utils/date-utils';
+  PALETA_XLSX,
+  fmtCopExport,
+  fmtFechaExport,
+  rellenoSolido,
+  PALETA_PDF,
+  dibujarMarcaDeAgua,
+  dibujarPieDePagina,
+} from './maquinaria-export';
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
 
@@ -40,59 +44,37 @@ export interface InventarioTotales {
 
 // ─── Paleta ───────────────────────────────────────────────────────────────────
 
+/*
+ * Los tres colores que este reporte usa y la paleta compartida no trae: el
+ * rojo del stock por debajo del minimo y el gris pizarra de sus encabezados.
+ * Los demas vienen de `PALETA_XLSX`, donde se comprobo que coinciden valor por
+ * valor con los de las otras dos plantillas.
+ */
 const XL = {
-  AZUL_DARK: 'FF1A5F8A',
-  AZUL_MED: 'FF2B7BB5',
-  AZUL_PALE: 'FFEBF4FB',
-  NAR_MED: 'FFF07A28',
-  NAR_PALE: 'FFFEF3EC',
-  BLANCO: 'FFFFFFFF',
-  GRIS_TEXTO: 'FF2D3748',
-  GRIS_MED: 'FF718096',
-  GRIS_CLARO: 'FFE2E8F0',
+  ...PALETA_XLSX,
   ROJO_PALE: 'FFFEF2F2',
   ROJO_DARK: 'FFDC2626',
   SLATE: 'FF334155',
 } as const;
 
 const PDF = {
-  AZUL_DARK: '#1A5F8A',
-  AZUL_MED: '#2B7BB5',
-  AZUL_PALE: '#EBF4FB',
-  AZUL_SOFT: '#D6E9F5',
-  NAR_MED: '#F07A28',
-  NAR_SOFT: '#FDE8D5',
+  AZUL_DARK: PALETA_PDF.AZUL_CORPORATIVO,
+  AZUL_MED: PALETA_PDF.AZUL_MEDIO_DOCUMENTO,
+  AZUL_PALE: PALETA_PDF.AZUL_PALIDO_DOCUMENTO,
+  AZUL_SOFT: PALETA_PDF.AZUL_SUAVE,
+  NAR_MED: PALETA_PDF.NARANJA,
+  NAR_SOFT: PALETA_PDF.NARANJA_SUAVE,
   NAR_DARK: '#C05A18',
-  BLANCO: '#FFFFFF',
-  GRIS_TXT: '#2D3748',
-  GRIS_MED: '#718096',
-  GRIS_LINEA: '#E2E8F0',
-  GRIS_FONDO: '#F7FAFC',
-  ROJO_PALE: '#FEF2F2',
-  ROJO_DARK: '#DC2626',
+  BLANCO: PALETA_PDF.BLANCO,
+  GRIS_TXT: PALETA_PDF.TEXTO_DOCUMENTO,
+  GRIS_MED: PALETA_PDF.ATENUADO_DOCUMENTO,
+  GRIS_LINEA: PALETA_PDF.BORDE,
+  GRIS_FONDO: PALETA_PDF.GRIS_FONDO,
+  ROJO_PALE: PALETA_PDF.ROJO_SUAVE,
+  ROJO_DARK: PALETA_PDF.ROJO,
 } as const;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function fmtFecha(f: Date | string): string {
-  if (!f) return '';
-  const d = f instanceof Date ? f : new Date(f);
-  return isNaN(d.getTime()) ? String(f) : formatBogotaFecha(d);
-}
-
-function fmtCOP(v: number): string {
-  return `$${(v || 0).toLocaleString('es-CO')}`;
-}
-
-function getLogoPath(): string | null {
-  const prod = path.join(process.cwd(), 'dist/assets/logo.png');
-  const dev = path.join(process.cwd(), 'src/assets/logo.png');
-  return fs.existsSync(prod) ? prod : fs.existsSync(dev) ? dev : null;
-}
-
-function solidFill(argb: string): ExcelJS.Fill {
-  return { type: 'pattern', pattern: 'solid', fgColor: { argb } };
-}
 
 function borderHair(): Partial<ExcelJS.Borders> {
   return {
@@ -159,7 +141,7 @@ export async function generarExcelInventario(
     `Generado: ${formatBogotaFechaHora(new Date())}` +
       `  |  Total: ${totales.totalProductos}` +
       `  |  Bajo stock: ${totales.productosBajoStock}` +
-      `  |  Valor: ${fmtCOP(totales.totalValorInventario)}`,
+      `  |  Valor: ${fmtCopExport(totales.totalValorInventario)}`,
   ]);
   metaRow.font = { size: 9, color: { argb: XL.BLANCO } };
   metaRow.fill = {
@@ -179,7 +161,7 @@ export async function generarExcelInventario(
   headerRow.height = 22;
   headerRow.eachCell((cell, _colNum) => {
     cell.font = { bold: true, size: 9, color: { argb: XL.BLANCO } };
-    cell.fill = solidFill(XL.AZUL_MED);
+    cell.fill = rellenoSolido(XL.AZUL_MED);
     cell.alignment = {
       horizontal: 'center',
       vertical: 'middle',
@@ -208,11 +190,11 @@ export async function generarExcelInventario(
       stock: Number(f.stock) || 0,
       stockMinimo: Number(f.stockMinimo) || 0,
       activo: f.activo ? 'Activo' : 'Inactivo',
-      creadoEn: fmtFecha(f.creadoEn),
+      creadoEn: fmtFechaExport(f.creadoEn),
     });
 
     row.eachCell({ includeEmpty: true }, (cell) => {
-      cell.fill = solidFill(rowBg);
+      cell.fill = rellenoSolido(rowBg);
       cell.font = { size: 9, color: { argb: XL.GRIS_TEXTO } };
       cell.alignment = { vertical: 'middle' };
       cell.border = borderHair();
@@ -255,7 +237,7 @@ export async function generarExcelInventario(
   tRow.getCell(1).alignment = { horizontal: 'right', vertical: 'middle' };
   tRow.height = 22;
   tRow.eachCell({ includeEmpty: true }, (cell, cn) => {
-    cell.fill = solidFill(cn <= 5 ? XL.NAR_MED : XL.NAR_PALE);
+    cell.fill = rellenoSolido(cn <= 5 ? XL.NAR_MED : XL.NAR_PALE);
     cell.font = {
       bold: true,
       color: { argb: cn <= 5 ? XL.BLANCO : XL.GRIS_TEXTO },
@@ -311,34 +293,11 @@ export async function generarPDFInventario(
   const PH = doc.page.height; // 612
 
   // ── Watermark ──────────────────────────────────────────────────────────────
-  const logoPath = getLogoPath();
-  const drawWatermark = () => {
-    if (!logoPath) return;
-    try {
-      doc.save();
-      doc.opacity(0.08);
-      doc.image(logoPath, (PW - 300) / 2, (PH - 300) / 2, { width: 300 });
-      doc.restore();
-    } catch {
-      // El watermark es decorativo: si el logo no se puede dibujar
-      // (falta el archivo, o el PDF ya se cerro), el reporte sale igual.
-    }
-  };
+  const drawWatermark = () => dibujarMarcaDeAgua(doc);
 
   // ── Footer ─────────────────────────────────────────────────────────────────
   let pageNumber = 1;
-  const drawFooter = () => {
-    doc
-      .fontSize(7)
-      .font('Helvetica')
-      .fillColor(PDF.GRIS_MED)
-      .text(
-        `Pág. ${pageNumber}  •  Generado: ${formatBogotaFechaHora(new Date())}`,
-        0,
-        PH - 25,
-        { align: 'right', width: PW - 30 },
-      );
-  };
+  const drawFooter = () => dibujarPieDePagina(doc, pageNumber, PDF.GRIS_MED);
 
   // ── Header — retorna Y donde empieza la tabla ──────────────────────────────
   const drawHeader = (): number => {
@@ -377,7 +336,7 @@ export async function generarPDFInventario(
       .font('Helvetica')
       .fillColor(PDF.GRIS_TXT)
       .text(
-        `Total: ${totales.totalProductos}   |   Bajo stock: ${totales.productosBajoStock}   |   Valor total: ${fmtCOP(totales.totalValorInventario)}`,
+        `Total: ${totales.totalProductos}   |   Bajo stock: ${totales.productosBajoStock}   |   Valor total: ${fmtCopExport(totales.totalValorInventario)}`,
         40,
         91,
         { width: PW - 80 },
@@ -402,7 +361,7 @@ export async function generarPDFInventario(
       },
       {
         label: 'VALOR INVENTARIO',
-        val: fmtCOP(totales.totalValorInventario),
+        val: fmtCopExport(totales.totalValorInventario),
         bg: PDF.NAR_SOFT,
         color: PDF.NAR_DARK,
       },
@@ -458,11 +417,11 @@ export async function generarPDFInventario(
       fila.codigo || '',
       fila.nombre || '',
       fila.categoria || '',
-      fmtCOP(Number(fila.costo) || 0),
+      fmtCopExport(Number(fila.costo) || 0),
       String(fila.stock ?? ''),
       String(fila.stockMinimo ?? ''),
       fila.activo ? 'Activo' : 'Inactivo',
-      fmtFecha(fila.creadoEn),
+      fmtFechaExport(fila.creadoEn),
     ];
 
     // rowH determinado SOLO por Artículo (ci=1) — la única col que puede wrappear
@@ -570,7 +529,7 @@ export async function generarPDFInventario(
     .font('Helvetica-Bold')
     .fillColor(PDF.NAR_MED)
     .fontSize(8)
-    .text(fmtCOP(totales.totalValorInventario), costoX + 2, y + 9, {
+    .text(fmtCopExport(totales.totalValorInventario), costoX + 2, y + 9, {
       width: PDF_COLS[3].w - 4,
       align: 'right',
     });

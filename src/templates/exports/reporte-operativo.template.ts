@@ -8,12 +8,19 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
-import * as fs from 'fs';
-import * as path from 'path';
 import {
   formatBogotaFecha,
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
+import {
+  PALETA_PDF,
+  dibujarMarcaDeAgua,
+  dibujarPieDePagina,
+} from './maquinaria-export';
+import {
+  EFICIENCIA_SIN_META,
+  textoDeEficiencia,
+} from '../../reports/meta-recaudo';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -22,7 +29,8 @@ export interface OperativoRow {
   cobrador: string;
   meta: number;
   recaudado: number;
-  eficiencia: number;
+  /** `null` cuando la meta del periodo era cero: el porcentaje no aplica. */
+  eficiencia: number | null;
   nuevosPrestamos: number;
   nuevosClientes: number;
   montoNuevosPrestamos?: number;
@@ -31,10 +39,10 @@ export interface OperativoRow {
 export interface OperativoResumen {
   totalRecaudo: number;
   totalMeta: number;
-  porcentajeGlobal: number;
+  porcentajeGlobal: number | null;
   totalPrestamosNuevos: number;
   totalAfiliaciones: number;
-  efectividadPromedio: number;
+  efectividadPromedio: number | null;
   periodo: string;
   fechaInicio?: Date | string;
   fechaFin?: Date | string;
@@ -124,7 +132,7 @@ export async function generarExcelOperativo(
       cobrador: fila.cobrador,
       meta: fila.meta,
       recaudado: fila.recaudado,
-      eficiencia: fila.eficiencia,
+      eficiencia: fila.eficiencia ?? EFICIENCIA_SIN_META,
       nuevosPrestamos: fila.nuevosPrestamos,
       nuevosClientes: fila.nuevosClientes,
       montoNuevosPrestamos: fila.montoNuevosPrestamos || 0,
@@ -148,7 +156,7 @@ export async function generarExcelOperativo(
     // Color rojo si eficiencia < 70%
     const eficienciaIdx =
       ws.columns.findIndex((c) => c.key === 'eficiencia') + 1;
-    if (eficienciaIdx > 0 && fila.eficiencia < 70) {
+    if (eficienciaIdx > 0 && (fila.eficiencia ?? 100) < 70) {
       row.getCell(eficienciaIdx).font = {
         color: { argb: 'FFDC2626' },
         bold: true,
@@ -161,7 +169,7 @@ export async function generarExcelOperativo(
     ruta: 'TOTALES',
     meta: resumen.totalMeta,
     recaudado: resumen.totalRecaudo,
-    eficiencia: resumen.porcentajeGlobal,
+    eficiencia: resumen.porcentajeGlobal ?? EFICIENCIA_SIN_META,
     nuevosPrestamos: resumen.totalPrestamosNuevos,
     nuevosClientes: resumen.totalAfiliaciones,
   });
@@ -218,12 +226,15 @@ export async function generarExcelOperativo(
   [
     { indicador: 'Total Recaudado', valor: resumen.totalRecaudo },
     { indicador: 'Meta Total', valor: resumen.totalMeta },
-    { indicador: 'Eficiencia Global (%)', valor: resumen.porcentajeGlobal },
+    {
+      indicador: 'Eficiencia Global (%)',
+      valor: resumen.porcentajeGlobal ?? EFICIENCIA_SIN_META,
+    },
     { indicador: 'Préstamos Nuevos', valor: resumen.totalPrestamosNuevos },
     { indicador: 'Clientes Nuevos', valor: resumen.totalAfiliaciones },
     {
       indicador: 'Efectividad Promedio Rutas (%)',
-      valor: resumen.efectividadPromedio,
+      valor: resumen.efectividadPromedio ?? EFICIENCIA_SIN_META,
     },
   ].forEach((item) => {
     const row = ws2.addRow({ indicador: item.indicador, valor: item.valor });
@@ -260,41 +271,22 @@ export async function generarPDFOperativo(
   const buffers: Buffer[] = [];
   doc.on('data', (chunk: Buffer) => buffers.push(chunk));
 
-  const BLANCO = '#FFFFFF';
-  const GRIS_CLR = '#E2E8F0';
-  const GRIS_MED = '#94A3B8';
-  const GRIS_TXT = '#475569';
-  const AZUL_DARK = '#1A5F8A';
-  const AZUL_MED = '#2676AC';
-  const AZUL_PALE = '#F0F9FF';
-  const NAR_DARK = '#D95C0F';
-  const NAR_MED = '#F07A28';
-  const NAR_SOFT = '#FDE8D5';
+  const {
+    BLANCO,
+    BORDE: GRIS_CLR,
+    ATENUADO_LISTADO: GRIS_MED,
+    TEXTO_LISTADO: GRIS_TXT,
+    AZUL_CORPORATIVO: AZUL_DARK,
+    AZUL_MEDIO_LISTADO: AZUL_MED,
+    AZUL_PALIDO_LISTADO: AZUL_PALE,
+    NARANJA_OSCURO_LISTADO: NAR_DARK,
+    NARANJA: NAR_MED,
+    NARANJA_SUAVE: NAR_SOFT,
+  } = PALETA_PDF;
 
   const fmtCOP = (v: number) => `$${(v || 0).toLocaleString('es-CO')}`;
 
-  const getLogoPath = () => {
-    const pProd = path.join(process.cwd(), 'dist/assets/logo.png');
-    const pDev = path.join(process.cwd(), 'src/assets/logo.png');
-    return fs.existsSync(pProd) ? pProd : fs.existsSync(pDev) ? pDev : null;
-  };
-
-  const drawWatermark = () => {
-    try {
-      const lp = getLogoPath();
-      if (lp) {
-        doc.save();
-        doc.opacity(0.08);
-        const W = doc.page.width;
-        const H = doc.page.height;
-        doc.image(lp, (W - 300) / 2, (H - 300) / 2, { width: 300 });
-        doc.restore();
-      }
-    } catch {
-      // El watermark es decorativo: si el logo no se puede dibujar
-      // (falta el archivo, o el PDF ya se cerro), el reporte sale igual.
-    }
-  };
+  const drawWatermark = () => dibujarMarcaDeAgua(doc);
 
   let pageNumber = 1;
 
@@ -336,7 +328,7 @@ export async function generarPDFOperativo(
       {
         label: 'META TOTAL',
         val: fmtCOP(resumen.totalMeta),
-        bg: '#D6E9F5',
+        bg: PALETA_PDF.AZUL_SUAVE,
         color: AZUL_DARK,
       },
       {
@@ -347,14 +339,14 @@ export async function generarPDFOperativo(
       },
       {
         label: 'EFICIENCIA',
-        val: `${resumen.porcentajeGlobal}%`,
-        bg: '#F0F4F8',
+        val: textoDeEficiencia(resumen.porcentajeGlobal),
+        bg: PALETA_PDF.FILA_ALTERNA,
         color: GRIS_TXT,
       },
       {
         label: 'PRÉSTAMOS NUEVOS',
         val: String(resumen.totalPrestamosNuevos),
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         color: GRIS_TXT,
       },
     ].forEach((m, i) => {
@@ -374,17 +366,7 @@ export async function generarPDFOperativo(
     return kY + 58;
   };
 
-  const drawFooter = () => {
-    const W = doc.page.width;
-    const H = doc.page.height;
-    doc.fontSize(7).font('Helvetica').fillColor(GRIS_MED);
-    doc.text(
-      `Pág. ${pageNumber}  •  Generado: ${formatBogotaFechaHora(new Date())}`,
-      0,
-      H - 25,
-      { align: 'right', width: W - 30 },
-    );
-  };
+  const drawFooter = () => dibujarPieDePagina(doc, pageNumber, GRIS_MED);
 
   const cols = [
     { label: 'Ruta', width: 130 },
@@ -427,7 +409,7 @@ export async function generarPDFOperativo(
       fila.cobrador || '',
       fmtCOP(fila.meta || 0),
       fmtCOP(fila.recaudado || 0),
-      `${fila.eficiencia || 0}%`,
+      textoDeEficiencia(fila.eficiencia),
       String(fila.nuevosPrestamos || 0),
       String(fila.nuevosClientes || 0),
       fmtCOP(fila.montoNuevosPrestamos || 0),
@@ -455,7 +437,9 @@ export async function generarPDFOperativo(
     }
 
     const baseBg = i % 2 === 0 ? BLANCO : AZUL_PALE;
-    const bg = fila.eficiencia < 70 ? '#FEF2F2' : baseBg; // Rojo muy claro si eficiencia baja
+    // Sin meta no se pinta de rojo: no es una eficiencia baja, es que no
+    // habia nada que cobrar.
+    const bg = (fila.eficiencia ?? 100) < 70 ? PALETA_PDF.ROJO_SUAVE : baseBg;
 
     doc.rect(tableLeft, y, tableWidth, maxRowHeight).fill(bg);
     doc
@@ -476,8 +460,8 @@ export async function generarPDFOperativo(
 
       if (ci === 3) {
         doc.font('Helvetica-Bold').fillColor(AZUL_DARK);
-      } else if (ci === 4 && fila.eficiencia < 70) {
-        doc.font('Helvetica-Bold').fillColor('#DC2626');
+      } else if (ci === 4 && (fila.eficiencia ?? 100) < 70) {
+        doc.font('Helvetica-Bold').fillColor(PALETA_PDF.ROJO);
       } else if (ci === 1) {
         doc.font('Helvetica-Bold').fillColor(AZUL_DARK);
       } else if (ci === 0) {
@@ -510,7 +494,7 @@ export async function generarPDFOperativo(
   [
     `$${resumen.totalMeta.toLocaleString('es-CO')}`,
     `$${resumen.totalRecaudo.toLocaleString('es-CO')}`,
-    `${resumen.porcentajeGlobal}%`,
+    textoDeEficiencia(resumen.porcentajeGlobal),
     String(resumen.totalPrestamosNuevos),
     String(resumen.totalAfiliaciones),
     `$${filas.reduce((acc, f) => acc + (f.montoNuevosPrestamos || 0), 0).toLocaleString('es-CO')}`,

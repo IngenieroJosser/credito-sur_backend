@@ -45,13 +45,26 @@ describe('ReportsService operational report', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
       cuota: {
+        // La cuota lleva estado y fecha porque la meta del periodo se decide
+        // por la fecha EFECTIVA: una cuota sin fecha no cae en ningun periodo.
+        // El interes de mora va distinto de cero a proposito, para fijar que
+        // NO se suma a la meta: 200.000, no 230.000.
         findMany: jest.fn().mockResolvedValue([
           {
+            id: 'cuota-1',
+            estado: 'PENDIENTE',
             monto: 200000,
-            montoInteresMora: 0,
+            montoPagado: 0,
+            fechaPago: null,
+            fechaVencimiento: new Date(),
+            fechaVencimientoProrroga: null,
+            montoInteresMora: 30000,
             prestamo: { rutaId: 'ruta-1' },
           },
         ]),
+      },
+      detallePago: {
+        findMany: jest.fn().mockResolvedValue([]),
       },
     };
     const service = new ReportsService(
@@ -121,16 +134,31 @@ describe('ReportsService operational report', () => {
       cuota: {
         findMany: jest.fn().mockResolvedValue([
           {
+            id: 'cuota-1',
+            estado: 'PENDIENTE',
             monto: 200000,
+            montoPagado: 0,
+            fechaPago: null,
+            fechaVencimiento: new Date(),
+            fechaVencimientoProrroga: null,
             montoInteresMora: 0,
             prestamo: { rutaId: 'ruta-1' },
           },
           {
+            id: 'cuota-2',
+            estado: 'PENDIENTE',
             monto: 100000,
+            montoPagado: 0,
+            fechaPago: null,
+            fechaVencimiento: new Date(),
+            fechaVencimientoProrroga: null,
             montoInteresMora: 0,
             prestamo: { rutaId: 'ruta-2' },
           },
         ]),
+      },
+      detallePago: {
+        findMany: jest.fn().mockResolvedValue([]),
       },
     };
     const service = new ReportsService(

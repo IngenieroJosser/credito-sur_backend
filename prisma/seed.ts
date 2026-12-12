@@ -187,11 +187,53 @@ async function main() {
     'Cobrador123!',
   );
 
+  /*
+   * La contrasena va EXPLICITA, como en los otros cinco.
+   *
+   * Sin el argumento, `crearUsuarioPorRol` cae a `${rol}_1234`, o sea
+   * `CONTADOR_1234`, mientras `e2e/sesion.ts` -y quien prueba a mano- usa
+   * `Contador123!`. Medido el 09-12-2026: la fila CONTADOR de
+   * `pantallas-por-rol` fallaba con 401 «Credenciales incorrectas» y el
+   * sintoma era un timeout esperando que la pantalla saliera de /login, que
+   * parece un fallo de la pantalla y no lo es.
+   */
   await crearUsuarioPorRol(
     'contador@credisur.com',
     'Contador',
     'General',
     RolUsuario.CONTADOR,
+    'Contador123!',
+  );
+
+  /*
+   * Los dos roles que el seed no cubria.
+   *
+   * Medido el 09-12-2026: el seed creaba seis usuarios para solo CUATRO roles
+   * -SUPER_ADMINISTRADOR dos veces, COORDINADOR, SUPERVISOR, COBRADOR y
+   * CONTADOR-. No habia NINGUN usuario con rol ADMIN ni con PUNTO_DE_VENTA,
+   * asi que dos de las siete filas de `pantallas-por-rol` no se podian correr
+   * contra una base recien sembrada: ni esas pantallas ni sus permisos se
+   * comprobaban nunca.
+   *
+   * Los correos y las claves son los que `e2e/sesion.ts` ya tenia escritos.
+   * OJO con el dominio del ADMIN: es `@creditosur.com`, como el superadmin, y
+   * no `@credisur.com` del resto. No es un descuido: `admin@credisur.com` ya
+   * existe arriba y es SUPER_ADMINISTRADOR, que es otro usuario y otro rol.
+   */
+  await crearUsuarioPorRol(
+    'admin@creditosur.com',
+    'Admin',
+    'General',
+    RolUsuario.ADMIN,
+    'Admin123!',
+  );
+
+  await crearUsuarioPorRol(
+    'ventas@credisur.com',
+    'Punto',
+    'De Venta',
+    RolUsuario.PUNTO_DE_VENTA,
+    'Ventas123!',
   );
 
   await crearCatalogoContable();

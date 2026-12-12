@@ -74,6 +74,8 @@ describe('El dinero se maneja en pesos enteros', () => {
       expect(porQueNoEsDinero('mucho dinero')).toContain('no es un número');
       expect(porQueNoEsDinero(NaN)).toContain('no es un número');
       // `1e309` desborda a Infinity al leerse; sin esto entraba como cifra.
+      // El literal pierde precision a proposito: eso ES el caso de prueba.
+      // eslint-disable-next-line no-loss-of-precision
       expect(porQueNoEsDinero(1e309)).toContain('no es un número');
     });
 

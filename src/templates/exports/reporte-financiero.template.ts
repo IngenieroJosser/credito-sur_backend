@@ -8,12 +8,14 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
-import * as fs from 'fs';
-import * as path from 'path';
 import {
   formatBogotaFecha,
-  formatBogotaFechaHora,
 } from '../../utils/date-utils';
+import {
+  PALETA_PDF,
+  dibujarMarcaDeAgua,
+  dibujarPieDePagina,
+} from './maquinaria-export';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -315,44 +317,25 @@ export async function generarPDFFinanciero(
   const buffers: Buffer[] = [];
   doc.on('data', (chunk: Buffer) => buffers.push(chunk));
 
-  const BLANCO = '#FFFFFF';
-  const GRIS_CLR = '#E2E8F0';
-  const GRIS_MED = '#94A3B8';
-  const GRIS_TXT = '#475569';
-  const AZUL_DARK = '#1A5F8A';
-  const AZUL_MED = '#2676AC';
-  const AZUL_PALE = '#F0F9FF';
-  const _NAR_DARK = '#D95C0F';
-  const NAR_MED = '#F07A28';
-  const NAR_SOFT = '#FDE8D5';
-  const VERDE_DARK = '#059669';
+  const {
+    BLANCO,
+    BORDE: GRIS_CLR,
+    ATENUADO_LISTADO: GRIS_MED,
+    TEXTO_LISTADO: GRIS_TXT,
+    AZUL_CORPORATIVO: AZUL_DARK,
+    AZUL_MEDIO_LISTADO: AZUL_MED,
+    AZUL_PALIDO_LISTADO: AZUL_PALE,
+    NARANJA_OSCURO_LISTADO: _NAR_DARK,
+    NARANJA: NAR_MED,
+    NARANJA_SUAVE: NAR_SOFT,
+    VERDE: VERDE_DARK,
+  } = PALETA_PDF;
   const VERDE_PALE = '#F0FDF4';
-  const ROJO_DARK = '#DC2626';
+  const { ROJO: ROJO_DARK } = PALETA_PDF;
 
   const fmtCOP = (v: number) => `$${(v || 0).toLocaleString('es-CO')}`;
 
-  const getLogoPath = () => {
-    const pProd = path.join(process.cwd(), 'dist/assets/logo.png');
-    const pDev = path.join(process.cwd(), 'src/assets/logo.png');
-    return fs.existsSync(pProd) ? pProd : fs.existsSync(pDev) ? pDev : null;
-  };
-
-  const drawWatermark = () => {
-    try {
-      const lp = getLogoPath();
-      if (lp) {
-        doc.save();
-        doc.opacity(0.08);
-        const W = doc.page.width;
-        const H = doc.page.height;
-        doc.image(lp, (W - 300) / 2, (H - 300) / 2, { width: 300 });
-        doc.restore();
-      }
-    } catch {
-      // El watermark es decorativo: si el logo no se puede dibujar
-      // (falta el archivo, o el PDF ya se cerro), el reporte sale igual.
-    }
-  };
+  const drawWatermark = () => dibujarMarcaDeAgua(doc);
 
   let pageNumber = 1;
 
@@ -397,19 +380,19 @@ export async function generarPDFFinanciero(
       {
         label: 'EGRESOS TOTALES',
         val: fmtCOP(resumen.egresos),
-        bg: '#FEF2F2',
+        bg: PALETA_PDF.ROJO_SUAVE,
         color: ROJO_DARK,
       },
       {
         label: 'UTILIDAD NETA',
         val: fmtCOP(resumen.utilidad),
-        bg: resumen.utilidad >= 0 ? VERDE_PALE : '#FEF2F2',
+        bg: resumen.utilidad >= 0 ? VERDE_PALE : PALETA_PDF.ROJO_SUAVE,
         color: resumen.utilidad >= 0 ? VERDE_DARK : ROJO_DARK,
       },
       {
         label: 'MARGEN DE GANANCIA',
         val: `${resumen.margen}%`,
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         color: AZUL_DARK,
       },
     ].forEach((m, i) => {
@@ -429,17 +412,7 @@ export async function generarPDFFinanciero(
     return kY + 65;
   };
 
-  const drawFooter = () => {
-    const W = doc.page.width;
-    const H = doc.page.height;
-    doc.fontSize(7).font('Helvetica').fillColor(GRIS_MED);
-    doc.text(
-      `Pág. ${pageNumber}  •  Generado: ${formatBogotaFechaHora(new Date())}`,
-      0,
-      H - 25,
-      { align: 'right', width: W - 40 },
-    );
-  };
+  const drawFooter = () => dibujarPieDePagina(doc, pageNumber, GRIS_MED, { margenDerecho: 40 });
 
   drawWatermark();
   let y = drawPageHeader();

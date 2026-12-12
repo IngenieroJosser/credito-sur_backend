@@ -94,7 +94,7 @@ describe('el delta de creditos va ordenado para el cursor', () => {
 
     await servicio.getAllLoans({ limit: 100, page: 1 }, actor);
 
-    expect(ordenDelListado()).toEqual({ creadoEn: 'desc' });
+    expect(ordenDelListado()).toEqual([{ creadoEn: 'desc' }, { id: 'asc' }]);
   });
 
   it('con «desde», va por actualizadoEn ascendente', async () => {
@@ -118,6 +118,6 @@ describe('el delta de creditos va ordenado para el cursor', () => {
 
     await servicio.getAllLoans({ limit: 100, page: 1, desde: 'vaya' }, actor);
 
-    expect(ordenDelListado()).toEqual({ creadoEn: 'desc' });
+    expect(ordenDelListado()).toEqual([{ creadoEn: 'desc' }, { id: 'asc' }]);
   });
 });

@@ -15,7 +15,7 @@ import { NotificacionesService } from './notificaciones.service';
 import { comoPrisma, dependenciaSinUsar } from '../common/testing/dobles';
 import type { NotificacionesGateway } from './notificaciones.gateway';
 
-function buildService(overrides = {}) {
+function buildService(_overrides = {}) {
   const lotes: number[] = [];
   const aprobadoresCreados: string[] = [];
 
@@ -50,7 +50,7 @@ function buildService(overrides = {}) {
   } as unknown as NotificacionesGateway;
 
   const svc = new NotificacionesService(
-    prisma as ReturnType<typeof comoPrisma>,
+    prisma,
     gateway,
     dependenciaSinUsar(),
   );
@@ -116,7 +116,7 @@ describe('notifyApprovers — lotes con cursor (commit 9af9f18)', () => {
       notificacion: { create: jest.fn().mockResolvedValue({ id: 'x' }) },
     });
     const gateway = { enviarNotificacionAUsuario: jest.fn(), notificarActualizacion: jest.fn() } as unknown as NotificacionesGateway;
-    const svc = new NotificacionesService(prisma as ReturnType<typeof comoPrisma>, gateway, dependenciaSinUsar());
+    const svc = new NotificacionesService(prisma, gateway, dependenciaSinUsar());
 
     await svc.notifyApprovers({ titulo: 'Test 50', mensaje: 'Msg' });
 
@@ -143,7 +143,7 @@ describe('notifyApprovers — lotes con cursor (commit 9af9f18)', () => {
       },
     });
     const gateway = { enviarNotificacionAUsuario: jest.fn(), notificarActualizacion: jest.fn() } as unknown as NotificacionesGateway;
-    const svc = new NotificacionesService(prisma as ReturnType<typeof comoPrisma>, gateway, dependenciaSinUsar());
+    const svc = new NotificacionesService(prisma, gateway, dependenciaSinUsar());
 
     // Promise.all rechaza si alguno falla — el lote completo falla
     // El catch externo lo captura y registra sin propagar

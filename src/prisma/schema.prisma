@@ -285,6 +285,19 @@ model PrecioProducto {
   @@map("precios_productos")
 }
 
+// AVISO: esta tabla tiene un CHECK creado a mano en la migracion
+// 20261127150000_expediente_historico, que Prisma no sabe representar aqui:
+//   prestamo_prueba_historica_sin_cobranza
+//     CHECK (NOT "soloPruebaHistorica"
+//            OR (estado = 'BORRADOR' AND "estadoAprobacion" = 'PENDIENTE'
+//                AND "cargaHistoricaEn" IS NOT NULL))
+// Impide que un prestamo marcado como prueba historica salga a cobrarse.
+// Mismo riesgo que los dos indices parciales avisados mas abajo
+// (AsignacionRuta y Caja): `prisma db push` NO lo crea -medido comparando
+// una base hecha con `migrate deploy` contra otra hecha con `db push`-, y
+// `prisma migrate dev` lo puede detectar como drift y generar un DROP.
+// Si aparece un DROP CONSTRAINT con ese nombre en una migracion generada,
+// quitalo. La via de despliegue es `migrate deploy`, no `db push`.
 model Prestamo {
   id                   String               @id @default(uuid())
   numeroPrestamo       String               @unique @db.VarChar(50)
@@ -326,6 +339,13 @@ model Prestamo {
   totalPagado          Decimal              @default(0) @db.Decimal(12, 2)
   capitalPagado        Decimal              @default(0) @db.Decimal(12, 2)
   interesPagado        Decimal              @default(0) @db.Decimal(12, 2)
+  /// Interes pactado que el cliente ya no va a pagar porque abono por
+  /// adelantado. El interes de Credisur es plano: se calcula una vez al abrir
+  /// el credito y se reparte entre las cuotas, asi que quien prepaga capital no
+  /// debe el interes de las semanas que ya no va a deber. `interesTotal` se
+  /// conserva intacto -son las condiciones originales del contrato- y el total
+  /// que el cliente acabara pagando es `monto + interesTotal - interesCondonado`.
+  interesCondonado     Decimal              @default(0) @db.Decimal(12, 2)
   interesMoraPagado    Decimal              @default(0) @db.Decimal(12, 2)
   saldoPendiente       Decimal              @default(0) @db.Decimal(12, 2)
   creadoEn             DateTime             @default(now())
@@ -362,6 +382,7 @@ model Prestamo {
   precioProducto   PrecioProducto? @relation("PrecioProductoPrestamos", fields: [precioProductoId], references: [id])
   producto         Producto?       @relation(fields: [productoId], references: [id])
   cuotas           Cuota[]
+  ajustesCuota     AjusteCuota[]
   extensiones      ExtensionPago[]
   archivos         Multimedia[]    @relation("MultimediaPrestamo")
   ruta             Ruta?           @relation(fields: [rutaId], references: [id])
@@ -413,6 +434,8 @@ model Cuota {
   extension                ExtensionPago? @relation(fields: [extensionId], references: [id])
   prestamo                 Prestamo       @relation(fields: [prestamoId], references: [id])
   detallesPago             DetallePago[]
+  ajustesOrigen            AjusteCuota[]  @relation("AjusteCuotaOrigen")
+  ajustesDestino           AjusteCuota[]  @relation("AjusteCuotaDestino")
 
   @@unique([prestamoId, numeroCuota])
   @@index([prestamoId])
@@ -461,6 +484,8 @@ model Pago {
   notas                String?
   fechaOperativaRuta   String?              @db.VarChar(10)
   origenGestion        String?              @db.VarChar(50)
+  /// Versión del crédito al aplicar el pago, asignada bajo bloqueo del crédito.
+  versionAplicacion    Int?
   creadoEn             DateTime             @default(now())
   actualizadoEn        DateTime             @updatedAt
   estadoSincronizacion EstadoSincronizacion @default(PENDIENTE)
@@ -470,8 +495,10 @@ model Pago {
   prestamo             Prestamo             @relation(fields: [prestamoId], references: [id])
   ruta                 Ruta?                @relation(fields: [rutaId], references: [id])
   detalles             DetallePago[]
+  ajustesCuota         AjusteCuota[]
   archivos             Multimedia[]         @relation("MultimediaPago")
   recibo               Recibo?
+  reversion            ReversionPago?
 
   @@index([numeroPago])
   @@index([clienteId])
@@ -482,6 +509,23 @@ model Pago {
   @@index([fechaOperativaRuta])
   @@index([origenGestion])
   @@index([estadoSincronizacion])
+  @@unique([prestamoId, versionAplicacion])
+}
+
+model ReversionPago {
+  pagoId               String    @id
+  pago                 Pago      @relation(fields: [pagoId], references: [id], onDelete: Restrict)
+  creadoPorId           String
+  motivo               String
+  monto                Decimal   @db.Decimal(10, 2)
+  saldoRestaurado      Decimal   @db.Decimal(12, 2)
+  cuotasAfectadas      Int
+  transaccionReversaId String?
+  asientoReversaId     String?
+  revertidoEn          DateTime  @default(now())
+
+  @@index([revertidoEn])
+  @@map("reversiones_pago")
 }
 
 model DetallePago {
@@ -492,6 +536,11 @@ model DetallePago {
   montoCapital     Decimal  @db.Decimal(10, 2)
   montoInteres     Decimal  @db.Decimal(10, 2)
   montoInteresMora Decimal  @db.Decimal(10, 2)
+  /// NULL cuando el pago se registró sin trazabilidad de condonación.
+  interesCondonado        Decimal? @db.Decimal(10, 2)
+  montoCuotaResultante    Decimal? @db.Decimal(10, 2)
+  pagadoCuotaResultante   Decimal? @db.Decimal(10, 2)
+  interesCuotaResultante  Decimal? @db.Decimal(10, 2)
   creadoEn         DateTime @default(now())
   cuota            Cuota    @relation(fields: [cuotaId], references: [id])
   pago             Pago     @relation(fields: [pagoId], references: [id])
@@ -1179,6 +1228,10 @@ model JournalEntry {
   referenceId   String
   description   String?
   isOpening     Boolean               @default(false)
+  // Fecha contable efectiva de la operación (p. ej. fechaPago del pago o
+  // fechaInicio del desembolso). NULL = usar createdAt, que queda como fecha
+  // de registro. Los informes y el libro filtran por COALESCE de ambas.
+  fechaContable DateTime?
   createdAt     DateTime              @default(now())
   createdBy     String
   createdByUser Usuario               @relation("JournalEntryCreatedBy", fields: [createdBy], references: [id])
@@ -1186,6 +1239,7 @@ model JournalEntry {
 
   @@index([referenceType, referenceId])
   @@index([createdAt])
+  @@index([fechaContable])
   @@map("asientos_contables")
 }
 
@@ -1217,6 +1271,10 @@ model RegistroVisita {
   clienteId    String
   prestamoId   String?
   cobradorId   String
+  /// Quien registro la gestion. `cobradorId` es el cobrador de la ruta —la
+  /// gestion se le imputa a el— aunque la haya digitado oficina o supervisor.
+  /// NULL en registros anteriores a la columna.
+  registradoPorId String?
   fechaVisita  String   @db.VarChar(10) // Formato 'YYYY-MM-DD' en Bogotá
   estadoVisita String   @db.VarChar(50) // Ejemplo: 'ausente'
   notas        String?  @db.Text
@@ -1496,4 +1554,42 @@ enum EstadoImportacion {
   CONFIRMADO
   FALLIDO
   CANCELADO
+}
+
+/// Trazabilidad de la corrección directa de la obligación de una cuota:
+/// el dinero ya recibido se conserva y, cuando la cuota corregida queda por
+/// debajo de lo abonado, el excedente se redistribuye a otras obligaciones
+/// del mismo crédito, se reconoce como saldo a favor del cliente o se
+/// devuelve por caja. Nunca es un pago nuevo ni una reversión: el Pago y su
+/// DetallePago originales quedan intactos.
+model AjusteCuota {
+  id               String   @id @default(uuid())
+  prestamoId       String
+  /// Cuota cuya obligación corregida generó el excedente.
+  cuotaOrigenId    String?
+  /// Cuota que recibe la aplicación del excedente. NULL en SALDO_FAVOR
+  /// y DEVOLUCION, donde el dinero no se aplica a ninguna obligación.
+  cuotaDestinoId   String?
+  /// Pago original que recibió el dinero redistribuido (trazabilidad).
+  pagoOrigenId     String?
+  monto            Decimal  @db.Decimal(12, 2)
+  montoCapital     Decimal  @default(0) @db.Decimal(12, 2)
+  montoInteres     Decimal  @default(0) @db.Decimal(12, 2)
+  montoInteresMora Decimal  @default(0) @db.Decimal(12, 2)
+  /// VENCIDAS | CAPITAL | SALDO_FAVOR | DEVOLUCION
+  tratamiento      String   @db.VarChar(20)
+  journalEntryId   String?
+  transaccionId    String?
+  creadoPorId      String
+  creadoEn         DateTime @default(now())
+
+  prestamo       Prestamo  @relation(fields: [prestamoId], references: [id])
+  cuotaOrigen    Cuota?    @relation("AjusteCuotaOrigen", fields: [cuotaOrigenId], references: [id])
+  cuotaDestino   Cuota?    @relation("AjusteCuotaDestino", fields: [cuotaDestinoId], references: [id])
+  pagoOrigen     Pago?     @relation(fields: [pagoOrigenId], references: [id])
+
+  @@index([prestamoId])
+  @@index([cuotaOrigenId])
+  @@index([cuotaDestinoId])
+  @@map("ajustes_cuota")
 }

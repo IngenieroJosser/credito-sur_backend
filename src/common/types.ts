@@ -51,6 +51,7 @@ export interface UpdateLoanData {
   cuotaInicial?: number;
   tipoAmortizacion?: string;
   fechaInicio?: string | Date;
+  fechaPrimerCobro?: string | Date;
   archivos?: unknown; // Manejado por separado, no va a Prisma directamente
   estadoSincronizacion?: string;
   interesTotal?: number;

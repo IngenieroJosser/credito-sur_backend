@@ -353,6 +353,31 @@ export class NotificacionesGateway
             this.logger.log(
               `Cierre de ruta registrado en caja ${cajaDeLaRuta.id} — descuadre: ${hayDescuadre}`,
             );
+
+            await this.prisma.registroAuditoria.create({
+              data: {
+                usuarioId: actorCierre.id,
+                rolUsuario: actorCierre.rol,
+                accion: 'JORNADA_CERRADA',
+                entidad: 'RutaJornada',
+                entidadId: data.rutaId,
+                valoresNuevos: {
+                  rutaId: data.rutaId,
+                  rutaNombre: data.rutaNombre,
+                  cobradorNombre: data.cobradorNombre,
+                  fechaOperativa,
+                  estado: 'CERRADA',
+                  transaccionCierreId: cierreTransaccion.id,
+                  recaudo: cierreCalculado.recaudo,
+                  meta: cierreCalculado.meta,
+                  efectividad: cierreCalculado.efectividad,
+                  clientesFaltantes: cierreCalculado.clientesFaltantes,
+                  clientesAusentes: cierreCalculado.clientesAusentes,
+                  saldoCaja: saldoAlCierre,
+                  deudaCobrador: hayDescuadre ? deudaTotal : 0,
+                },
+              },
+            });
           }
         }
       } catch (err) {

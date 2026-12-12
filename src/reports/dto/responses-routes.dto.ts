@@ -19,8 +19,13 @@ export class RoutePerformanceDetail {
   @ApiProperty()
   recaudado: number;
 
-  @ApiProperty()
-  eficiencia: number;
+  /**
+   * El porcentaje de cumplimiento, o `null` si no es aplicable porque la meta
+   * del periodo era cero. No se manda `0`: un «0 %» se lee en pantalla como
+   * «no recaudo nada», que es lo contrario de «no habia nada que cobrar».
+   */
+  @ApiProperty({ type: Number, nullable: true })
+  eficiencia: number | null;
 
   @ApiProperty()
   nuevosPrestamos: number;
@@ -39,8 +44,9 @@ export class OperationalMetrics {
   @ApiProperty()
   totalMeta: number;
 
-  @ApiProperty()
-  porcentajeGlobal: number;
+  /** Igual que `eficiencia`: `null` si la meta total del periodo era cero. */
+  @ApiProperty({ type: Number, nullable: true })
+  porcentajeGlobal: number | null;
 
   @ApiProperty()
   totalPrestamosNuevos: number;
@@ -48,8 +54,12 @@ export class OperationalMetrics {
   @ApiProperty()
   totalAfiliaciones: number;
 
-  @ApiProperty()
-  efectividadPromedio: number;
+  /**
+   * El promedio de las eficiencias de las rutas donde es aplicable, o `null`
+   * si en ninguna lo era.
+   */
+  @ApiProperty({ type: Number, nullable: true })
+  efectividadPromedio: number | null;
 
   @ApiProperty()
   totalMontoPrestamosNuevos: number;

@@ -1,4 +1,10 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import {
+  forwardRef,
+  Inject,
+  Injectable,
+  Logger,
+  OnModuleInit,
+} from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
@@ -7,6 +13,7 @@ import { NotificacionesService } from '../notificaciones/notificaciones.service'
 import { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
 import { PushService } from '../push/push.service';
 import { MetricasService } from '../common/metricas.service';
+import { aplicarCambioNivelRiesgo } from './mora-nivel-riesgo';
 import {
   formatBogotaOffsetIso,
   getBogotaDayKey,
@@ -57,8 +64,15 @@ function emojiMora(etiqueta: string): string {
   }
 }
 
-/** Nivel de riesgo del schema Prisma (VERDE / AMARILLO / ROJO) según días en mora */
-function nivelRiesgoPorDias(dias: number): 'VERDE' | 'AMARILLO' | 'ROJO' {
+/**
+ * Nivel de riesgo del schema Prisma (VERDE / AMARILLO / ROJO) según días en mora.
+ *
+ * Exportada para que el cálculo DERIVADO del expediente del cliente use esta
+ * misma escala y no una copia que se desincronice.
+ */
+export function nivelRiesgoPorDias(
+  dias: number,
+): 'VERDE' | 'AMARILLO' | 'ROJO' {
   if (dias >= MORA_THRESHOLDS.CRITICO) return 'ROJO'; // 8+
   if (dias >= MORA_THRESHOLDS.PRECAUCION) return 'AMARILLO'; // 3-7
   return 'VERDE'; // 0-2 → Mínimo / Leve, siguen en verde
@@ -216,10 +230,23 @@ export class MoraService implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificacionesService: NotificacionesService,
+    @Inject(forwardRef(() => NotificacionesGateway))
     private readonly notificacionesGateway: NotificacionesGateway,
     private readonly pushService: PushService,
     private readonly metricas: MetricasService,
   ) {}
+
+  private filtroCuotasVencidas(hoy: Date): Prisma.CuotaWhereInput {
+    const { startDate } = getBogotaStartEndOfDay(hoy);
+    return {
+      estado: { in: ['PENDIENTE', 'PARCIAL', 'VENCIDA', 'PRORROGADA'] },
+      monto: { gt: this.prisma.cuota?.fields?.montoPagado ?? 0 },
+      OR: [
+        { fechaVencimientoProrroga: { lt: startDate } },
+        { fechaVencimientoProrroga: null, fechaVencimiento: { lt: startDate } },
+      ],
+    };
+  }
 
   async recalcularNivelRiesgoCliente(
     clienteId: string,
@@ -247,10 +274,11 @@ export class MoraService implements OnModuleInit {
           select: {
             frecuenciaPago: true,
             cuotas: {
-              where: { estado: 'VENCIDA' },
-              orderBy: { fechaVencimiento: 'asc' },
-              take: 1,
-              select: { fechaVencimiento: true },
+              where: this.filtroCuotasVencidas(hoy),
+              select: {
+                fechaVencimiento: true,
+                fechaVencimientoProrroga: true,
+              },
             },
           },
         },
@@ -261,15 +289,14 @@ export class MoraService implements OnModuleInit {
 
     let diasMoraMax = 0;
     for (const prestamo of cliente.prestamos) {
-      const cuota = prestamo.cuotas[0];
-      if (!cuota) continue;
-
-      const dias = calcularDiasMoraOperativos(
-        new Date(cuota.fechaVencimiento),
-        hoy,
-        prestamo.frecuenciaPago,
-      );
-      if (dias > diasMoraMax) diasMoraMax = dias;
+      for (const cuota of prestamo.cuotas) {
+        const dias = calcularDiasMoraOperativos(
+          cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
+          hoy,
+          prestamo.frecuenciaPago,
+        );
+        if (dias > diasMoraMax) diasMoraMax = dias;
+      }
     }
 
     const nuevoNivel =
@@ -286,15 +313,34 @@ export class MoraService implements OnModuleInit {
       cliente.nivelMoraNotificado != null &&
       nuevoNivelMora < cliente.nivelMoraNotificado;
 
-    if (cambioRiesgo || bajoNivelMora) {
-      await db.cliente.update({
-        where: { id: cliente.id },
-        data: {
-          ...(cambioRiesgo
-            ? { nivelRiesgo: nuevoNivel, ultimaActualizacionRiesgo: new Date() }
-            : {}),
+    if (cambioRiesgo) {
+      // El par update+auditoria va junto: dentro del tx del pago quedan
+      // atomicos con el; sueltos, una fila de auditoria nunca queda huerfana
+      // ni un cambio de riesgo sin registro.
+      await aplicarCambioNivelRiesgo(db, {
+        clienteId: cliente.id,
+        datosCliente: {
+          nivelRiesgo: nuevoNivel,
+          ultimaActualizacionRiesgo: new Date(),
           ...(bajoNivelMora ? { nivelMoraNotificado: nuevoNivelMora } : {}),
         },
+        valoresAnteriores: {
+          nivelRiesgo: cliente.nivelRiesgo,
+          nivelMoraNotificado: cliente.nivelMoraNotificado,
+        },
+        valoresNuevos: {
+          nivelRiesgo: nuevoNivel,
+          nivelMoraNotificado: bajoNivelMora
+            ? nuevoNivelMora
+            : cliente.nivelMoraNotificado,
+          diasEnMora: diasMoraMax,
+        },
+        cambios: { origen: 'RECALCULO_TRAS_PAGO' },
+      });
+    } else if (bajoNivelMora) {
+      await db.cliente.update({
+        where: { id: cliente.id },
+        data: { nivelMoraNotificado: nuevoNivelMora },
       });
     }
 
@@ -420,10 +466,8 @@ export class MoraService implements OnModuleInit {
   }
 
   private async _ejecutarProcesoDeMora(): Promise<ResultadoProcesarMora> {
-    const hoyKeyBogota = getBogotaDayKey(new Date());
-    const hoy = hoyKeyBogota
-      ? new Date(`${hoyKeyBogota}T00:00:00.000Z`)
-      : new Date();
+    const hoy = new Date();
+    const exigibles = this.filtroCuotasVencidas(hoy);
 
     const memInicio = process.memoryUsage();
     this.logger.log(
@@ -448,8 +492,8 @@ export class MoraService implements OnModuleInit {
     try {
       const cuotasUpdate = await this.prisma.cuota.updateMany({
         where: {
-          estado: { in: ['PENDIENTE', 'PARCIAL'] },
-          fechaVencimiento: { lt: hoy },
+          ...exigibles,
+          estado: { in: ['PENDIENTE', 'PARCIAL', 'PRORROGADA'] },
           prestamo: {
             estado: { in: ['ACTIVO', 'EN_MORA'] },
             eliminadoEn: null,
@@ -479,7 +523,7 @@ export class MoraService implements OnModuleInit {
           eliminadoEn: null,
           estadoAprobacion: 'APROBADO',
           soloPruebaHistorica: false,
-          cuotas: { some: { estado: 'VENCIDA' } },
+          cuotas: { some: exigibles },
         },
         data: { estado: 'EN_MORA' },
       });
@@ -500,7 +544,7 @@ export class MoraService implements OnModuleInit {
           eliminadoEn: null,
           estadoAprobacion: 'APROBADO',
           soloPruebaHistorica: false,
-          cuotas: { none: { estado: 'VENCIDA' } },
+          cuotas: { none: exigibles },
           saldoPendiente: { gt: 0 },
         },
         data: { estado: 'ACTIVO' },
@@ -523,7 +567,6 @@ export class MoraService implements OnModuleInit {
     const LOTE_CLIENTES = 50;
     try {
       let cursor: string | undefined;
-      let loteNum = 0;
 
       while (true) {
         const lote = await this.prisma.cliente.findMany({
@@ -574,10 +617,12 @@ export class MoraService implements OnModuleInit {
                 saldoPendiente: true,
                 frecuenciaPago: true,
                 cuotas: {
-                  where: { estado: 'VENCIDA' },
-                  orderBy: { fechaVencimiento: 'asc' },
-                  take: 1,
-                  select: { fechaVencimiento: true, monto: true },
+                  where: exigibles,
+                  select: {
+                    fechaVencimiento: true,
+                    fechaVencimientoProrroga: true,
+                    monto: true,
+                  },
                 },
               },
             },
@@ -588,17 +633,15 @@ export class MoraService implements OnModuleInit {
         });
 
         if (lote.length === 0) break;
-        loteNum++;
         cursor = lote[lote.length - 1].id;
 
         for (const cliente of lote) {
           try {
             let diasMoraMax = 0;
             for (const prestamo of cliente.prestamos) {
-              if (prestamo.cuotas.length > 0) {
-                const cuota = prestamo.cuotas[0];
+              for (const cuota of prestamo.cuotas) {
                 const dias = calcularDiasMoraOperativos(
-                  new Date(cuota.fechaVencimiento),
+                  cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
                   hoy,
                   prestamo.frecuenciaPago,
                 );
@@ -623,20 +666,45 @@ export class MoraService implements OnModuleInit {
               nivelNumericoAnterior !== nuevoNivelNumerico;
 
             if (cambioRiesgo || cambioNivelMora) {
-              await this.prisma.cliente.update({
-                where: { id: cliente.id },
-                data: {
-                  ...(cambioRiesgo
-                    ? {
-                        nivelRiesgo: nuevoNivelPrisma,
-                        ultimaActualizacionRiesgo: new Date(),
-                      }
-                    : {}),
-                  ...(cambioNivelMora
-                    ? { nivelMoraNotificado: nuevoNivelNumerico }
-                    : {}),
-                },
-              });
+              const datosCliente = {
+                ...(cambioRiesgo
+                  ? {
+                      nivelRiesgo: nuevoNivelPrisma,
+                      ultimaActualizacionRiesgo: new Date(),
+                    }
+                  : {}),
+                ...(cambioNivelMora
+                  ? { nivelMoraNotificado: nuevoNivelNumerico }
+                  : {}),
+              };
+              if (cambioRiesgo) {
+                // Solo el cambio efectivo del nivel de riesgo genera evento;
+                // el proceso corre a diario y sin cambio no debe llenar
+                // Auditorías de ruido. Update+auditoria van en una
+                // transaccion corta por cliente: el proceso sigue sin
+                // transaccion global, pero un cambio persistido nunca queda
+                // sin su registro.
+                await aplicarCambioNivelRiesgo(this.prisma, { // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
+                  clienteId: cliente.id,
+                  datosCliente,
+                  valoresAnteriores: {
+                    nivelRiesgo: cliente.nivelRiesgo,
+                    nivelMoraNotificado: nivelNumericoAnterior,
+                  },
+                  valoresNuevos: {
+                    nivelRiesgo: nuevoNivelPrisma,
+                    nivelMoraNotificado: nuevoNivelNumerico,
+                    etiquetaMora: nuevaEtiqueta,
+                    diasEnMora: diasMoraMax,
+                  },
+                  cambios: { origen: 'PROCESO_MORA_DIARIO' },
+                });
+              } else {
+                await this.prisma.cliente.update({ // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
+                  where: { id: cliente.id },
+                  data: datosCliente,
+                });
+              }
               if (cambioRiesgo) resultado.clientesRiesgoActualizado++;
             }
 
@@ -789,7 +857,7 @@ export class MoraService implements OnModuleInit {
       }
 
       // Clientes que ya no tienen préstamos EN_MORA aprobados → regresar a VERDE.
-      await this.prisma.cliente.updateMany({
+      const clientesVerde = await this.prisma.cliente.findMany({
         where: {
           nivelRiesgo: { in: ['AMARILLO', 'ROJO'] },
           enListaNegra: false,
@@ -802,11 +870,29 @@ export class MoraService implements OnModuleInit {
             },
           },
         },
-        data: {
-          nivelRiesgo: 'VERDE',
-          ultimaActualizacionRiesgo: new Date(),
-        },
+        select: { id: true, nivelRiesgo: true },
       });
+
+      if (clientesVerde.length > 0) {
+        // Una transaccion corta por cliente en vez de updateMany+auditorias
+        // sueltas: cada cambio de nivel queda con su registro de forma
+        // atomica. El proceso sigue sin transaccion global.
+        for (const clienteVerde of clientesVerde) {
+          await aplicarCambioNivelRiesgo(this.prisma, { // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
+            clienteId: clienteVerde.id,
+            datosCliente: {
+              nivelRiesgo: 'VERDE',
+              ultimaActualizacionRiesgo: new Date(),
+            },
+            valoresAnteriores: { nivelRiesgo: clienteVerde.nivelRiesgo },
+            valoresNuevos: { nivelRiesgo: 'VERDE', diasEnMora: 0 },
+            cambios: {
+              origen: 'PROCESO_MORA_DIARIO',
+              motivo: 'SIN_PRESTAMOS_EN_MORA',
+            },
+          });
+        }
+      }
 
       // Clientes que ya no tienen prestamos aprobados activos ni en mora: su
       // nivel de mora vuelve a 1 para que, si reciben un credito nuevo y se
@@ -991,10 +1077,11 @@ export class MoraService implements OnModuleInit {
             saldoPendiente: true,
             frecuenciaPago: true,
             cuotas: {
-              where: { estado: 'VENCIDA' },
+              where: this.filtroCuotasVencidas(hoy),
               orderBy: { fechaVencimiento: 'asc' },
               select: {
                 fechaVencimiento: true,
+                fechaVencimientoProrroga: true,
                 monto: true,
                 montoPagado: true,
               },
@@ -1014,7 +1101,7 @@ export class MoraService implements OnModuleInit {
       cuotasVencidasTotal += p.cuotas.length;
       for (const c of p.cuotas) {
         const dias = calcularDiasMoraOperativos(
-          new Date(c.fechaVencimiento),
+          c.fechaVencimientoProrroga ?? c.fechaVencimiento,
           hoy,
           p.frecuenciaPago,
         );

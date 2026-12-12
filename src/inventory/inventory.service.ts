@@ -82,6 +82,38 @@ export class InventoryService {
     );
   }
 
+  /**
+   * Auditoría de productos. El rol se resuelve dentro de la misma transacción
+   * para que el registro diga con qué rol se hizo la operación.
+   */
+  private async auditarProducto(
+    tx: TransaccionPrisma,
+    params: {
+      usuarioId?: string | null;
+      accion: string;
+      productoId: string;
+      datosAnteriores?: Prisma.InputJsonValue | Record<string, unknown>;
+      datosNuevos?: Prisma.InputJsonValue | Record<string, unknown>;
+    },
+  ) {
+    if (!params.usuarioId) return;
+    const usuario = await tx.usuario.findUnique({
+      where: { id: params.usuarioId },
+      select: { rol: true },
+    });
+    await tx.registroAuditoria.create({
+      data: {
+        usuarioId: params.usuarioId,
+        rolUsuario: usuario?.rol ?? null,
+        accion: params.accion,
+        entidad: 'Producto',
+        entidadId: params.productoId,
+        valoresAnteriores: params.datosAnteriores ?? Prisma.JsonNull,
+        valoresNuevos: params.datosNuevos ?? Prisma.JsonNull,
+      },
+    });
+  }
+
   async exportarInventario(
     format: 'excel' | 'pdf',
   ): Promise<{ data: Buffer; contentType: string; filename: string }> {
@@ -296,6 +328,23 @@ export class InventoryService {
           usuarioId: usuarioId || '',
         });
 
+        await this.auditarProducto(tx, {
+          usuarioId,
+          accion: 'PRODUCTO_CREADO',
+          productoId: creado.id,
+          datosNuevos: {
+            codigo: creado.codigo,
+            nombre: creado.nombre,
+            costo: Number(creado.costo || 0),
+            stock: Number(creado.stock || 0),
+            categoria: creado.categoria,
+            precios: creado.precios.map((p) => ({
+              meses: p.meses,
+              precio: Number(p.precio),
+            })),
+          },
+        });
+
         return creado;
       });
 
@@ -484,6 +533,59 @@ export class InventoryService {
           });
         }
 
+        const cambios: Record<string, { anterior: unknown; nuevo: unknown }> =
+          {};
+        const campos = [
+          'codigo',
+          'nombre',
+          'descripcion',
+          'categoria',
+          'marca',
+          'modelo',
+          'costo',
+          'stock',
+          'stockMinimo',
+          'activo',
+        ] as const;
+        for (const campo of campos) {
+          const nuevo = updateInventoryDto[campo];
+          if (nuevo !== undefined) {
+            const anteriorValor = existingProduct[campo];
+            const nuevoValor = despues?.[campo];
+            if (
+              String(anteriorValor ?? '') !== String(nuevoValor ?? '') ||
+              Number(anteriorValor ?? Number.NaN) !== Number(nuevoValor ?? Number.NaN)
+            ) {
+              cambios[campo] = {
+                anterior: anteriorValor ?? null,
+                nuevo: nuevoValor ?? null,
+              };
+            }
+          }
+        }
+        if (updateInventoryDto.precioContado !== undefined) {
+          cambios.precioContado = {
+            anterior: null,
+            nuevo: updateInventoryDto.precioContado,
+          };
+        }
+
+        if (Object.keys(cambios).length > 0) {
+          await this.auditarProducto(tx, {
+            usuarioId,
+            accion: 'PRODUCTO_ACTUALIZADO',
+            productoId: id,
+            datosAnteriores: cambios,
+            datosNuevos: {
+              codigo: despues?.codigo,
+              nombre: despues?.nombre,
+              costo: despues ? Number(despues.costo) : null,
+              stock: despues ? Number(despues.stock) : null,
+              activo: despues?.activo ?? null,
+            },
+          });
+        }
+
         return despues;
       });
 
@@ -500,7 +602,7 @@ export class InventoryService {
     }
   }
 
-  async remove(id: string) {
+  async remove(id: string, usuarioId?: string) {
     const existingProduct = await this.prisma.producto.findUnique({
       where: { id },
     });
@@ -508,12 +610,28 @@ export class InventoryService {
     if (!existingProduct) throw new NotFoundException('Producto no encontrado');
 
     // Soft delete
-    const deletedProduct = await this.prisma.producto.update({
-      where: { id },
-      data: {
-        eliminadoEn: new Date(),
-        activo: false,
-      },
+    const deletedProduct = await this.prisma.$transaction(async (tx) => {
+      const producto = await tx.producto.update({
+        where: { id },
+        data: {
+          eliminadoEn: new Date(),
+          activo: false,
+        },
+      });
+      await this.auditarProducto(tx, {
+        usuarioId,
+        accion: 'PRODUCTO_ELIMINADO',
+        productoId: id,
+        datosAnteriores: {
+          codigo: existingProduct.codigo,
+          nombre: existingProduct.nombre,
+          costo: Number(existingProduct.costo || 0),
+          stock: Number(existingProduct.stock || 0),
+          activo: existingProduct.activo,
+        },
+        datosNuevos: { eliminadoEn: producto.eliminadoEn, activo: false },
+      });
+      return producto;
     });
 
     this.notificacionesGateway.broadcastInventarioActualizado({
@@ -541,21 +659,35 @@ export class InventoryService {
     });
   }
 
-  async restore(id: string) {
+  async restore(id: string, usuarioId?: string) {
     const existingProduct = await this.prisma.producto.findUnique({
       where: { id },
-      select: { id: true },
+      select: { id: true, codigo: true, nombre: true, eliminadoEn: true },
     });
 
     if (!existingProduct) throw new NotFoundException('Producto no encontrado');
 
-    const restoredProduct = await this.prisma.producto.update({
-      where: { id },
-      data: {
-        eliminadoEn: null,
-        ocultoArchivadosEn: null,
-        activo: true,
-      },
+    const restoredProduct = await this.prisma.$transaction(async (tx) => {
+      const producto = await tx.producto.update({
+        where: { id },
+        data: {
+          eliminadoEn: null,
+          ocultoArchivadosEn: null,
+          activo: true,
+        },
+      });
+      await this.auditarProducto(tx, {
+        usuarioId,
+        accion: 'PRODUCTO_RESTAURADO',
+        productoId: id,
+        datosAnteriores: {
+          codigo: existingProduct.codigo,
+          nombre: existingProduct.nombre,
+          eliminadoEn: existingProduct.eliminadoEn,
+        },
+        datosNuevos: { eliminadoEn: null, activo: true },
+      });
+      return producto;
     });
 
     this.notificacionesGateway.broadcastInventarioActualizado({
@@ -565,10 +697,10 @@ export class InventoryService {
     return restoredProduct;
   }
 
-  async hideArchived(id: string) {
+  async hideArchived(id: string, usuarioId?: string) {
     const existingProduct = await this.prisma.producto.findUnique({
       where: { id },
-      select: { id: true, eliminadoEn: true },
+      select: { id: true, codigo: true, nombre: true, eliminadoEn: true },
     });
 
     if (!existingProduct) throw new NotFoundException('Producto no encontrado');
@@ -578,11 +710,24 @@ export class InventoryService {
       throw new ConflictException('El producto no está archivado');
     }
 
-    const hiddenProduct = await this.prisma.producto.update({
-      where: { id },
-      data: {
-        ocultoArchivadosEn: new Date(),
-      },
+    const hiddenProduct = await this.prisma.$transaction(async (tx) => {
+      const producto = await tx.producto.update({
+        where: { id },
+        data: {
+          ocultoArchivadosEn: new Date(),
+        },
+      });
+      await this.auditarProducto(tx, {
+        usuarioId,
+        accion: 'PRODUCTO_OCULTADO',
+        productoId: id,
+        datosAnteriores: {
+          codigo: existingProduct.codigo,
+          nombre: existingProduct.nombre,
+        },
+        datosNuevos: { ocultoArchivadosEn: producto.ocultoArchivadosEn },
+      });
+      return producto;
     });
 
     this.notificacionesGateway.broadcastInventarioActualizado({

@@ -63,6 +63,7 @@ function preparar(stockActual = 4) {
       update: jest.fn(),
     },
     importacionLote: { update: jest.fn().mockResolvedValue({}) },
+    registroAuditoria: { create: jest.fn().mockResolvedValue({}) },
   };
 
   const lote = {

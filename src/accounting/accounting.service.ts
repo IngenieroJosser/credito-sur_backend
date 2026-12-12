@@ -7,7 +7,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
+import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import {
   codigoDeError,
   mensajeDeError,
@@ -27,6 +27,9 @@ import {
 } from '@prisma/client';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
+import { resolverFechaEfectivaOperativa } from '../common/fecha-efectiva-operacion';
+import { rangoFechaLibro } from './fecha-contable';
+import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
 import {
   calculateDateRange,
   formatBogotaOffsetIso,
@@ -149,6 +152,46 @@ export class AccountingService {
     private readonly notificacionesGateway: NotificacionesGateway,
     private readonly ledgerService: LedgerService,
   ) {}
+
+  /**
+   * Una sola escritura de auditoria para la contabilidad.
+   *
+   * Dentro de una transaccion se usa `tx` para que el evento quede confirmado
+   * o revertido junto con la operacion; fuera de ella va por `auditService`.
+   * El rol se resuelve aqui para no pedirle a cada controlador que lo mande:
+   * es una consulta por operacion de escritura, que son pocas al dia.
+   */
+  private async auditarContable(
+    db: TransaccionPrisma | PrismaService,
+    data: {
+      usuarioId?: string | null;
+      accion: string;
+      entidad: string;
+      entidadId?: string | null;
+      datosAnteriores?: Prisma.InputJsonValue | Record<string, unknown>;
+      datosNuevos?: Prisma.InputJsonValue | Record<string, unknown>;
+    },
+  ) {
+    let rolUsuario: RolUsuario | null = null;
+    if (data.usuarioId) {
+      const usuario = await db.usuario.findUnique({
+        where: { id: data.usuarioId },
+        select: { rol: true },
+      });
+      rolUsuario = usuario?.rol ?? null;
+    }
+    return db.registroAuditoria.create({
+      data: {
+        usuarioId: data.usuarioId ?? null,
+        rolUsuario,
+        accion: data.accion,
+        entidad: data.entidad,
+        entidadId: data.entidadId ?? null,
+        valoresAnteriores: data.datosAnteriores ?? Prisma.JsonNull,
+        valoresNuevos: data.datosNuevos ?? Prisma.JsonNull,
+      },
+    });
+  }
 
   // Codigos reservados para las cajas que no se pueden eliminar
   private static readonly CODIGOS_DEFAULT = [
@@ -763,7 +806,9 @@ export class AccountingService {
     comprobanteUrl?: string;
     fotoRecibo?: string;
     idempotencyKey?: string;
+    fechaEfectiva?: string | Date;
   }) {
+    const fechaEfectiva = resolverFechaEfectivaOperativa(data.fechaEfectiva);
     const idempotencyKey = data.idempotencyKey?.toString().trim() || undefined;
 
     if (idempotencyKey) {
@@ -813,28 +858,33 @@ export class AccountingService {
     const comprobanteGasto = data.comprobanteUrl || data.fotoRecibo || '';
 
     const crearAprobacionGasto = async (requiereComprobante: boolean) => {
-      const aprobacion = await this.prisma.aprobacion.create({
-        data: {
-          tipoAprobacion: data.tipoAprobacion,
-          idempotencyKey,
-          referenciaId: cajaRuta.id,
-          tablaReferencia: 'Gasto',
-          solicitadoPorId: data.solicitadoPorId,
-          estado: EstadoAprobacion.PENDIENTE,
-          datosSolicitud: {
-            rutaId,
-            cobradorId,
-            cajaId: cajaRuta.id,
-            tipoGasto: data.esPersonal ? 'OTRO' : 'OPERATIVO',
-            monto: data.monto,
-            descripcion: data.descripcion,
-            categoriaId: data.categoriaId,
-            fotoRecibo: comprobanteGasto || undefined,
-            requiereComprobante,
-            idempotencyKey: idempotencyKey || null,
+      const aprobacion = await this.prisma.$transaction(async (tx) => {
+        const creada = await tx.aprobacion.create({
+          data: {
+            tipoAprobacion: data.tipoAprobacion,
+            idempotencyKey,
+            referenciaId: cajaRuta.id,
+            tablaReferencia: 'Gasto',
+            solicitadoPorId: data.solicitadoPorId,
+            estado: EstadoAprobacion.PENDIENTE,
+            datosSolicitud: {
+              rutaId,
+              cobradorId,
+              cajaId: cajaRuta.id,
+              tipoGasto: data.esPersonal ? 'OTRO' : 'OPERATIVO',
+              monto: data.monto,
+              descripcion: data.descripcion,
+              categoriaId: data.categoriaId,
+              fotoRecibo: comprobanteGasto || undefined,
+              requiereComprobante,
+              fechaEfectiva: fechaEfectiva?.toISOString() || null,
+              idempotencyKey: idempotencyKey || null,
+            },
+            montoSolicitud: data.monto,
           },
-          montoSolicitud: data.monto,
-        },
+        });
+        await auditarSolicitudAprobacion(tx, creada);
+        return creada;
       });
 
       await this.notificacionesService.notifyApprovers({
@@ -885,6 +935,24 @@ export class AccountingService {
         rutaId,
       });
 
+      await this.auditarContable(this.prisma, {
+        usuarioId: data.solicitadoPorId,
+        accion: 'GASTO_SOLICITADO',
+        entidad: 'Aprobacion',
+        entidadId: aprobacion.id,
+        datosNuevos: {
+          aprobacionId: aprobacion.id,
+          descripcion: data.descripcion,
+          monto: data.monto,
+          rutaId,
+          cobradorId,
+          solicitadoPorId: data.solicitadoPorId,
+          esPersonal: data.esPersonal ?? false,
+          requiereComprobante,
+          fechaEfectiva: fechaEfectiva ?? null,
+        },
+      });
+
       return {
         success: true,
         message: requiereComprobante
@@ -922,6 +990,7 @@ export class AccountingService {
                 estadoAprobacion: EstadoAprobacion.PENDIENTE,
                 esProvisional: true,
                 aplicadoEnCaja: true,
+                fechaGasto: fechaEfectiva,
               },
             });
 
@@ -944,11 +1013,13 @@ export class AccountingService {
                   categoriaId: data.categoriaId,
                   fotoRecibo: comprobanteGasto,
                   esProvisional: true,
+                  fechaEfectiva: fechaEfectiva?.toISOString() || null,
                   idempotencyKey: idempotencyKey || null,
                 },
                 montoSolicitud: data.monto,
               },
             });
+            await auditarSolicitudAprobacion(tx, aprobacion);
 
             // 3. Registrar egreso en caja (el dinero ya salió de la caja del cobrador)
             await tx.transaccion.create({
@@ -964,6 +1035,7 @@ export class AccountingService {
                 creadoPorId: data.solicitadoPorId,
                 tipoReferencia: 'GASTO_PROVISIONAL',
                 referenciaId: `PROVISIONAL:${newGasto.id}`,
+                fechaTransaccion: fechaEfectiva,
               },
             });
 
@@ -1011,6 +1083,27 @@ export class AccountingService {
               },
               tx,
             );
+
+            await this.auditarContable(tx, {
+              usuarioId: data.solicitadoPorId,
+              accion: 'GASTO_REGISTRADO',
+              entidad: 'Gasto',
+              entidadId: newGasto.id,
+              datosNuevos: {
+                gastoId: newGasto.id,
+                numeroGasto: newGasto.numeroGasto,
+                aprobacionId: aprobacion.id,
+                descripcion: data.descripcion,
+                monto: data.monto,
+                rutaId,
+                cobradorId,
+                cajaId: cajaRuta.id,
+                solicitadoPorId: data.solicitadoPorId,
+                tipoGasto: 'OPERATIVO',
+                esProvisional: true,
+                fechaEfectiva: fechaEfectiva ?? null,
+              },
+            });
 
             return { gastoId: newGasto.id, approvalId: aprobacion.id };
           },
@@ -1175,33 +1268,37 @@ export class AccountingService {
 
     const rolSolicitante = String(solicitante?.rol || '').toUpperCase();
 
-    const aprobacion = await this.prisma.aprobacion.create({
-      data: {
-        tipoAprobacion: TipoAprobacion.SOLICITUD_BASE_EFECTIVO,
-        idempotencyKey,
-        referenciaId: cajaRuta.id,
-        tablaReferencia: 'Caja',
-        solicitadoPorId: data.solicitadoPorId,
-        estado: EstadoAprobacion.PENDIENTE,
-        datosSolicitud: {
-          rutaId,
-          cajaId: cajaRuta.id,
-
-          // Responsable real de la caja que recibirá la base
-          cobradorId: responsableCajaId,
-          responsableCajaId,
-
-          // Solicitante real visible en revisiones/notificaciones
+    const aprobacion = await this.prisma.$transaction(async (tx) => {
+      const creada = await tx.aprobacion.create({
+        data: {
+          tipoAprobacion: TipoAprobacion.SOLICITUD_BASE_EFECTIVO,
+          idempotencyKey,
+          referenciaId: cajaRuta.id,
+          tablaReferencia: 'Caja',
           solicitadoPorId: data.solicitadoPorId,
-          solicitadoPor: nombreSolicitante,
-          solicitadoPorNombre: nombreSolicitante,
-          solicitadoPorRol: rolSolicitante,
+          estado: EstadoAprobacion.PENDIENTE,
+          datosSolicitud: {
+            rutaId,
+            cajaId: cajaRuta.id,
 
-          monto: data.monto,
-          descripcion: data.descripcion,
+            // Responsable real de la caja que recibirá la base
+            cobradorId: responsableCajaId,
+            responsableCajaId,
+
+            // Solicitante real visible en revisiones/notificaciones
+            solicitadoPorId: data.solicitadoPorId,
+            solicitadoPor: nombreSolicitante,
+            solicitadoPorNombre: nombreSolicitante,
+            solicitadoPorRol: rolSolicitante,
+
+            monto: data.monto,
+            descripcion: data.descripcion,
+          },
+          montoSolicitud: data.monto,
         },
-        montoSolicitud: data.monto,
-      },
+      });
+      await auditarSolicitudAprobacion(tx, creada);
+      return creada;
     });
 
     await this.notificacionesService.notifyApprovers({
@@ -1262,6 +1359,22 @@ export class AccountingService {
     this.notificacionesGateway.broadcastDashboardsActualizados({
       origen: 'BASE',
       rutaId,
+    });
+
+    await this.auditarContable(this.prisma, {
+      usuarioId: data.solicitadoPorId,
+      accion: 'SOLICITUD_BASE_REGISTRADA',
+      entidad: 'Aprobacion',
+      entidadId: aprobacion.id,
+      datosNuevos: {
+        aprobacionId: aprobacion.id,
+        descripcion: data.descripcion,
+        monto: data.monto,
+        rutaId,
+        cajaId: cajaRuta.id,
+        responsableCajaId,
+        solicitadoPorId: data.solicitadoPorId,
+      },
     });
 
     return {
@@ -1420,6 +1533,21 @@ export class AccountingService {
           );
         }
 
+        await this.auditarContable(tx, {
+          usuarioId: userId,
+          accion: 'CAJA_CREADA',
+          entidad: 'Caja',
+          entidadId: nuevaCaja.id,
+          datosNuevos: {
+            codigo: nuevaCaja.codigo,
+            nombre: nuevaCaja.nombre,
+            tipo: nuevaCaja.tipo,
+            rutaId: nuevaCaja.rutaId,
+            responsableId: nuevaCaja.responsableId,
+            saldoInicial: data.saldoInicial ?? 0,
+          },
+        });
+
         return nuevaCaja;
       });
     } catch (error) {
@@ -1458,6 +1586,7 @@ export class AccountingService {
       activa?: boolean;
       saldoActual?: number;
     },
+    actor?: { id?: string; rol?: RolUsuario },
   ) {
     const caja = await this.prisma.caja.findUnique({ where: { id } });
     if (!caja) throw new NotFoundException('Caja no encontrada');
@@ -1468,10 +1597,12 @@ export class AccountingService {
       );
     }
 
+    const esCajaSistema = (
+      AccountingService.CODIGOS_DEFAULT as readonly string[]
+    ).includes(caja.codigo);
+
     // Las cajas por defecto NO pueden desactivarse ni renombrarse, solo cambiar responsable
-    if (
-      AccountingService.CODIGOS_DEFAULT.some((codigo) => codigo === caja.codigo)
-    ) {
+    if (esCajaSistema) {
       if (data.activa === false) {
         throw new ForbiddenException(
           `La caja "${caja.nombre}" es una caja del sistema y no puede desactivarse.`,
@@ -1483,26 +1614,69 @@ export class AccountingService {
         );
       }
       // Solo se permite actualizar el responsable; los saldos se ajustan por ledger.
-      return this.prisma.caja.update({
-        where: { id },
-        data: {
-          responsableId: data.responsableId,
-        },
+      return this.prisma.$transaction(async (tx) => {
+        const actualizada = await tx.caja.update({
+          where: { id },
+          data: {
+            responsableId: data.responsableId,
+          },
+        });
+        if (actor?.id && data.responsableId !== caja.responsableId) {
+          await this.auditarContable(tx, {
+            usuarioId: actor.id,
+            accion: 'CAJA_RESPONSABLE_CAMBIADO',
+            entidad: 'Caja',
+            entidadId: id,
+            datosAnteriores: { responsableId: caja.responsableId },
+            datosNuevos: { responsableId: data.responsableId },
+          });
+        }
+        return actualizada;
       });
     }
 
-    return this.prisma.caja.update({
-      where: { id },
-      data,
+    return this.prisma.$transaction(async (tx) => {
+      const actualizada = await tx.caja.update({
+        where: { id },
+        data,
+      });
+      if (actor?.id) {
+        const cambios: Record<string, { anterior: unknown; nuevo: unknown }> =
+          {};
+        for (const campo of ['nombre', 'responsableId', 'activa'] as const) {
+          const nuevo = data[campo];
+          if (nuevo !== undefined && caja[campo] !== nuevo) {
+            cambios[campo] = { anterior: caja[campo], nuevo };
+          }
+        }
+        if (Object.keys(cambios).length > 0) {
+          await this.auditarContable(tx, {
+            usuarioId: actor.id,
+            accion: 'CAJA_ACTUALIZADA',
+            entidad: 'Caja',
+            entidadId: id,
+            datosAnteriores: cambios,
+            datosNuevos: {
+              codigo: actualizada.codigo,
+              nombre: actualizada.nombre,
+              tipo: actualizada.tipo,
+              activa: actualizada.activa,
+            },
+          });
+        }
+      }
+      return actualizada;
     });
   }
 
-  async deleteCaja(id: string) {
+  async deleteCaja(id: string, actor?: { id?: string; rol?: RolUsuario }) {
     const caja = await this.prisma.caja.findUnique({ where: { id } });
     if (!caja) throw new NotFoundException('Caja no encontrada');
 
     if (
-      AccountingService.CODIGOS_DEFAULT.some((codigo) => codigo === caja.codigo)
+      (AccountingService.CODIGOS_DEFAULT as readonly string[]).includes(
+        caja.codigo,
+      )
     ) {
       throw new ForbiddenException(
         `La caja "${caja.nombre}" es una caja del sistema y no puede eliminarse. Solo puede reasignarse su responsable.`,
@@ -1523,9 +1697,27 @@ export class AccountingService {
     }
 
     // Desactivar en lugar de borrar fisicamente para conservar historial
-    return this.prisma.caja.update({
-      where: { id },
-      data: { activa: false },
+    return this.prisma.$transaction(async (tx) => {
+      const desactivada = await tx.caja.update({
+        where: { id },
+        data: { activa: false },
+      });
+      if (actor?.id) {
+        await this.auditarContable(tx, {
+          usuarioId: actor.id,
+          accion: 'CAJA_ELIMINADA',
+          entidad: 'Caja',
+          entidadId: id,
+          datosAnteriores: {
+            codigo: caja.codigo,
+            nombre: caja.nombre,
+            tipo: caja.tipo,
+            activa: caja.activa,
+          },
+          datosNuevos: { activa: false },
+        });
+      }
+      return desactivada;
     });
   }
 
@@ -1540,6 +1732,7 @@ export class AccountingService {
     cajaId?: string;
     accountCode?: string;
     accountPrefix?: string;
+    vistaEgreso?: string;
     page?: number;
     limit?: number;
   }) {
@@ -1550,6 +1743,7 @@ export class AccountingService {
       cajaId,
       accountCode,
       accountPrefix,
+      vistaEgreso,
       page = 1,
       limit = 50,
     } = filtros;
@@ -1571,23 +1765,39 @@ export class AccountingService {
       if (referencia) where.referenceType = referencia;
     }
     if (fechaInicio || fechaFin) {
-      where.createdAt = {};
+      const rango: { gte?: Date; lte?: Date } = {};
       if (fechaInicio) {
         const inicioKey = fechaInicio.includes('T')
           ? fechaInicio.split('T')[0]
           : fechaInicio;
-        where.createdAt.gte =
-          getBogotaStartEndOfDayFromKey(inicioKey).startDate;
+        rango.gte = getBogotaStartEndOfDayFromKey(inicioKey).startDate;
       }
       if (fechaFin) {
         const finKey = fechaFin.includes('T')
           ? fechaFin.split('T')[0]
           : fechaFin;
-        where.createdAt.lte = getBogotaStartEndOfDayFromKey(finKey).endDate;
+        rango.lte = getBogotaStartEndOfDayFromKey(finKey).endDate;
       }
+      // El libro se ordena por fecha contable efectiva; los asientos sin
+      // ella (históricos y operaciones del momento) caen a createdAt.
+      where.OR = [
+        { fechaContable: rango },
+        { AND: [{ fechaContable: null }, { createdAt: rango }] },
+      ];
     }
     if (cajaId) {
       lineFilters.push({ cajaId });
+    }
+    if (vistaEgreso === 'SALIDAS_CAJA') {
+      lineFilters.push({ cajaId: { not: null }, creditAmount: { gt: 0 } });
+    } else if (vistaEgreso === 'GASTOS' || vistaEgreso === 'COSTOS') {
+      // En resultados la cuenta de gasto o costo es normalmente la contrapartida de la caja.
+      // No se exige que ambas pertenezcan a la misma línea.
+      where.AND = [{ lines: { some: { account: { type: vistaEgreso } } } }];
+    } else if (vistaEgreso) {
+      throw new BadRequestException(
+        'La vista de egresos debe ser gastos, costos o salidas de caja.',
+      );
     }
     if (accountCode) {
       lineFilters.push({ accountCode });
@@ -1724,7 +1934,7 @@ export class AccountingService {
 
       return {
         id: entry.id,
-        fecha: formatBogotaOffsetIso(entry.createdAt),
+        fecha: formatBogotaOffsetIso(entry.fechaContable ?? entry.createdAt),
         tipo: entry.referenceType,
         referenciaId: entry.referenceId,
         descripcion: entry.description,
@@ -1766,6 +1976,7 @@ export class AccountingService {
           id: line.id,
           accountCode: line.accountCode,
           accountName: line.account?.name || line.accountCode,
+          accountType: line.account?.type,
           debitAmount: Number(line.debitAmount || 0),
           creditAmount: Number(line.creditAmount || 0),
           cajaId: line.cajaId,
@@ -2078,6 +2289,7 @@ export class AccountingService {
     if (clienteIds.length > 0) {
       const pagosList = await this.prisma.pago.findMany({
         where: {
+          reversion: null,
           clienteId: { in: clienteIds },
           fechaPago: {
             gte: rangeStart,
@@ -2375,6 +2587,7 @@ export class AccountingService {
     cajaOrigenId?: string;
     accountCode?: string;
     idempotencyKey?: string;
+    fechaEfectiva?: string | Date;
   }) {
     // El importe se comprueba antes de cualquier otra cosa: la dirección del
     // movimiento la lleva `tipo`, no el signo de `monto`. Con un monto
@@ -2386,6 +2599,11 @@ export class AccountingService {
     if (motivo) {
       throw new BadRequestException(`El monto de la transacción ${motivo}.`);
     }
+
+    // Fecha efectiva: la que reportan los informes (fechaTransaccion), a
+    // diferencia de `creadoEn` que es cuándo se digitó. Si no se informa,
+    // queda el default `now()` de siempre.
+    const fechaEfectiva = resolverFechaEfectivaOperativa(data.fechaEfectiva);
 
     const idempotencyKey = data.idempotencyKey?.toString().trim() || undefined;
     if (idempotencyKey) {
@@ -2462,6 +2680,7 @@ export class AccountingService {
             creadoPorId: data.creadoPorId,
             tipoReferencia: 'TRANSFERENCIA_INTERNA',
             referenciaId: numeroReferencia,
+            fechaTransaccion: fechaEfectiva,
           },
         });
 
@@ -2477,6 +2696,7 @@ export class AccountingService {
             creadoPorId: data.creadoPorId,
             tipoReferencia: 'TRANSFERENCIA_INTERNA',
             referenciaId: numeroReferencia,
+            fechaTransaccion: fechaEfectiva,
           },
         });
 
@@ -2495,6 +2715,22 @@ export class AccountingService {
           tx,
         );
 
+        await this.auditarContable(tx, {
+          usuarioId: data.creadoPorId,
+          accion: 'MOVIMIENTO_REGISTRADO',
+          entidad: 'Transaccion',
+          entidadId: transaccion.id,
+          datosNuevos: {
+            numeroTransaccion: transaccion.numeroTransaccion,
+            tipo: 'TRANSFERENCIA',
+            monto: data.monto,
+            cajaOrigenId: data.cajaOrigenId,
+            cajaDestinoId: data.cajaId,
+            referenciaId: numeroReferencia,
+            fechaEfectiva: fechaEfectiva ?? null,
+          },
+        });
+
         return transaccion;
       });
     }
@@ -2512,6 +2748,7 @@ export class AccountingService {
           creadoPorId: data.creadoPorId,
           tipoReferencia: data.tipoReferencia,
           referenciaId: data.referenciaId,
+          fechaTransaccion: fechaEfectiva,
         },
       });
 
@@ -2623,6 +2860,23 @@ export class AccountingService {
         },
         tx,
       );
+
+      await this.auditarContable(tx, {
+        usuarioId: data.creadoPorId,
+        accion: 'MOVIMIENTO_REGISTRADO',
+        entidad: 'Transaccion',
+        entidadId: t.id,
+        datosNuevos: {
+          numeroTransaccion: t.numeroTransaccion,
+          tipo: data.tipo,
+          monto: data.monto,
+          cajaId: data.cajaId,
+          descripcion: data.descripcion,
+          tipoReferencia: data.tipoReferencia ?? null,
+          referenciaId: data.referenciaId ?? null,
+          fechaEfectiva: fechaEfectiva ?? null,
+        },
+      });
 
       return t;
     });
@@ -2826,6 +3080,24 @@ export class AccountingService {
         tx,
       );
 
+      await this.auditarContable(tx, {
+        usuarioId: administradorId,
+        accion: 'RECOLECCION_REGISTRADA',
+        entidad: 'Transaccion',
+        entidadId: ingreso.id,
+        datosNuevos: {
+          numeroRef,
+          monto: montoATransferir,
+          cajaOrigenId: cajaOrigen.id,
+          cajaDestinoId: cajaDestino.id,
+          cajaOrigenNombre: cajaOrigen.nombre,
+          cajaDestinoNombre: cajaDestino.nombre,
+          esTotal,
+          transaccionSalidaId: egreso.id,
+          transaccionEntradaId: ingreso.id,
+        },
+      });
+
       return { egreso, ingreso, montoATransferir };
     });
 
@@ -2897,11 +3169,11 @@ export class AccountingService {
    *     saldoPrevio    = Σ delta de los asientos con día < inicio
    *     totalRegistrado= Σ delta de los asientos dentro de [inicio, fin]
    *
-   * y el «día» es el día de **Bogotá** de `createdAt`, porque el listado
-   * entrega `fecha: formatBogotaOffsetIso(entry.createdAt)` y la pantalla se
-   * queda con su parte `YYYY-MM-DD`. Aquí se replica igual: `createdAt` es un
-   * `timestamp without time zone` que guarda UTC, así que se convierte a
-   * Bogotá antes de sacar la fecha.
+   * y el «día» es el día de **Bogotá** de la fecha contable —
+   * `COALESCE(fechaContable, createdAt)`, la misma fecha que entrega el
+   * listado en `fecha`— porque la pantalla se queda con su parte `YYYY-MM-DD`.
+   * `createdAt`/`fechaContable` son `timestamp without time zone` que guarda
+   * UTC, así que se convierte a Bogotá antes de sacar la fecha.
    *
    * Sumar las líneas directamente da lo mismo que sumar por asiento y luego
    * sumar los asientos: la suma es asociativa y el filtro por día es el mismo
@@ -2929,7 +3201,7 @@ export class AccountingService {
       FROM (
         SELECT
           to_char(
-            (a."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Bogota')::date,
+            (COALESCE(a."fechaContable", a."createdAt") AT TIME ZONE 'UTC' AT TIME ZONE 'America/Bogota')::date,
             'YYYY-MM-DD'
           ) AS dia,
           -- COALESCE en las dos, igual que el Number(x || 0) del navegador:
@@ -3032,6 +3304,7 @@ export class AccountingService {
 
     const pagos = await this.prisma.pago.findMany({
       where: {
+        reversion: null,
         clienteId: { in: clienteIds },
         fechaPago: { gte: rangeStart, lte: rangeEnd },
       },
@@ -3107,7 +3380,7 @@ export class AccountingService {
       journalEntry: {
         isOpening: false,
         referenceType: 'PAGO',
-        createdAt: { gte: start, lte: end },
+        OR: rangoFechaLibro(start, end),
         ...(regularizedPagoIds.length
           ? {
               NOT: {
@@ -3129,7 +3402,7 @@ export class AccountingService {
       accountCode: { startsWith: accountPrefix },
       journalEntry: {
         isOpening: false,
-        createdAt: { gte: start, lte: end },
+        OR: rangoFechaLibro(start, end),
       },
     });
     const ledgerIncomeOperativoWhere = (
@@ -3143,7 +3416,7 @@ export class AccountingService {
       ],
       journalEntry: {
         isOpening: false,
-        createdAt: { gte: start, lte: end },
+        OR: rangoFechaLibro(start, end),
       },
     });
     const ledgerCashIncomeWhere = (
@@ -3158,7 +3431,7 @@ export class AccountingService {
       journalEntry: {
         isOpening: false,
         referenceType: { in: ['PAGO', 'INGRESO', 'VENTA_ARTICULO'] },
-        createdAt: { gte: start, lte: end },
+        OR: rangoFechaLibro(start, end),
       },
     });
     const cuotaInicialIngresoWhere = (
@@ -3957,6 +4230,7 @@ export class AccountingService {
               select: { id: true, nombres: true, apellidos: true },
             },
             pagos: {
+              where: { reversion: null },
               orderBy: { fechaPago: 'desc' },
               take: 1,
               select: { fechaPago: true },
@@ -4018,17 +4292,33 @@ export class AccountingService {
 
     // Si no hay diferencia, registramos evento neutro para historial (monto 0)
     if (montoAjuste === 0) {
-      return this.prisma.transaccion.create({
-        data: {
-          numeroTransaccion: this.generarNumeroTransaccion('ARQ'),
-          cajaId,
-          tipo: TipoTransaccion.TRANSFERENCIA,
-          monto: 0,
-          descripcion,
-          creadoPorId: userId,
-          tipoReferencia: 'ARQUEO',
-          referenciaId,
-        },
+      return this.prisma.$transaction(async (tx) => {
+        const transaccion = await tx.transaccion.create({
+          data: {
+            numeroTransaccion: this.generarNumeroTransaccion('ARQ'),
+            cajaId,
+            tipo: TipoTransaccion.TRANSFERENCIA,
+            monto: 0,
+            descripcion,
+            creadoPorId: userId,
+            tipoReferencia: 'ARQUEO',
+            referenciaId,
+          },
+        });
+        await this.auditarContable(tx, {
+          usuarioId: userId,
+          accion: 'ARQUEO_REGISTRADO',
+          entidad: 'Caja',
+          entidadId: cajaId,
+          datosNuevos: {
+            transaccionId: transaccion.id,
+            efectivoReal: Number(data.efectivoReal),
+            saldoSistema: Number(data.saldoSistema),
+            diferencia: 0,
+            observaciones: data.observaciones ?? null,
+          },
+        });
+        return transaccion;
       });
     }
 
@@ -4069,6 +4359,21 @@ export class AccountingService {
         tx,
       );
 
+      await this.auditarContable(tx, {
+        usuarioId: userId,
+        accion: 'ARQUEO_REGISTRADO',
+        entidad: 'Caja',
+        entidadId: cajaId,
+        datosNuevos: {
+          transaccionId: transaccion.id,
+          efectivoReal: Number(data.efectivoReal),
+          saldoSistema: Number(data.saldoSistema),
+          diferencia: Number(data.diferencia),
+          tipoAjuste,
+          observaciones: data.observaciones ?? null,
+        },
+      });
+
       return {
         ...transaccion,
         ...(Number(data.diferencia) > 0
@@ -4097,40 +4402,10 @@ export class AccountingService {
     fechaFin?: string;
     esProvisional?: boolean;
   }) {
-    const {
-      rutaId,
-      estado,
-      page = 1,
-      limit = 50,
-      fechaInicio,
-      fechaFin,
-      esProvisional,
-    } = filtros;
+    const { page = 1, limit = 50 } = filtros;
     const skip = (page - 1) * limit;
 
-    const where: Prisma.GastoWhereInput = {};
-    if (rutaId) where.rutaId = rutaId;
-    if (estado) {
-      // Mismo caso: texto de la query hacia un enum de Prisma.
-      const estadoValido = unoDeLosPermitidos(
-        estado,
-        Object.values(EstadoAprobacion),
-      );
-      if (estadoValido) where.estadoAprobacion = estadoValido;
-    }
-    if (esProvisional !== undefined) where.esProvisional = esProvisional;
-    if (fechaInicio || fechaFin) {
-      where.fechaGasto = {};
-      if (fechaInicio) {
-        const startKey = getBogotaDayKey(new Date(fechaInicio));
-        where.fechaGasto.gte =
-          getBogotaStartEndOfDayFromKey(startKey).startDate;
-      }
-      if (fechaFin) {
-        const endKey = getBogotaDayKey(new Date(fechaFin));
-        where.fechaGasto.lte = getBogotaStartEndOfDayFromKey(endKey).endDate;
-      }
-    }
+    const where = this.whereDeGastos(filtros);
 
     const [gastos, total] = await Promise.all([
       this.prisma.gasto.findMany({
@@ -4148,6 +4423,15 @@ export class AccountingService {
       this.prisma.gasto.count({ where }),
     ]);
 
+    /**
+     * Quien registro el gasto de verdad. `Gasto.cobradorId` es el cobrador
+     * de la ruta —el gasto se le imputa a el— aunque lo haya digitado oficina
+     * o el supervisor. El actor real quedo en la transaccion de egreso
+     * (`creadoPorId`), que referencia el gasto por id directo o con el
+     * prefijo 'PROVISIONAL:' mientras espera aprobacion.
+     */
+    const registradosPor = await this.registradosPorDeGastos(gastos);
+
     return {
       data: gastos.map((g) => ({
         id: g.id,
@@ -4158,6 +4442,7 @@ export class AccountingService {
         descripcion: g.descripcion,
         cobradorId: g.cobradorId,
         cobrador: `${g.cobrador.nombres} ${g.cobrador.apellidos}`,
+        registradoPor: registradosPor.get(g.id) ?? null,
         ruta: g.ruta?.nombre || 'Sin ruta',
         caja: g.caja.nombre,
         categoriaId: g.categoriaId || null,
@@ -4168,6 +4453,86 @@ export class AccountingService {
       })),
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
+  }
+
+  private whereDeGastos(filtros: {
+    rutaId?: string;
+    estado?: string;
+    fechaInicio?: string;
+    fechaFin?: string;
+    esProvisional?: boolean;
+  }): Prisma.GastoWhereInput {
+    const { rutaId, estado, fechaInicio, fechaFin, esProvisional } = filtros;
+    const where: Prisma.GastoWhereInput = {};
+    if (rutaId) where.rutaId = rutaId;
+    if (estado) {
+      // Mismo caso: texto de la query hacia un enum de Prisma.
+      const estadoValido = unoDeLosPermitidos(
+        estado,
+        Object.values(EstadoAprobacion),
+      );
+      if (estadoValido) where.estadoAprobacion = estadoValido;
+    }
+    if (esProvisional !== undefined) where.esProvisional = esProvisional;
+    Object.assign(where, this.rangoFechasGasto(fechaInicio, fechaFin));
+    return where;
+  }
+
+  /** AAAA-MM-DD es día Bogotá, no medianoche UTC (que sería el día anterior). */
+  private rangoFechasGasto(
+    fechaInicio?: string,
+    fechaFin?: string,
+  ): Prisma.GastoWhereInput {
+    if (!fechaInicio && !fechaFin) return {};
+    const fechaGasto: Prisma.DateTimeFilter = {};
+    if (fechaInicio) {
+      const startKey = /^\d{4}-\d{2}-\d{2}$/.test(fechaInicio)
+        ? fechaInicio
+        : getBogotaDayKey(new Date(fechaInicio));
+      fechaGasto.gte = getBogotaStartEndOfDayFromKey(startKey).startDate;
+    }
+    if (fechaFin) {
+      const endKey = /^\d{4}-\d{2}-\d{2}$/.test(fechaFin)
+        ? fechaFin
+        : getBogotaDayKey(new Date(fechaFin));
+      fechaGasto.lte = getBogotaStartEndOfDayFromKey(endKey).endDate;
+    }
+    return { fechaGasto };
+  }
+
+  private async registradosPorDeGastos(
+    gastos: Array<{ id: string }>,
+  ): Promise<Map<string, { id: string; nombres: string; apellidos: string }>> {
+    const idsGasto = gastos.map((g) => g.id);
+    const registradosPor = new Map<
+      string,
+      { id: string; nombres: string; apellidos: string }
+    >();
+    if (!idsGasto.length) return registradosPor;
+
+    const transaccionesGasto = await this.prisma.transaccion.findMany({
+      where: {
+        tipo: 'EGRESO',
+        tipoReferencia: { in: ['GASTO', 'GASTO_PROVISIONAL'] },
+        referenciaId: {
+          in: [...idsGasto, ...idsGasto.map((id) => `PROVISIONAL:${id}`)],
+        },
+      },
+      select: {
+        referenciaId: true,
+        creadoPor: {
+          select: { id: true, nombres: true, apellidos: true },
+        },
+      },
+    });
+    for (const tx of transaccionesGasto) {
+      if (!tx.referenciaId || !tx.creadoPor) continue;
+      const gastoId = tx.referenciaId.replace(/^PROVISIONAL:/, '');
+      if (!registradosPor.has(gastoId)) {
+        registradosPor.set(gastoId, tx.creadoPor);
+      }
+    }
+    return registradosPor;
   }
 
   async exportAccountingReport(
@@ -4277,7 +4642,7 @@ export class AccountingService {
         .join(' / ');
 
       return {
-        fecha: entry.createdAt,
+        fecha: entry.fechaContable ?? entry.createdAt,
         tipo: entry.referenceType,
         monto: totalDebito,
         descripcion: entry.description || cuentas,
@@ -4308,12 +4673,16 @@ export class AccountingService {
     if (filters.fechaInicio || filters.fechaFin) {
       where.fechaGasto = {};
       if (filters.fechaInicio) {
-        const startKey = getBogotaDayKey(new Date(filters.fechaInicio));
+        const startKey = /^\d{4}-\d{2}-\d{2}$/.test(filters.fechaInicio)
+          ? filters.fechaInicio
+          : getBogotaDayKey(new Date(filters.fechaInicio));
         where.fechaGasto.gte =
           getBogotaStartEndOfDayFromKey(startKey).startDate;
       }
       if (filters.fechaFin) {
-        const endKey = getBogotaDayKey(new Date(filters.fechaFin));
+        const endKey = /^\d{4}-\d{2}-\d{2}$/.test(filters.fechaFin)
+          ? filters.fechaFin
+          : getBogotaDayKey(new Date(filters.fechaFin));
         where.fechaGasto.lte = getBogotaStartEndOfDayFromKey(endKey).endDate;
       }
     }
@@ -4384,6 +4753,7 @@ export class AccountingService {
             referenceId: true,
             description: true,
             createdAt: true,
+            fechaContable: true,
           },
         },
       },
@@ -4511,7 +4881,7 @@ export class AccountingService {
           id: entry.id,
           tipoReferencia: String(entry.referenceType),
           monto: Math.abs(delta),
-          fecha: entry.createdAt,
+          fecha: entry.fechaContable ?? entry.createdAt,
           cajaId,
           referenciaId: entry.referenceId,
           descripcion,
@@ -4839,6 +5209,22 @@ export class AccountingService {
           tx,
         );
 
+        await this.auditarContable(tx, {
+          usuarioId: userId,
+          accion: 'ABONO_DEUDA_REGISTRADO',
+          entidad: 'Transaccion',
+          entidadId: transaccion.id,
+          datosNuevos: {
+            transaccionId: transaccion.id,
+            numeroTransaccion: transaccion.numeroTransaccion,
+            cobradorId,
+            cobradorNombre: `${cobrador.nombres} ${cobrador.apellidos}`,
+            monto: montoClean,
+            cajaDestinoId: cajaDestino.id,
+            nota: nota || null,
+          },
+        });
+
         return transaccion;
       });
     } catch (error) {
@@ -4854,7 +5240,10 @@ export class AccountingService {
     }
   }
 
-  async repararCajaOficinaIngresosMalAsignados(params?: { dryRun?: boolean }) {
+  async repararCajaOficinaIngresosMalAsignados(params?: {
+    dryRun?: boolean;
+    actor?: { id?: string; rol?: RolUsuario };
+  }) {
     const dryRun = Boolean(params?.dryRun);
 
     const existenAsientos = await this.prisma.journalEntry.count();
@@ -4968,6 +5357,22 @@ export class AccountingService {
             saldoActual: {
               increment: delta,
             },
+          },
+        });
+      }
+
+      if (params?.actor?.id) {
+        await this.auditarContable(tx, {
+          usuarioId: params.actor.id,
+          accion: 'REPARACION_CAJA_OFICINA_APLICADA',
+          entidad: 'Sistema',
+          entidadId: null,
+          datosNuevos: {
+            cajaOficinaId: cajaOficina.id,
+            movimientosMovidos: transacciones.length,
+            deltaPorCaja: Object.fromEntries(
+              Object.entries(deltaPorCaja).map(([k, v]) => [k, v.toNumber()]),
+            ),
           },
         });
       }
@@ -5150,6 +5555,22 @@ export class AccountingService {
       0,
     );
 
+    if (!params.dryRun) {
+      await this.auditarContable(this.prisma, {
+        usuarioId: params.userId,
+        accion: 'MIGRACION_LEDGER_APLICADA',
+        entidad: 'JournalEntry',
+        entidadId: null,
+        datosNuevos: {
+          fechaCorte: fechaCorte ? fechaCorte.toISOString() : null,
+          totalHistoricoLeido: transacciones.length,
+          totalCandidatos: candidatos.length,
+          totalMontoCandidatos,
+          aplicados: candidatos.length,
+        },
+      });
+    }
+
     return {
       dryRun: params.dryRun,
       fechaCorte: fechaCorte ? fechaCorte.toISOString() : null,
@@ -5211,6 +5632,45 @@ export class AccountingService {
     const q = <T>(sql: string, ...args: unknown[]) =>
       this.prisma.$queryRawUnsafe(sql, ...args) as Promise<T[]>;
 
+    const { cambiosCuotas, omitidos } =
+      await this.regularizarCentavosDeCuotas(q, dryRun);
+    const { revisados, lineasArregladas, omitidos: asientosOmitidos } =
+      await this.regularizarCentavosDeAsientos(q, dryRun);
+
+    if (!dryRun) {
+      await this.auditarContable(this.prisma, {
+        usuarioId,
+        accion: 'REGULARIZACION_CENTAVOS_APLICADA',
+        entidad: 'Sistema',
+        entidadId: null,
+        datosNuevos: {
+          creditos: cambiosCuotas.length,
+          asientosRevisados: revisados,
+          lineasArregladas,
+        },
+      });
+    }
+
+    return {
+      aplicado: !dryRun,
+      cuotas: {
+        creditos: cambiosCuotas.length,
+        detalle: cambiosCuotas,
+        omitidos,
+      },
+      asientos: {
+        revisados,
+        lineasArregladas,
+        omitidosPorQuedarDescuadrados: asientosOmitidos.length,
+      },
+      usuarioId,
+    };
+  }
+
+  private async regularizarCentavosDeCuotas(
+    q: <T>(sql: string, ...args: unknown[]) => Promise<T[]>,
+    dryRun: boolean,
+  ) {
     // ── Cuotas ────────────────────────────────────────────────────────────
     const prestamos = await q<{ id: string }>(`
       SELECT DISTINCT c."prestamoId" AS id
@@ -5310,6 +5770,13 @@ export class AccountingService {
       });
     }
 
+    return { cambiosCuotas, omitidos };
+  }
+
+  private async regularizarCentavosDeAsientos(
+    q: <T>(sql: string, ...args: unknown[]) => Promise<T[]>,
+    dryRun: boolean,
+  ) {
     // ── Líneas de asiento ─────────────────────────────────────────────────
     const asientos = await q<{ id: string }>(`
       SELECT e.id
@@ -5373,18 +5840,9 @@ export class AccountingService {
     }
 
     return {
-      aplicado: !dryRun,
-      cuotas: {
-        creditos: cambiosCuotas.length,
-        detalle: cambiosCuotas,
-        omitidos,
-      },
-      asientos: {
-        revisados: asientos.length,
-        lineasArregladas,
-        omitidosPorQuedarDescuadrados: asientosOmitidos.length,
-      },
-      usuarioId,
+      revisados: asientos.length,
+      lineasArregladas,
+      omitidos: asientosOmitidos,
     };
   }
 
@@ -5410,6 +5868,24 @@ export class AccountingService {
           data: { saldoActual: { increment: -caja.diferencia } },
         });
       }
+    }
+
+    if (!dryRun && descuadradas.length > 0) {
+      await this.auditarContable(this.prisma, {
+        usuarioId,
+        accion: 'REPARACION_SALDOS_CAJA_APLICADA',
+        entidad: 'Sistema',
+        entidadId: null,
+        datosNuevos: {
+          revisadas: informe.length,
+          descuadradas: descuadradas.map((c) => ({
+            caja: c.nombre,
+            saldoCaja: c.saldoCaja,
+            saldoLibro: c.saldoLibro,
+            diferencia: c.diferencia,
+          })),
+        },
+      });
     }
 
     return {
@@ -5479,6 +5955,17 @@ export class AccountingService {
           ...(entra ? { creditAmount: monto } : { debitAmount: monto }),
         },
       ],
+    });
+
+    await this.auditarContable(this.prisma, {
+      usuarioId: userId,
+      accion: 'REGULARIZACION_INVENTARIO_APLICADA',
+      entidad: 'Sistema',
+      entidadId: null,
+      datosNuevos: {
+        ...resumen,
+        ajuste,
+      },
     });
 
     return { ...resumen, aplicado: true };
@@ -5570,7 +6057,7 @@ export class AccountingService {
       );
 
       // 5. Registrar Asiento
-      return this.ledgerService.registrarAsiento(
+      const asiento = await this.ledgerService.registrarAsiento(
         {
           referenceType: 'APERTURA',
           referenceId: 'DAY-ZERO',
@@ -5582,6 +6069,21 @@ export class AccountingService {
         },
         tx,
       );
+
+      await this.auditarContable(tx, {
+        usuarioId: userId,
+        accion: 'APERTURA_CONTABLE_EJECUTADA',
+        entidad: 'JournalEntry',
+        entidadId: asiento?.id ?? null,
+        datosNuevos: {
+          totalDebitos,
+          cajas: lineasCajas.length,
+          cartera: totalCartera,
+          deudaCobradores: totalDeudaCobradores,
+        },
+      });
+
+      return asiento;
     });
   }
 }

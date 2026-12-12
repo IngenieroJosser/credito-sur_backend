@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfiguracionService } from './configuracion.service';
 import { ConfiguracionController } from './configuracion.controller';
 import { PrismaModule } from '../prisma/prisma.module';
+import { AuditModule } from '../audit/audit.module';
 
 /**
  * Aqui se registraba la cola `mirror-sync-queue` de BullMQ, detras del mismo
@@ -9,7 +10,7 @@ import { PrismaModule } from '../prisma/prisma.module';
  * consulta ahora en la tabla del outbox, asi que basta con Prisma.
  */
 @Module({
-  imports: [PrismaModule],
+  imports: [PrismaModule, AuditModule],
   controllers: [ConfiguracionController],
   providers: [ConfiguracionService],
   exports: [ConfiguracionService],

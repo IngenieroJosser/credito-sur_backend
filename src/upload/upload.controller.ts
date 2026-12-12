@@ -22,6 +22,7 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { RolUsuario } from '@prisma/client';
 import { CloudinaryService } from './cloudinary.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { AuditService } from '../audit/audit.service';
 
 // ─── Tipos de archivos permitidos ─────────────────────────────────────────────
 const EXTENSIONES_PERMITIDAS = /\.(jpg|jpeg|png|gif|mp4|webm|pdf)$/i;
@@ -51,6 +52,7 @@ export class UploadController {
   constructor(
     private readonly cloudinaryService: CloudinaryService,
     private readonly prisma: PrismaService,
+    private readonly auditService: AuditService,
   ) {}
 
   @Post()
@@ -105,6 +107,7 @@ export class UploadController {
       apellidos?: string;
       tipoContenido?: string;
     },
+    @Request() req: RequestConUsuario,
   ) {
     if (!file) throw new BadRequestException('El archivo es requerido');
     if (!contenidoPermitido(file)) {
@@ -145,6 +148,28 @@ export class UploadController {
 
     const result = await this.cloudinaryService.subirArchivo(file, {
       folder: `clientes/${clientLabel}/${groupFolder}`,
+    });
+
+    // Trazabilidad de la carga: quien subio, que archivo y para que cliente.
+    // No se guarda el contenido del archivo, solo sus metadatos.
+    await this.auditService.create({
+      usuarioId: req.user?.id ?? null,
+      rolUsuario: req.user?.rol ?? null,
+      accion: 'ARCHIVO_CARGADO',
+      entidad: body?.clienteId ? 'Cliente' : 'Archivo',
+      entidadId: body?.clienteId ?? result.publicId,
+      datosNuevos: {
+        publicId: result.publicId,
+        nombreArchivo: file.originalname,
+        mimetype: file.mimetype,
+        tamanoBytes: result.tamanoBytes,
+        tipoContenido: body?.tipoContenido ?? null,
+        carpeta: `clientes/${clientLabel}/${groupFolder}`,
+      },
+      metadata: {
+        endpoint: 'POST /uploads',
+        dni: dni || null,
+      },
     });
 
     return {

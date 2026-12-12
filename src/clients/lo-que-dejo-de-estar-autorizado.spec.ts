@@ -35,7 +35,7 @@ function servicio() {
   // Las otras cuatro dependencias no se tocan en este metodo: va solo a la
   // base. Si manana si se tocan, esta prueba revienta y hay que decir con que.
   const svc = new ClientsService(
-    comoPrisma(doble) as never,
+    comoPrisma(doble),
     undefined as never,
     undefined as never,
     undefined as never,

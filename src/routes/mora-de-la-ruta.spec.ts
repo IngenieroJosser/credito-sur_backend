@@ -228,23 +228,38 @@ describe('el detalle de la ruta acota su cartera igual que el listado', () => {
     const siguiente = resto.search(/\n {2}(?:private |protected )?async \w+\(/);
     const cuerpo = siguiente > 0 ? resto.slice(0, siguiente) : resto;
     // Piso medido: si el recorte sale corto, la centinela mira casi nada.
-    expect(cuerpo.length).toBeGreaterThan(3000);
+    // Piso medido de nuevo tras mudar el include: `findOne` paso de 804 a 632
+    // lineas, asi que el piso de 3.000 caracteres se rebajo a 2.000, que sigue
+    // siendo mas de la mitad de lo que mira.
+    expect(cuerpo.length).toBeGreaterThan(2000);
     return cuerpo;
   })();
 
   /**
    * El trozo del include que trae los creditos de cada asignacion.
    *
-   * Se recorta a proposito en vez de buscar `rutaId: id` a secas: ese texto
-   * aparece NUEVE veces dentro de `findOne` —cajas, jornadas, registros— y una
-   * centinela que lo busque suelto pasa en verde aunque el include se quede sin
-   * filtro. Comprobado quitandolo: con el `toMatch` suelto, las once pruebas
-   * seguian pasando.
+   * ── El include se mudo de archivo, y la centinela con el ─────────────────
+   *
+   * Eran 173 lineas dentro de `findOne` y ahora viven en
+   * `detalle-de-ruta-consulta.ts`, con el id de la ruta como parametro: el
+   * filtro, que era `rutaId: id`, es ahora el atajo `rutaId,`. La invariante no
+   * cambio —el include sigue acotando los creditos a ESTA ruta—, cambio donde
+   * esta escrita.
+   *
+   * Se recorta a proposito en vez de buscar el filtro a secas: suelto, ese
+   * texto aparece muchas veces y una centinela que lo busque asi pasa en verde
+   * aunque el include se quede sin filtro. Comprobado quitandolo: con el
+   * `toMatch` suelto, las once pruebas seguian pasando.
    */
+  const FUENTE_DEL_INCLUDE = fs.readFileSync(
+    path.join(__dirname, 'detalle-de-ruta-consulta.ts'),
+    'utf8',
+  );
+
   const includeDeLosCreditos = (() => {
-    const inicio = cuerpoDeFindOne.indexOf('prestamos: {');
+    const inicio = FUENTE_DEL_INCLUDE.indexOf('prestamos: {');
     expect(inicio).toBeGreaterThan(0);
-    const trozo = cuerpoDeFindOne.slice(inicio, inicio + 1200);
+    const trozo = FUENTE_DEL_INCLUDE.slice(inicio, inicio + 1200);
     // Piso: el trozo tiene que llegar hasta los estados, o no esta mirando el
     // `where` completo.
     expect(trozo).toContain('EstadoPrestamo.ACTIVO');
@@ -252,7 +267,20 @@ describe('el detalle de la ruta acota su cartera igual que el listado', () => {
   })();
 
   it('el include del detalle filtra los creditos por la ruta', () => {
-    expect(includeDeLosCreditos).toMatch(/rutaId: id,/);
+    expect(includeDeLosCreditos).toMatch(/rutaId,/);
+  });
+
+  /**
+   * Y el include que se usa es ESE: si `findOne` dejara de llamarlo, las dos
+   * pruebas de arriba seguirian pasando sobre un archivo que ya no se usa.
+   */
+  it('findOne usa ese include y le pasa el id de la ruta', () => {
+    expect(cuerpoDeFindOne).toMatch(
+      /include: includeDelDetalleDeRuta\(id, hoyInicioUTC\)/,
+    );
+    expect(FUENTE_DEL_INCLUDE).toMatch(
+      /export function includeDelDetalleDeRuta\(\s*rutaId: string/,
+    );
   });
 
   it('y los pagos del dia tambien, por la ruta DEL CREDITO', () => {

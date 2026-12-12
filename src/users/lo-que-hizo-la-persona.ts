@@ -173,7 +173,11 @@ export async function loQueHizoLaPersona(
     acciones,
   ] = await Promise.all([
     db.pago.aggregate({
-      where: { cobradorId: usuarioId, creadoEn: { gte: desde } },
+      where: {
+        reversion: null,
+        cobradorId: usuarioId,
+        creadoEn: { gte: desde },
+      },
       _count: true,
       _sum: { montoTotal: true },
     }),

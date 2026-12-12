@@ -70,6 +70,11 @@ describe('la caja del desembolso es la de la ruta del credito', () => {
       'utf8',
     );
     const modelo = schema.slice(schema.indexOf('model Prestamo'));
-    expect(modelo.slice(0, 4000)).toMatch(/rutaId\s+String\?/);
+    // El cuerpo del modelo va desde su cabecera hasta el siguiente `model`.
+    // No se limita por numero de caracteres: los comentarios del modelo crecen
+    // y el limite caducaba antes de llegar al campo que se vigila.
+    const finDelModelo = modelo.indexOf('\nmodel ', 1);
+    const cuerpo = finDelModelo === -1 ? modelo : modelo.slice(0, finDelModelo);
+    expect(cuerpo).toMatch(/rutaId\s+String\?/);
   });
 });

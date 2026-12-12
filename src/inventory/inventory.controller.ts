@@ -157,8 +157,8 @@ export class InventoryController {
     RolUsuario.ADMIN,
     RolUsuario.COORDINADOR,
   )
-  restore(@Param('id') id: string) {
-    return this.inventoryService.restore(id);
+  restore(@Request() req: RequestConUsuario, @Param('id') id: string) {
+    return this.inventoryService.restore(id, this.actor(req));
   }
 
   @Patch(':id/hide-archived')
@@ -167,8 +167,8 @@ export class InventoryController {
     RolUsuario.ADMIN,
     RolUsuario.COORDINADOR,
   )
-  hideArchived(@Param('id') id: string) {
-    return this.inventoryService.hideArchived(id);
+  hideArchived(@Request() req: RequestConUsuario, @Param('id') id: string) {
+    return this.inventoryService.hideArchived(id, this.actor(req));
   }
 
   @Delete(':id')
@@ -177,7 +177,7 @@ export class InventoryController {
     RolUsuario.ADMIN,
     RolUsuario.COORDINADOR,
   )
-  remove(@Param('id') id: string) {
-    return this.inventoryService.remove(id);
+  remove(@Request() req: RequestConUsuario, @Param('id') id: string) {
+    return this.inventoryService.remove(id, this.actor(req));
   }
 }

@@ -32,6 +32,7 @@ import {
 import * as fs from 'fs';
 import * as path from 'path';
 import { textoRecortado } from '../common/texto.util';
+import { AuditService } from '../audit/audit.service';
 
 @Injectable()
 export class AuthService {
@@ -45,6 +46,7 @@ export class AuthService {
     private usersService: UsersService,
     private jwtService: JwtService,
     private readonly prisma: PrismaService,
+    private readonly auditService: AuditService,
   ) {}
 
   private normalizarTextoLogin(valor: string) {
@@ -309,10 +311,31 @@ export class AuthService {
     );
 
     if (!usuario) {
+      // Evento de seguridad: nunca se guarda la contrasena, solo el
+      // identificador con el que se intento (correo o nombre de usuario).
+      await this.auditService
+        .create({
+          usuarioId: null,
+          accion: 'LOGIN_FALLIDO',
+          entidad: 'Usuario',
+          entidadId: null,
+          datosNuevos: { identificadorIntentado: identificador },
+        })
+        .catch(() => undefined);
       throw new UnauthorizedException('Credenciales invalidas');
     }
 
     if (usuario.estado !== 'ACTIVO') {
+      await this.auditService
+        .create({
+          usuarioId: usuario.id,
+          rolUsuario: usuario.rol,
+          accion: 'LOGIN_USUARIO_INACTIVO',
+          entidad: 'Usuario',
+          entidadId: usuario.id,
+          datosNuevos: { estado: usuario.estado, rol: usuario.rol },
+        })
+        .catch(() => undefined);
       throw new UnauthorizedException('Usuario inactivo o suspendido');
     }
 
@@ -320,6 +343,17 @@ export class AuthService {
       where: { id: usuario.id },
       data: { ultimoIngreso: new Date() },
     });
+
+    await this.auditService
+      .create({
+        usuarioId: usuario.id,
+        rolUsuario: usuario.rol,
+        accion: 'LOGIN',
+        entidad: 'Usuario',
+        entidadId: usuario.id,
+        datosNuevos: { rol: usuario.rol, estado: usuario.estado },
+      })
+      .catch(() => undefined);
 
     return this.buildSessionForUser(usuario);
   }
@@ -465,6 +499,16 @@ export class AuthService {
       codigo,
     );
 
+    await this.auditService
+      .create({
+        usuarioId: usuario.id,
+        accion: 'RECUPERACION_SOLICITADA',
+        entidad: 'Usuario',
+        entidadId: usuario.id,
+        datosNuevos: { rol: usuario.rol },
+      })
+      .catch(() => undefined);
+
     return {
       mensaje:
         'Si el correo existe y la cuenta está activa, recibirás un código en breve.',
@@ -517,6 +561,15 @@ export class AuthService {
             }
           : { resetPasswordIntentos: intentos },
       });
+      await this.auditService
+        .create({
+          usuarioId: usuario.id,
+          accion: 'RECUPERACION_CODIGO_FALLIDO',
+          entidad: 'Usuario',
+          entidadId: usuario.id,
+          datosNuevos: { intentos, codigoAgotado: agotados },
+        })
+        .catch(() => undefined);
       throw new BadRequestException(
         agotados
           ? 'Demasiados intentos fallidos. Solicita un código nuevo.'
@@ -535,6 +588,16 @@ export class AuthService {
         resetPasswordIntentos: 0,
       },
     });
+
+    // Nunca se guarda la contrasena ni el hash: solo el hecho del restablecimiento.
+    await this.auditService
+      .create({
+        usuarioId: usuario.id,
+        accion: 'CONTRASENA_RESTABLECIDA',
+        entidad: 'Usuario',
+        entidadId: usuario.id,
+      })
+      .catch(() => undefined);
 
     return {
       mensaje:

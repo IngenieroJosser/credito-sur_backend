@@ -79,7 +79,7 @@ describe('ClientsService', () => {
         },
         {
           provide: AuditService,
-          useValue: {},
+          useValue: { create: jest.fn().mockResolvedValue({}) },
         },
         {
           provide: NotificacionesService,
@@ -244,6 +244,17 @@ describe('ClientsService', () => {
   });
 
   describe('updateClient concurrency', () => {
+    it('guarda los datos del cliente con la versión consultada sin cambiar quién lo creó', async () => {
+      mockPrismaService.cliente.findFirst.mockResolvedValue({ id: 'cliente-1', version: 3 });
+      mockPrismaService.cliente.update.mockResolvedValue({ id: 'cliente-1', version: 4 });
+      await service.update('cliente-1', { nombres: 'Ana María', creadoPorId: 'admin-2', version: 3 },
+        { id: 'admin-2', rol: RolUsuario.ADMIN });
+      expect(mockPrismaService.cliente.update).toHaveBeenCalledWith({
+        where: { id: 'cliente-1', version: 3, eliminadoEn: null },
+        data: { nombres: 'Ana María', version: { increment: 1 } },
+      });
+    });
+
     it('rejects stale updates when version does not match', async () => {
       (prismaService.cliente.findUnique as jest.Mock).mockResolvedValue({
         id: 'cliente-1',
@@ -260,6 +271,44 @@ describe('ClientsService', () => {
       ).rejects.toBeInstanceOf(ConflictException);
 
       expect(prismaService.cliente.update).not.toHaveBeenCalled();
+    });
+
+    /**
+     * Corregir el numero de documento de un cliente historico (su documento
+     * provisional) tiene que pasar por la misma validacion de duplicados que el
+     * registro, o el indice unico de PostgreSQL devolveria un error crudo.
+     */
+    it('avisa cuando el documento corregido ya lo tiene otro cliente activo', async () => {
+      mockPrismaService.cliente.findFirst
+        .mockResolvedValueOnce({ id: 'cliente-1', version: 1, dni: '11111111' })
+        .mockResolvedValueOnce({ nombres: 'Otro', apellidos: 'Cliente' });
+
+      await expect(
+        service.updateClient('cliente-1', { dni: '22222222' }),
+      ).rejects.toThrow('Otro Cliente');
+      expect(prismaService.cliente.update).not.toHaveBeenCalled();
+    });
+
+    it('guarda el documento corregido cuando no lo tiene nadie mas', async () => {
+      mockPrismaService.cliente.findFirst
+        .mockResolvedValueOnce({ id: 'cliente-1', version: 1, dni: '11111111' })
+        .mockResolvedValueOnce(null);
+      mockPrismaService.cliente.update.mockResolvedValue({
+        id: 'cliente-1',
+        dni: '22222222',
+      });
+      mockPrismaService.cliente.findUnique.mockResolvedValue({
+        id: 'cliente-1',
+        dni: '22222222',
+      });
+
+      await service.updateClient('cliente-1', { dni: '22222222' });
+
+      expect(prismaService.cliente.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ dni: '22222222' }),
+        }),
+      );
     });
   });
 
@@ -320,6 +369,69 @@ describe('ClientsService', () => {
                 activa: true,
               }),
             }),
+          }),
+        }),
+      );
+    });
+  });
+
+  describe('filtro por frecuencia de pago', () => {
+    beforeEach(() => {
+      (prismaService.cliente.findMany as jest.Mock).mockResolvedValue([]);
+      (prismaService.cliente.count as jest.Mock).mockResolvedValue(0);
+      (prismaService.cliente.aggregate as jest.Mock).mockResolvedValue({
+        _avg: { puntaje: 0 },
+      });
+    });
+
+    it('la resuelve con prestamos.some para no duplicar a quien tiene varios créditos', async () => {
+      await service.getAllClients(
+        { nivelRiesgo: 'all', ruta: '', search: '', frecuencia: 'SEMANAL' },
+        { id: 'admin-1', rol: RolUsuario.ADMIN },
+      );
+
+      expect(prismaService.cliente.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            prestamos: {
+              some: { eliminadoEn: null, frecuenciaPago: 'SEMANAL' },
+            },
+          }),
+        }),
+      );
+      // El total filtrado sale del MISMO `where` que la página: si no, la
+      // cifra y la lista dirían cosas distintas.
+      expect(prismaService.cliente.count).toHaveBeenCalledWith({
+        where: expect.objectContaining({
+          prestamos: {
+            some: { eliminadoEn: null, frecuenciaPago: 'SEMANAL' },
+          },
+        }),
+      });
+    });
+
+    it('ignora una frecuencia desconocida en vez de devolver una lista vacía', async () => {
+      await service.getAllClients(
+        { nivelRiesgo: 'all', ruta: '', search: '', frecuencia: 'CADA_HORA' },
+        { id: 'admin-1', rol: RolUsuario.ADMIN },
+      );
+
+      const where = (prismaService.cliente.findMany as jest.Mock).mock
+        .calls[0][0].where;
+      expect(where).not.toHaveProperty('prestamos');
+    });
+
+    it('la exportación usa el mismo criterio que el listado', async () => {
+      await service
+        .exportarClientes('excel', { frecuencia: 'MENSUAL' })
+        .catch(() => undefined);
+
+      expect(prismaService.cliente.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            prestamos: {
+              some: { eliminadoEn: null, frecuenciaPago: 'MENSUAL' },
+            },
           }),
         }),
       );

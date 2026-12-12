@@ -6,7 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
-import { Prisma, ReferenceTypeContable } from '@prisma/client';
+import { Caja, MetodoPago, Prisma, ReferenceTypeContable, TipoCaja } from '@prisma/client';
 
 // Definición local del enum para desacoplar del re-export del cliente generado
 /**
@@ -41,6 +41,7 @@ export interface JournalLineDto {
 }
 
 export interface RegistrarAsientoDto {
+  fechaEfectiva?: Date;
   referenceType: ReferenceTypeContable;
   referenceId: string;
   description?: string;
@@ -51,13 +52,22 @@ export interface RegistrarAsientoDto {
 
 // ─── Parámetros de métodos de alto nivel ────────────────────────────────────
 
+function codigoCuentaCaja(
+  caja: Pick<Caja, 'codigo' | 'tipo'>,
+  metodoPago: MetodoPago,
+) {
+  if (caja.codigo === 'CAJA-BANCO') return '1.1.2';
+  if (caja.tipo !== TipoCaja.RUTA) return '1.1.1';
+  return metodoPago === MetodoPago.TRANSFERENCIA ? '1.2.1.T' : '1.2.1.E';
+}
+
 export interface RegistrarPagoParams {
   pagoId: string;
-  cajaRutaId: string;
+  cajaReceptora: Pick<Caja, 'id' | 'codigo' | 'tipo'>;
   montoCapital: number;
   montoInteres: number;
   montoMora: number;
-  metodoPago: string; // 'EFECTIVO' | 'TRANSFERENCIA'
+  metodoPago: MetodoPago;
   createdBy: string;
 }
 
@@ -114,6 +124,7 @@ export interface RegistrarAjusteCarteraParams {
 }
 
 export interface RegistrarVentaArticuloParams {
+  fechaEfectiva?: Date;
   prestamoId: string;
   precioVenta: number;
   costoArticulo: number;
@@ -237,6 +248,53 @@ export class LedgerService {
     return this.applyCajaDeltaSafely(tx, cajaId, delta);
   }
 
+  /**
+   * Fecha contable efectiva del asiento según la entidad que lo origina.
+   *
+   * - PAGO            → `Pago.fechaPago` (fecha efectiva del recaudo)
+   * - DESEMBOLSO      → `Prestamo.fechaInicio` (desembolso efectivo)
+   * - VENTA_ARTICULO  → `Prestamo.fechaInicio` (la venta se hace al desembolsar)
+   * - GASTO           → `Gasto.fechaGasto` (fecha efectiva del gasto)
+   *
+   * El resto de tipos (ajustes, consolidaciones, arqueos, castigos,
+   * movimientos manuales) ocurren en el momento del registro, así que quedan
+   * en NULL y los lectores usan `createdAt`. Una falla aquí nunca debe tumbar
+   * el asiento: la fecha contable es accesoria y `createdAt` siempre existe.
+   */
+  private async resolverFechaContableEfectiva(
+    tx: TransaccionPrisma,
+    referenceType: ReferenceTypeContable,
+    referenceId: string,
+  ): Promise<Date | null> {
+    // Una operación con fecha efectiva conocida NO puede quedar
+    // silenciosamente en `createdAt` por un fallo del resolver: el error se
+    // propaga y la transacción se revierte, en vez de fechar mal el libro.
+    // Solo una entidad inexistente (sin fecha que resolver) usa la fecha
+    // de registro.
+    if (referenceType === 'PAGO') {
+      const pago = await tx.pago.findUnique({
+        where: { id: referenceId },
+        select: { fechaPago: true },
+      });
+      return pago?.fechaPago ?? null;
+    }
+    if (referenceType === 'DESEMBOLSO' || referenceType === 'VENTA_ARTICULO') {
+      const prestamo = await tx.prestamo.findUnique({
+        where: { id: referenceId },
+        select: { fechaInicio: true },
+      });
+      return prestamo?.fechaInicio ?? null;
+    }
+    if (referenceType === 'GASTO') {
+      const gasto = await tx.gasto.findUnique({
+        where: { id: referenceId },
+        select: { fechaGasto: true },
+      });
+      return gasto?.fechaGasto ?? null;
+    }
+    return null;
+  }
+
   // ─── Método core ──────────────────────────────────────────────────────────
 
   /**
@@ -333,6 +391,17 @@ export class LedgerService {
     // 3. Función de escritura (tipada como any para compatibilidad con el
     //    PrismaClient extendido que usa PrismaService internamente)
     const execute = async (tx: TransaccionPrisma) => {
+      // Fecha contable efectiva: la que reportan los informes
+      // (`Transaccion.fechaTransaccion` ya la usa). Para los tipos con
+      // entidad de origen se toma su fecha efectiva; el resto queda NULL y
+      // los lectores caen a `createdAt`, que se conserva como fecha de
+      // registro.
+      const fechaContable = dto.fechaEfectiva ?? await this.resolverFechaContableEfectiva(
+        tx,
+        referenceType,
+        referenceId,
+      );
+
       // a. Crear el encabezado del asiento con sus líneas
       const journalEntry = await tx.journalEntry.create({
         data: {
@@ -340,6 +409,7 @@ export class LedgerService {
           referenceId,
           description,
           isOpening: isOpening ?? false,
+          fechaContable,
           createdBy,
           lines: {
             create: lines.map((line) => ({
@@ -414,15 +484,15 @@ export class LedgerService {
   async registrarPago(params: RegistrarPagoParams, tx?: TransaccionPrisma) {
     const montoTotal =
       params.montoCapital + params.montoInteres + params.montoMora;
-    const accountCodeCaja =
-      params.metodoPago === 'TRANSFERENCIA' ? '1.2.1.T' : '1.2.1.E';
+    const caja = params.cajaReceptora;
+    const accountCodeCaja = codigoCuentaCaja(caja, params.metodoPago);
 
     const lines: JournalLineDto[] = [
       {
         accountCode: accountCodeCaja,
         debitAmount: montoTotal,
-        cajaId: params.cajaRutaId,
-        cajaDelta: +montoTotal, // la caja de ruta RECIBE dinero
+        cajaId: caja.id,
+        cajaDelta: montoTotal,
       },
     ];
 
@@ -585,6 +655,7 @@ export class LedgerService {
       {
         referenceType: 'VENTA_ARTICULO',
         referenceId: params.prestamoId,
+        fechaEfectiva: params.fechaEfectiva,
         description: `Venta de artículo — precio: ${formatCurrency(precioVenta)} | costo: ${formatCurrency(costoArticulo)}`,
         createdBy: params.createdBy,
         lines,
@@ -1086,6 +1157,162 @@ export class LedgerService {
             creditAmount: params.monto,
           },
         ],
+      },
+      tx,
+    );
+  }
+
+  /**
+   * Corrección autorizada de precio pactado o cuota inicial de un crédito de
+   * artículo ya contabilizado. Replica el asiento de VENTA_ARTICULO con los
+   * deltas: la inicial mueve caja de verdad (hay Transacción aparte), el
+   * financiado mueve 1.3.1 y el precio mueve 3.4. Cuadra porque
+   * Δinicial + Δfinanciado = Δprecio.
+   */
+  async registrarAjusteVentaArticulo(
+    params: {
+      prestamoId: string;
+      precioAnterior: number;
+      precioNuevo: number;
+      inicialAnterior: number;
+      inicialNueva: number;
+      cajaId?: string;
+      cuentaCaja?: string;
+      createdBy: string;
+    },
+    tx?: TransaccionPrisma,
+  ) {
+    const dPrecio = params.precioNuevo - params.precioAnterior;
+    const dInicial = params.inicialNueva - params.inicialAnterior;
+    const dFinanciado = dPrecio - dInicial;
+
+    const lines: JournalLineDto[] = [];
+    if (dInicial !== 0) {
+      if (!params.cajaId || !params.cuentaCaja) {
+        throw new BadRequestException(
+          'La corrección de la cuota inicial requiere una caja activa.',
+        );
+      }
+      lines.push({
+        accountCode: params.cuentaCaja,
+        ...(dInicial > 0
+          ? { debitAmount: dInicial }
+          : { creditAmount: -dInicial }),
+        cajaId: params.cajaId,
+        cajaDelta: dInicial,
+      });
+    }
+    if (dFinanciado !== 0) {
+      lines.push({
+        accountCode: '1.3.1',
+        ...(dFinanciado > 0
+          ? { debitAmount: dFinanciado }
+          : { creditAmount: -dFinanciado }),
+      });
+    }
+    if (dPrecio !== 0) {
+      lines.push({
+        accountCode: '3.4',
+        ...(dPrecio > 0
+          ? { creditAmount: dPrecio }
+          : { debitAmount: -dPrecio }),
+      });
+    }
+    if (lines.length < 2) return null;
+
+    return this.registrarAsiento(
+      {
+        referenceType: 'AJUSTE',
+        referenceId: params.prestamoId,
+        description: `Ajuste de venta de artículo por corrección — préstamo #${params.prestamoId}`,
+        createdBy: params.createdBy,
+        lines,
+      },
+      tx,
+    );
+  }
+
+  /**
+   * Ajuste del costo reconocido cuando se corrige el artículo asociado a una
+   * venta ya contabilizada. Replica las líneas de costo del asiento
+   * VENTA_ARTICULO (5.1 gasto / 1.5 inventario) por la diferencia de costo.
+   */
+  async registrarAjusteCostoArticulo(
+    params: {
+      prestamoId: string;
+      costoAnterior: number;
+      costoNuevo: number;
+      createdBy: string;
+    },
+    tx?: TransaccionPrisma,
+  ) {
+    const delta = params.costoNuevo - params.costoAnterior;
+    if (delta === 0) return null;
+    const abs = Math.abs(delta);
+    return this.registrarAsiento(
+      {
+        referenceType: 'AJUSTE',
+        referenceId: params.prestamoId,
+        description: `Ajuste de costo de artículo por corrección — préstamo #${params.prestamoId}`,
+        createdBy: params.createdBy,
+        lines: delta > 0
+          ? [
+              { accountCode: '5.1', debitAmount: abs },
+              { accountCode: '1.5', creditAmount: abs },
+            ]
+          : [
+              { accountCode: '5.1', creditAmount: abs },
+              { accountCode: '1.5', debitAmount: abs },
+            ],
+      },
+      tx,
+    );
+  }
+
+  /**
+   * Excedente de una corrección de obligación: dinero legítimamente
+   * recibido que ya no tiene obligación que lo respalde.
+   *
+   * - SALDO_FAVOR: el cliente tiene un crédito a su favor → pasivo 2.4
+   *   (Ajustes Pendientes). Los débitos revierten el reconocimiento que el
+   *   pago original hizo en 1.3.1 (capital), 3.1 (interés) y 3.2 (mora).
+   * - DEVOLUCION: el dinero sale por caja → la misma reversa pero el
+   *   crédito va a la cuenta de caja indicada.
+   */
+  async registrarExcedenteCuota(
+    params: {
+      prestamoId: string;
+      capital: number;
+      interes: number;
+      mora: number;
+      contrapartida: 'SALDO_FAVOR' | { cuentaCaja: string; cajaId: string };
+      createdBy: string;
+    },
+    tx?: TransaccionPrisma,
+  ) {
+    const total = params.capital + params.interes + params.mora;
+    if (total <= 0) return null;
+    const lines: JournalLineDto[] = [];
+    if (params.capital > 0) lines.push({ accountCode: '1.3.1', debitAmount: params.capital });
+    if (params.interes > 0) lines.push({ accountCode: '3.1', debitAmount: params.interes });
+    if (params.mora > 0) lines.push({ accountCode: '3.2', debitAmount: params.mora });
+    if (params.contrapartida === 'SALDO_FAVOR') {
+      lines.push({ accountCode: '2.4', creditAmount: total });
+    } else {
+      lines.push({
+        accountCode: params.contrapartida.cuentaCaja,
+        creditAmount: total,
+        cajaId: params.contrapartida.cajaId,
+        cajaDelta: -total,
+      });
+    }
+    return this.registrarAsiento(
+      {
+        referenceType: 'AJUSTE',
+        referenceId: params.prestamoId,
+        description: `Excedente por corrección de obligación — préstamo #${params.prestamoId}`,
+        createdBy: params.createdBy,
+        lines,
       },
       tx,
     );

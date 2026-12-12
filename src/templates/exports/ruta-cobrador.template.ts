@@ -19,9 +19,11 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
-import * as fs from 'fs';
-import * as path from 'path';
-import { formatBogotaFechaHora } from '../../utils/date-utils';
+import {
+  PALETA_PDF,
+  dibujarMarcaDeAgua,
+  dibujarPieDePagina,
+} from './maquinaria-export';
 
 export interface RutaCobradorRow {
   nro: number;
@@ -52,20 +54,20 @@ export interface RutaCobradorMeta {
 }
 
 const C = {
-  BLANCO: '#FFFFFF',
-  GRIS_LINEA: '#E2E8F0',
-  GRIS_TXT: '#475569',
-  GRIS_MED: '#94A3B8',
-  AZUL_DARK: '#1A5F8A',
-  AZUL_MED: '#2676AC',
-  AZUL_PALE: '#F0F9FF',
-  NAR_MED: '#F07A28',
-  ROJO_PALE: '#FEF2F2',
-  ROJO_DARK: '#DC2626',
+  BLANCO: PALETA_PDF.BLANCO,
+  GRIS_LINEA: PALETA_PDF.BORDE,
+  GRIS_TXT: PALETA_PDF.TEXTO_LISTADO,
+  GRIS_MED: PALETA_PDF.ATENUADO_LISTADO,
+  AZUL_DARK: PALETA_PDF.AZUL_CORPORATIVO,
+  AZUL_MED: PALETA_PDF.AZUL_MEDIO_LISTADO,
+  AZUL_PALE: PALETA_PDF.AZUL_PALIDO_LISTADO,
+  NAR_MED: PALETA_PDF.NARANJA,
+  ROJO_PALE: PALETA_PDF.ROJO_SUAVE,
+  ROJO_DARK: PALETA_PDF.ROJO,
   AMARILLO_PALE: '#FFFBEB',
-  AMARILLO_DARK: '#D97706',
+  AMARILLO_DARK: PALETA_PDF.AMBAR,
   VERDE_PALE: '#ECFDF5',
-  VERDE_DARK: '#059669',
+  VERDE_DARK: PALETA_PDF.VERDE,
 } as const;
 
 const fmtCOP = (v: number) => `$${(v || 0).toLocaleString('es-CO')}`;
@@ -89,12 +91,6 @@ function fmtEstadoVisita(
   if (e === 'pendiente') return 'GESTIÓN REABIERTA';
 
   return '';
-}
-
-function getLogoPath(): string | null {
-  const prod = path.join(process.cwd(), 'dist/assets/logo.png');
-  const dev = path.join(process.cwd(), 'src/assets/logo.png');
-  return fs.existsSync(prod) ? prod : fs.existsSync(dev) ? dev : null;
 }
 
 // ─── Columnas PDF ─────────────────────────────────────────────────────────────
@@ -301,39 +297,14 @@ export async function generarPDFRutaCobrador(
   const buffers: Buffer[] = [];
   doc.on('data', (chunk: Buffer) => buffers.push(chunk));
 
-  const PW = doc.page.width; // 792
   const PH = doc.page.height; // 612
 
   // ── Watermark (sin cambios respecto al original) ──────────────────────────
-  const drawWatermark = () => {
-    try {
-      const lp = getLogoPath();
-      if (lp) {
-        doc.save();
-        doc.opacity(0.08);
-        doc.image(lp, (PW - 300) / 2, (PH - 300) / 2, { width: 300 });
-        doc.restore();
-      }
-    } catch {
-      // El watermark es decorativo: si el logo no se puede dibujar
-      // (falta el archivo, o el PDF ya se cerro), el reporte sale igual.
-    }
-  };
+  const drawWatermark = () => dibujarMarcaDeAgua(doc);
 
   let pageNumber = 1;
 
-  const drawFooter = () => {
-    doc
-      .fontSize(7)
-      .font('Helvetica')
-      .fillColor(C.GRIS_MED)
-      .text(
-        `Pág. ${pageNumber}  •  Generado: ${formatBogotaFechaHora(new Date())}`,
-        0,
-        PH - 25,
-        { align: 'right', width: PW - 30 },
-      );
-  };
+  const drawFooter = () => dibujarPieDePagina(doc, pageNumber, C.GRIS_MED);
 
   // ── Header (igual que el original) ────────────────────────────────────────
   const drawHeader = (): number => {
@@ -394,21 +365,21 @@ export async function generarPDFRutaCobrador(
       {
         label: 'TOTAL FILAS',
         val: String(filas.length),
-        bg: '#D6E9F5',
+        bg: PALETA_PDF.AZUL_SUAVE,
         color: C.AZUL_DARK,
         isNum: false,
       },
       {
         label: 'TOTAL CUOTA',
         val: meta.totalCuota,
-        bg: '#FDE8D5',
-        color: '#D95C0F',
+        bg: PALETA_PDF.NARANJA_SUAVE,
+        color: PALETA_PDF.NARANJA_OSCURO_LISTADO,
         isNum: true,
       },
       {
         label: 'TOTAL SALDO',
         val: meta.totalSaldo,
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         color: C.GRIS_TXT,
         isNum: true,
       },

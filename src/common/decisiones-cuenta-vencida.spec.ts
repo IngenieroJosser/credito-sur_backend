@@ -91,7 +91,6 @@ describe('las decisiones sobre una cuenta vencida tienen un solo nombre', () => 
     );
 
     if (!fs.existsSync(archivoFront)) {
-      // eslint-disable-next-line no-console
       console.log(
         '[decisiones] no se encontró el frontend al lado; la comparación se salta',
       );

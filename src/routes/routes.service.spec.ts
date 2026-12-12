@@ -1660,6 +1660,9 @@ describe('RoutesService role scoping', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         upsert: jest.fn().mockResolvedValue({ id: 'jornada-1' }),
       },
+      registroAuditoria: {
+        create: jest.fn().mockResolvedValue({ id: 'aud-1' }),
+      },
     };
     const prisma = {
       ruta: {
@@ -1701,7 +1704,7 @@ describe('RoutesService role scoping', () => {
       }),
     };
 
-    await makeService(prisma).activarRutaHoy('ruta-1', 'admin-1');
+    await makeService(prisma).activarRutaHoy('ruta-1', { id: 'admin-1' });
 
     expect(tx.$queryRaw).toHaveBeenCalled();
     expect(tx.transaccion.findFirst).toHaveBeenCalledWith(
@@ -1752,6 +1755,9 @@ describe('RoutesService role scoping', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         upsert: jest.fn().mockResolvedValue({ id: 'jornada-1' }),
       },
+      registroAuditoria: {
+        create: jest.fn().mockResolvedValue({ id: 'aud-1' }),
+      },
     };
     const prisma = {
       ruta: {
@@ -1787,7 +1793,7 @@ describe('RoutesService role scoping', () => {
       $transaction: jest.fn().mockImplementation((callback) => callback(tx)),
     };
 
-    await makeService(prisma).activarRutaHoy('ruta-1', 'admin-1');
+    await makeService(prisma).activarRutaHoy('ruta-1', { id: 'admin-1' });
 
     expect(tx.transaccion.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2422,7 +2428,7 @@ describe('RoutesService role scoping', () => {
     };
 
     await expect(
-      makeService(prisma).activarRutaHoy('ruta-1', 'admin-1'),
+      makeService(prisma).activarRutaHoy('ruta-1', { id: 'admin-1' }),
     ).rejects.toBeInstanceOf(BadRequestException);
 
     expect(prisma.ruta.findFirst).not.toHaveBeenCalled();
@@ -2527,7 +2533,11 @@ describe('RoutesService role scoping', () => {
       prestamo: MetodosDeModelo;
       asignacionRuta: MetodosDeModelo;
       ruta: MetodosDeModelo;
+      cliente: MetodosDeModelo;
+      pago: MetodosDeModelo;
     } = {
+      cliente: { update: jest.fn().mockResolvedValue({}) },
+      pago: { updateMany: jest.fn() },
       prestamo: {
         findMany: jest.fn(async ({ where, distinct }: ArgsDePrismaEnMock) => {
           let filas = prestamos.filter((p) => cumple(p, where));
@@ -2877,6 +2887,7 @@ describe('RoutesService role scoping', () => {
               id: where?.id,
               nombre: `Ruta ${typeof where?.id === 'string' ? where.id : ''}`,
               cobradorId: where?.id === 'ruta-b' ? 'cobrador-b' : 'cobrador-a',
+              activa: true,
             }),
           ),
       },
@@ -2904,6 +2915,11 @@ describe('RoutesService role scoping', () => {
       'ruta-c',
     );
     expect(falsa.rutasActivasDe('cliente-1')).toEqual(['ruta-b', 'ruta-c']);
+    expect(falsa.tx.pago.updateMany).not.toHaveBeenCalled();
+    expect(falsa.tx.cliente.update).toHaveBeenCalledWith({
+      where: { id: 'cliente-1', eliminadoEn: null },
+      data: { version: { increment: 1 }, estadoSincronizacion: 'PENDIENTE' },
+    });
   });
 
   it('al cambiar el cobrador de una ruta sincroniza asignaciones activas y responsable de caja', async () => {
@@ -3369,5 +3385,162 @@ describe('getDailyVisitsBatch', () => {
     expect(mapa).toEqual({});
     // Sin rutas no se pregunta: un `in: []` traeria todas las del sistema.
     expect(rutaFindMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('auditoría de gestiones de visita', () => {
+  const actorAdmin = { id: 'admin-1', rol: RolUsuario.ADMIN };
+
+  const txDeVisita = (anterior: unknown, auditoriaCreate: jest.Mock) => ({
+    registroVisita: {
+      findUnique: jest.fn().mockResolvedValue(anterior),
+      upsert: jest.fn().mockResolvedValue({
+        id: 'visita-1',
+        notas: 'nota nueva',
+        fechaVisita: '2026-12-10',
+      }),
+    },
+    registroAuditoria: { create: auditoriaCreate },
+  });
+
+  it('audita la transición de estado con valores anterior y nuevo', async () => {
+    const auditoriaCreate = jest.fn().mockResolvedValue({});
+    const tx = txDeVisita(
+      {
+        id: 'visita-1',
+        estadoVisita: 'ausente',
+        notas: 'no estaba',
+        registradoPorId: 'cob-1',
+      },
+      auditoriaCreate,
+    );
+    const prisma = {
+      ruta: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ id: 'ruta-1', cobradorId: 'cob-1' }),
+      },
+      $transaction: jest.fn((cb: (t: unknown) => unknown) => cb(tx)),
+    };
+
+    await makeService(prisma).registrarVisita(
+      'ruta-1',
+      'cliente-1',
+      'pagado',
+      'vino a pagar',
+      actorAdmin,
+      '2026-12-10',
+    );
+
+    expect(auditoriaCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        usuarioId: 'admin-1',
+        rolUsuario: RolUsuario.ADMIN,
+        accion: 'VISITA_REGISTRADA',
+        entidad: 'RegistroVisita',
+        entidadId: 'visita-1',
+        valoresAnteriores: expect.objectContaining({
+          estadoVisita: 'ausente',
+        }),
+        valoresNuevos: expect.objectContaining({ estadoVisita: 'pagado' }),
+      }),
+    });
+  });
+
+  it('no audita cuando el upsert no cambia el estado', async () => {
+    const auditoriaCreate = jest.fn().mockResolvedValue({});
+    const tx = txDeVisita(
+      {
+        id: 'visita-1',
+        estadoVisita: 'pagado',
+        notas: 'ya estaba',
+        registradoPorId: 'cob-1',
+      },
+      auditoriaCreate,
+    );
+    const prisma = {
+      ruta: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ id: 'ruta-1', cobradorId: 'cob-1' }),
+      },
+      $transaction: jest.fn((cb: (t: unknown) => unknown) => cb(tx)),
+    };
+
+    await makeService(prisma).registrarVisita(
+      'ruta-1',
+      'cliente-1',
+      'pagado',
+      'reintento',
+      actorAdmin,
+      '2026-12-10',
+    );
+
+    expect(auditoriaCreate).not.toHaveBeenCalled();
+  });
+
+  it('anular una ausencia conserva la gestión previa en Auditorías', async () => {
+    const auditoriaCreate = jest.fn().mockResolvedValue({});
+    const tx = {
+      registroVisita: { delete: jest.fn().mockResolvedValue({}) },
+      registroAuditoria: { create: auditoriaCreate },
+    };
+    const prisma = {
+      registroVisita: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'visita-1',
+          estadoVisita: 'ausente',
+          notas: 'no contesto',
+        }),
+      },
+      $transaction: jest.fn((cb: (t: unknown) => unknown) => cb(tx)),
+    };
+
+    await makeService(prisma).anularVisitaAusencia(
+      'ruta-1',
+      'cliente-1',
+      '2026-12-10',
+      actorAdmin,
+    );
+
+    expect(tx.registroVisita.delete).toHaveBeenCalledWith({
+      where: { id: 'visita-1' },
+    });
+    expect(auditoriaCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        usuarioId: 'admin-1',
+        accion: 'ANULAR_AUSENCIA',
+        entidad: 'RegistroVisita',
+        entidadId: 'visita-1',
+        valoresAnteriores: expect.objectContaining({
+          estadoVisita: 'ausente',
+          notas: 'no contesto',
+        }),
+      }),
+    });
+  });
+
+  it('no anula una visita que no esta marcada como ausente', async () => {
+    const auditoriaCreate = jest.fn().mockResolvedValue({});
+    const prisma = {
+      registroVisita: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'visita-1',
+          estadoVisita: 'pagado',
+        }),
+      },
+      $transaction: jest.fn(),
+    };
+
+    await expect(
+      makeService(prisma).anularVisitaAusencia(
+        'ruta-1',
+        'cliente-1',
+        '2026-12-10',
+        actorAdmin,
+      ),
+    ).rejects.toThrow(BadRequestException);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(auditoriaCreate).not.toHaveBeenCalled();
   });
 });

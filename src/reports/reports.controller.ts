@@ -261,7 +261,7 @@ export class ReportsController {
   /*
    * El SUPERVISOR entra aqui, y faltaba.
    *
-   * `credisur.md` le da «reportes operativos» entre sus responsabilidades,
+   * `AGENTS.md` (raíz) le da «reportes operativos» entre sus responsabilidades,
    * existe `app/supervisor/reportes/operativos` que llama a este endpoint, y
    * el detalle por ruta de mas abajo SI lo admite. O sea que podia abrir el
    * detalle de una ruta pero no el resumen que las lista: la pantalla recibia

@@ -35,4 +35,10 @@ export class CreateCashSaleDto {
   @IsString()
   @IsOptional()
   idempotencyKey?: string;
+
+  // Fecha efectiva de la venta (AAAA-MM-DD o ISO). Si no se informa, la venta
+  // queda fechada en el momento del registro.
+  @IsString()
+  @IsOptional()
+  fechaEfectiva?: string;
 }

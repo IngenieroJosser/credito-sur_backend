@@ -100,6 +100,12 @@ export class ClientsController {
      * cliente crítico en la posición 101 no aparecía nunca.
      */
     @Query('bandaMora') bandaMora: string,
+    /**
+     * Frecuencia de pago de sus créditos (`DIARIO`, `SEMANAL`, `QUINCENAL`,
+     * `MENSUAL`). Se resuelve en SQL sobre el scope completo y antes de
+     * paginar, para que coincida con los conteos.
+     */
+    @Query('frecuencia') frecuencia: string,
     @Request() req: RequestConUsuario,
     @Query('cursorId') cursorId?: string,
     @Query('hasta') hasta?: string,
@@ -115,6 +121,7 @@ export class ClientsController {
         page: page ? Number(page) : 1,
         limit: limit ? Number(limit) : 100,
         bandaMora: bandaMora || undefined,
+        frecuencia: frecuencia || undefined,
         cursorId,
         hasta,
         ids,
@@ -163,6 +170,7 @@ export class ClientsController {
   @ApiQuery({ name: 'nivelRiesgo', required: false })
   @ApiQuery({ name: 'ruta', required: false })
   @ApiQuery({ name: 'search', required: false })
+  @ApiQuery({ name: 'frecuencia', required: false })
   @HttpCode(HttpStatus.OK)
   async exportarClientes(
     @Res() res: Response,
@@ -170,10 +178,11 @@ export class ClientsController {
     @Query('nivelRiesgo') nivelRiesgo?: string,
     @Query('ruta') ruta?: string,
     @Query('search') search?: string,
+    @Query('frecuencia') frecuencia?: string,
   ) {
     const result = await this.clientsService.exportarClientes(
       format === 'pdf' ? 'pdf' : 'excel',
-      { nivelRiesgo, ruta, search },
+      { nivelRiesgo, ruta, search, frecuencia },
     );
     res.setHeader('Content-Type', result.contentType);
     res.setHeader(
@@ -296,6 +305,7 @@ export class ClientsController {
     body: {
       nombres?: string;
       apellidos?: string;
+      dni?: string;
       telefono?: string;
       correo?: string;
       direccion?: string;
@@ -310,41 +320,49 @@ export class ClientsController {
       creadoPorId?: string;
       version?: number;
     },
+    @Request() req: RequestConUsuario,
   ) {
-    return this.clientsService.updateClient(id, {
-      nombres: body.nombres,
-      apellidos: body.apellidos,
-      telefono: body.telefono,
-      correo: body.correo,
-      direccion: body.direccion,
-      referencia: body.referencia,
-      referencia1Nombre: body.referencia1Nombre,
-      referencia1Telefono: body.referencia1Telefono,
-      referencia2Nombre: body.referencia2Nombre,
-      referencia2Telefono: body.referencia2Telefono,
-      nivelRiesgo: body.nivelRiesgo as NivelRiesgo,
-      puntaje: body.puntaje,
-      archivos: body.archivos,
-      version: body.version,
-    });
+    return this.clientsService.updateClient(
+      id,
+      {
+        nombres: body.nombres,
+        apellidos: body.apellidos,
+        dni: body.dni,
+        telefono: body.telefono,
+        correo: body.correo,
+        direccion: body.direccion,
+        referencia: body.referencia,
+        referencia1Nombre: body.referencia1Nombre,
+        referencia1Telefono: body.referencia1Telefono,
+        referencia2Nombre: body.referencia2Nombre,
+        referencia2Telefono: body.referencia2Telefono,
+        nivelRiesgo: body.nivelRiesgo as NivelRiesgo,
+        puntaje: body.puntaje,
+        archivos: body.archivos,
+        version: body.version,
+      },
+      req.user,
+    );
   }
 
   @Post(':id/blacklist')
   @Roles(RolUsuario.COORDINADOR)
   async addToBlacklist(
     @Param('id') id: string,
-    @Body() body: { razon: string; agregadoPorId: string },
+    @Request() req: RequestConUsuario,
+    @Body() body: { razon: string },
   ) {
-    return this.clientsService.addToBlacklist(
-      id,
-      body.razon,
-      body.agregadoPorId,
-    );
+    // El actor sale del JWT, no del cuerpo: un `agregadoPorId` en el body
+    // permitía registrar la incorporación a nombre de otro usuario.
+    return this.clientsService.addToBlacklist(id, body.razon, req.user.id);
   }
 
   @Delete(':id/blacklist')
   @Roles(RolUsuario.COORDINADOR)
-  async removeFromBlacklist(@Param('id') id: string) {
-    return this.clientsService.removeFromBlacklist(id);
+  async removeFromBlacklist(
+    @Param('id') id: string,
+    @Request() req: RequestConUsuario,
+  ) {
+    return this.clientsService.removeFromBlacklist(id, req.user);
   }
 }

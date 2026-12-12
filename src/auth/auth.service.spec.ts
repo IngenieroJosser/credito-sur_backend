@@ -14,6 +14,7 @@ import { AuthService } from './auth.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import { UsersService } from '../users/users.service';
+import { AuditService } from '../audit/audit.service';
 import {
   InternalServerErrorException,
   ServiceUnavailableException,
@@ -46,6 +47,8 @@ const USUARIO_ACTIVO = {
 // ─────────────────────────────────────────────
 // Mocks de dependencias
 // ─────────────────────────────────────────────
+const mockAuditService = { create: jest.fn().mockResolvedValue({}) };
+
 const mockUsersService = {};
 
 const mockJwtService = {
@@ -95,6 +98,10 @@ describe('AuthService', () => {
         { provide: UsersService, useValue: mockUsersService },
         { provide: JwtService, useValue: mockJwtService },
         { provide: PrismaService, useValue: prisma },
+        {
+          provide: AuditService,
+          useValue: mockAuditService,
+        },
       ],
     }).compile();
 
@@ -126,6 +133,47 @@ describe('AuthService', () => {
       expect(resultado.usuario).toHaveProperty('id', 'user-1');
       // No debe incluir el hash de la contraseña en la respuesta
       expect(resultado.usuario).not.toHaveProperty('hashContrasena');
+    });
+
+    it('deja el login exitoso en Auditorías con el usuario real', async () => {
+      (argon2.verify as jest.Mock).mockResolvedValue(true);
+
+      await service.login({
+        identificador: 'admin.test',
+        contrasena: 'correcta',
+      });
+
+      expect(mockAuditService.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          usuarioId: 'user-1',
+          accion: 'LOGIN',
+          entidad: 'Usuario',
+          entidadId: 'user-1',
+        }),
+      );
+    });
+
+    it('un intento fallido queda como LOGIN_FALLIDO sin usuario', async () => {
+      prisma.usuario.findFirst.mockResolvedValue(null);
+      prisma.usuario.findMany.mockResolvedValue([]);
+
+      await expect(
+        service.login({ identificador: 'no.existe', contrasena: '123456' }),
+      ).rejects.toThrow(UnauthorizedException);
+
+      // Evento de seguridad: usuarioId null = sin identidad autenticada, y
+      // jamas la contrasena en el registro.
+      expect(mockAuditService.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          usuarioId: null,
+          accion: 'LOGIN_FALLIDO',
+          entidad: 'Usuario',
+        }),
+      );
+      const datos = mockAuditService.create.mock.calls
+        .map((c) => JSON.stringify(c[0]))
+        .join(' ');
+      expect(datos).not.toContain('123456');
     });
 
     it('lanza UnauthorizedException si el usuario no existe', async () => {

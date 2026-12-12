@@ -1,5 +1,11 @@
 import { formatCurrency } from '../utils/date-utils';
 import {
+  aplicarCobro,
+  calcularAplicacionAbono,
+  aplicacionVigente,
+  validarPagoOrdinario,
+} from './aplicacion-de-cobro';
+import {
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -10,6 +16,8 @@ import {
 } from '@nestjs/common';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { porQueNoEsDinero } from '../common/dinero.util';
+import { tokensDeBusqueda } from '../common/busqueda-por-palabras';
+import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import {
   EstadoPrestamo,
@@ -34,12 +42,18 @@ import {
 } from '../templates/exports/historial-pagos.template';
 import { CloudinaryService } from '../upload/cloudinary.service';
 import {
+  formatBogotaFecha,
   formatBogotaOffsetIso,
   getBogotaDayKey,
   getBogotaStartEndOfDayFromKey,
 } from '../utils/date-utils';
 import { LedgerService } from '../accounting/ledger.service';
 import { esRolDeOficina, resolverOrigenDeGestion } from './origen-de-gestion';
+import {
+  clasificarFechaEfectiva,
+  diasDeVentanaOffline,
+  type ClaseDeFechaEfectiva,
+} from './ventana-de-sincronizacion';
 import { MoraService } from '../loans/mora.service';
 import { createHash, randomUUID } from 'crypto';
 
@@ -51,6 +65,11 @@ function truncCop(
   value: number | string | Prisma.Decimal | null | undefined,
 ): number {
   return Math.trunc(Number(value) || 0);
+}
+
+function estadoCuotaProyectada(isOverdue: boolean, extensionId: unknown) {
+  if (isOverdue) return EstadoCuota.VENCIDA;
+  return extensionId ? EstadoCuota.PRORROGADA : EstadoCuota.PENDIENTE;
 }
 
 type PaymentActor =
@@ -73,6 +92,7 @@ type PaymentActor =
  */
 const pagoParaReplay = Prisma.validator<Prisma.PagoDefaultArgs>()({
   include: {
+    reversion: { select: { pagoId: true } },
     detalles: true,
     cliente: {
       select: { id: true, nombres: true, apellidos: true },
@@ -104,10 +124,16 @@ const prestamoParaCobrar = Prisma.validator<Prisma.PrestamoDefaultArgs>()({
     cuotas: {
       where: {
         estado: {
-          in: [EstadoCuota.PENDIENTE, EstadoCuota.PARCIAL, EstadoCuota.VENCIDA],
+          in: [
+            EstadoCuota.PENDIENTE,
+            EstadoCuota.PARCIAL,
+            EstadoCuota.VENCIDA,
+            EstadoCuota.PRORROGADA,
+          ],
         },
       },
       orderBy: { numeroCuota: 'asc' },
+      include: aplicacionVigente,
     },
     cliente: {
       select: { id: true, dni: true, nombres: true, apellidos: true },
@@ -225,6 +251,7 @@ export class PaymentsService {
         },
         select: {
           id: true,
+          codigo: true,
           nombre: true,
           saldoActual: true,
           rutaId: true,
@@ -268,6 +295,7 @@ export class PaymentsService {
         },
         select: {
           id: true,
+          codigo: true,
           nombre: true,
           saldoActual: true,
           rutaId: true,
@@ -293,6 +321,7 @@ export class PaymentsService {
       },
       select: {
         id: true,
+        codigo: true,
         nombre: true,
         saldoActual: true,
         rutaId: true,
@@ -366,41 +395,6 @@ export class PaymentsService {
     throw error;
   }
 
-  private async ensureCajaBanco(tx: TransaccionPrisma) {
-    const existing = await tx.caja.findUnique({
-      where: { codigo: 'CAJA-BANCO' },
-      select: { id: true, nombre: true, saldoActual: true },
-    });
-    if (existing?.id) return existing;
-
-    const adminUser = await tx.usuario.findFirst({
-      where: {
-        rol: { in: ['SUPER_ADMINISTRADOR', 'ADMIN'] },
-        estado: 'ACTIVO',
-        eliminadoEn: null,
-      },
-      orderBy: { creadoEn: 'asc' },
-      select: { id: true },
-    });
-    if (!adminUser?.id) {
-      throw new BadRequestException(
-        'No existe un usuario ADMIN/SUPER_ADMIN activo para asignar la Caja Banco. Cree uno e intente nuevamente.',
-      );
-    }
-
-    return tx.caja.create({
-      data: {
-        codigo: 'CAJA-BANCO',
-        nombre: 'Caja Banco',
-        tipo: 'PRINCIPAL',
-        responsableId: adminUser.id,
-        saldoActual: 0,
-        activa: true,
-      },
-      select: { id: true, nombre: true, saldoActual: true },
-    });
-  }
-
   constructor(
     private readonly prisma: PrismaService,
     private notificacionesService: NotificacionesService,
@@ -453,6 +447,11 @@ export class PaymentsService {
   }
 
   private buildIdempotentPaymentReplay(pago: PagoParaReplay) {
+    if (pago.reversion) {
+      throw new ConflictException(
+        'Esta operación ya se registró y fue revertida. No se volvió a aplicar.',
+      );
+    }
     const montoTotal = Number(pago?.montoTotal || 0);
     const capitalRecuperado = (pago?.detalles || []).reduce(
       (sum: number, detalle) => sum + Number(detalle?.montoCapital || 0),
@@ -604,140 +603,12 @@ export class PaymentsService {
    * No escribe nada: devuelve el plan (`detallesPago`, `cuotasActualizar`) para
    * que quien llama lo aplique dentro de su propia transaccion.
    */
-  private calcularAplicacionPago(
+  protected calcularAplicacionAbono(
     prestamo: PrestamoParaCobrar,
     montoTotal: number,
-    cuotaIdObjetivo?: string,
-    aplicarDesdeCuotaObjetivo = false,
+    fechaEfectiva: Date,
   ) {
-    const detallesPago: {
-      cuotaId: string;
-      monto: number;
-      montoCapital: number;
-      montoInteres: number;
-      montoInteresMora: number;
-    }[] = [];
-
-    let montoRestante = montoTotal;
-    let capitalTotal = 0;
-    let interesTotal = 0;
-    let moraTotal = 0;
-
-    const cuotasActualizar: {
-      id: string;
-      montoPagado: number;
-      estado: EstadoCuota;
-    }[] = [];
-
-    const cuotasBase = prestamo.cuotas || [];
-    const cuotasAplicables = (() => {
-      if (!cuotaIdObjetivo) return cuotasBase;
-
-      if (!aplicarDesdeCuotaObjetivo) {
-        return cuotasBase.filter((cuota) => cuota.id === cuotaIdObjetivo);
-      }
-
-      const cuotaIndex = cuotasBase.findIndex(
-        (cuota) => cuota.id === cuotaIdObjetivo,
-      );
-
-      return cuotaIndex >= 0 ? cuotasBase.slice(cuotaIndex) : [];
-    })();
-
-    if (cuotaIdObjetivo && cuotasAplicables.length === 0) {
-      throw new BadRequestException(
-        'La cuota objetivo no está pendiente o no corresponde al préstamo indicado',
-      );
-    }
-
-    for (const cuota of cuotasAplicables) {
-      if (montoRestante <= 0) break;
-
-      const montoCuota = Number(cuota.monto);
-      const yaPagado = Number(cuota.montoPagado);
-      const pendienteCuota = montoCuota - yaPagado;
-
-      if (pendienteCuota <= 0) continue;
-
-      const cCapital = Number(cuota.montoCapital);
-      const cInteres = Number(cuota.montoInteres);
-      const cMora = Number(cuota.montoInteresMora);
-
-      let tempYaPagado = yaPagado;
-
-      const yaPagadoMora = Math.min(tempYaPagado, cMora);
-      tempYaPagado -= yaPagadoMora;
-
-      const yaPagadoInteres = Math.min(tempYaPagado, cInteres);
-      tempYaPagado -= yaPagadoInteres;
-
-      const yaPagadoCapital = Math.min(tempYaPagado, cCapital);
-
-      const faltaMora = cMora - yaPagadoMora;
-      const faltaInteres = cInteres - yaPagadoInteres;
-      const faltaCapital = cCapital - yaPagadoCapital;
-
-      const pagoAplicadoMora = Math.min(montoRestante, faltaMora);
-      montoRestante -= pagoAplicadoMora;
-      moraTotal += pagoAplicadoMora;
-
-      const pagoAplicadoInteres = Math.min(montoRestante, faltaInteres);
-      montoRestante -= pagoAplicadoInteres;
-      interesTotal += pagoAplicadoInteres;
-
-      const pagoAplicadoCapital = Math.min(montoRestante, faltaCapital);
-      montoRestante -= pagoAplicadoCapital;
-      capitalTotal += pagoAplicadoCapital;
-
-      const totalAplicadoCuota =
-        pagoAplicadoMora + pagoAplicadoInteres + pagoAplicadoCapital;
-
-      if (totalAplicadoCuota > 0) {
-        detallesPago.push({
-          cuotaId: cuota.id,
-          monto: totalAplicadoCuota,
-          montoCapital: pagoAplicadoCapital,
-          montoInteres: pagoAplicadoInteres,
-          montoInteresMora: pagoAplicadoMora,
-        });
-
-        const nuevoMontoPagado = yaPagado + totalAplicadoCuota;
-
-        const cuotaCompleta =
-          truncCop(nuevoMontoPagado) >= truncCop(montoCuota);
-        const montoPagadoFinal = cuotaCompleta ? montoCuota : nuevoMontoPagado;
-
-        const nuevoEstadoCuota = cuotaCompleta
-          ? EstadoCuota.PAGADA
-          : cuota.estado === EstadoCuota.PENDIENTE
-            ? EstadoCuota.PARCIAL
-            : cuota.estado;
-
-        cuotasActualizar.push({
-          id: cuota.id,
-          montoPagado: montoPagadoFinal,
-          estado: nuevoEstadoCuota,
-        });
-      }
-    }
-
-    if (
-      cuotaIdObjetivo &&
-      !aplicarDesdeCuotaObjetivo &&
-      truncCop(montoRestante) > 0
-    ) {
-      throw new BadRequestException(
-        'El monto del pago excede el saldo pendiente de la cuota objetivo',
-      );
-    }
-
-    return {
-      detallesPago,
-      cuotasActualizar,
-      capitalTotal,
-      interesTotal,
-      moraTotal,
-    };
+    return calcularAplicacionAbono(prestamo, montoTotal, fechaEfectiva);
   }
 
   /**
@@ -751,34 +622,115 @@ export class PaymentsService {
    * Es tambien la proteccion contra el doble clic: el segundo envio llega con un
    * numero de cuota que ya avanzo.
    */
-  private validatePagoIntentAgainstCurrentCuota(
-    paymentDto: CreatePaymentDto,
-    prestamoActual: PrestamoParaCobrar,
+  /**
+   * Una operacion de una jornada ya cerrada no se cuela en silencio.
+   *
+   * ── Que se bloquea y que no ────────────────────────────────────────────────
+   *
+   * SOLO el pago con fecha efectiva ANTERIOR a hoy cuya jornada de ruta de ese
+   * dia ya esta cerrada, regularizada o anulada. El pago de hoy sigue entrando
+   * exactamente como hasta ahora.
+   *
+   * Esa frontera no es prudencia: es que hasta ahora NINGUNA pantalla mandaba
+   * `fechaPago`, asi que un pago con fecha anterior no podia existir. Bloquear
+   * solo ese caso tiene alcance cero sobre la operacion diaria, y comprobar la
+   * frecuencia real de pagos sobre jornadas cerradas exigiria consultar la base
+   * desplegada, que esta fuera de limites. No se bloquea lo que no se midio.
+   *
+   * ── Por que remite al cierre pendiente ─────────────────────────────────────
+   *
+   * Porque el procedimiento autorizado ya existe: `origenGestion =
+   * CIERRE_PENDIENTE` sobre una jornada en `PENDIENTE_CIERRE`, con su propia
+   * fecha operativa, su permiso (`assertCanRegisterRegularizedPayment`) y su
+   * rastro. Reabrir una jornada cerrada desde aqui seria inventar un segundo
+   * mecanismo para lo mismo.
+   */
+  private async rechazarSiLaJornadaYaCerro(params: {
+    claseDeFecha: ClaseDeFechaEfectiva;
+    fechaEfectiva: Date;
+    rutaId: string | null;
+    esRegularizacion: boolean;
+  }) {
+    const { claseDeFecha, fechaEfectiva, rutaId, esRegularizacion } = params;
+
+    if (claseDeFecha === 'EN_LINEA' || esRegularizacion || !rutaId) return;
+
+    const fechaOperativa = getBogotaDayKey(fechaEfectiva);
+    const jornada = await this.prisma.rutaJornada.findFirst({
+      where: {
+        rutaId,
+        fechaOperativa,
+        estado: { in: ['CERRADA', 'REGULARIZADA', 'ANULADA'] },
+      },
+      select: { estado: true },
+    });
+
+    if (!jornada) return;
+
+    throw new ConflictException(
+      `La jornada del ${formatBogotaFecha(fechaEfectiva)} de esta ruta ya está ` +
+        `${String(jornada.estado).toLowerCase()}, así que un cobro de ese día no puede ` +
+        'entrar sin más: cambiaría un cierre que ya está hecho. Use el proceso de ' +
+        'cierre pendiente para regularizarlo.',
+    );
+  }
+
+  /**
+   * La fecha efectiva de un pago no puede estar en el futuro ni antes del credito.
+   *
+   * ── Lo que pasaba ──────────────────────────────────────────────────────────
+   *
+   * `fechaPago` lo valida el DTO con `@IsDateString()` y nada mas. Comprobado
+   * contra la API del entorno aislado: un pago con `fechaPago: "2027-06-01"` se
+   * registro sin una sola queja. Ese dinero desaparece del recaudo de hoy y
+   * reaparece en un reporte de dentro de seis meses, porque los reportes y el
+   * dashboard filtran por `fechaPago` -no por `creadoEn`-, que es lo correcto.
+   *
+   * ── Por que hace falta en el servidor y no en la pantalla ──────────────────
+   *
+   * En Credisur hay operaciones que se hacen un dia y se registran al
+   * siguiente, asi que la fecha efectiva TIENE que poder ser anterior a la de
+   * registro: eso se permite. Lo que no existe es cobrar dinero que todavia no
+   * se ha recibido, ni recibirlo antes de que el credito existiera.
+   *
+   * El cobrador sin señal tampoco teclea esta fecha: se le estampa la del
+   * momento en que recibio el dinero, que siempre cae dentro de la ventana.
+   */
+  protected validarFechaEfectiva(
+    fechaEfectiva: Date,
+    prestamo: { fechaInicio?: Date | null; numeroPrestamo?: string },
+    rawFechaPago: string,
   ) {
-    if (paymentDto.tipoRegistro !== 'PAGO') return;
-    if (paymentDto.cuotaId) return;
+    if (!rawFechaPago) return;
 
-    const cuotaActual = (prestamoActual?.cuotas || [])[0];
-    if (!cuotaActual) {
-      throw new ConflictException(
-        'La cuota ya no está pendiente. Actualiza la ruta antes de registrar el pago.',
+    if (Number.isNaN(fechaEfectiva.getTime())) {
+      throw new BadRequestException(
+        `La fecha del pago no se entiende: "${rawFechaPago}".`,
       );
     }
 
-    const cuotaNumeroEsperada = Number(paymentDto.cuotaNumeroEsperada || 0);
-    if (
-      cuotaNumeroEsperada > 0 &&
-      Number(cuotaActual.numeroCuota || 0) !== cuotaNumeroEsperada
-    ) {
-      throw new ConflictException(
-        `La cuota #${cuotaNumeroEsperada} ya fue modificada o pagada. Actualiza la ruta antes de registrar otro pago.`,
+    const { endDate: finDeHoy } = getBogotaStartEndOfDayFromKey(
+      getBogotaDayKey(new Date()),
+    );
+
+    if (fechaEfectiva.getTime() > finDeHoy.getTime()) {
+      throw new BadRequestException(
+        `La fecha del pago (${formatBogotaFecha(fechaEfectiva)}) está en el futuro. ` +
+          'Un pago se registra el día que se recibió el dinero o después, nunca antes.',
       );
     }
 
-    // Si sigue siendo la misma cuota, permitimos registrar el valor recibido aunque
-    // esa cuota tenga un abono parcial: el excedente se aplica a las siguientes cuotas.
-    // El bloqueo crítico es cuando la cuota esperada ya avanzó/cambió, porque ahí sí
-    // se trata de una vista vieja o de un doble clic contra una cuota ya cerrada.
+    const inicio = prestamo.fechaInicio ? new Date(prestamo.fechaInicio) : null;
+    if (inicio && !Number.isNaN(inicio.getTime())) {
+      const { startDate: inicioDelDiaDelCredito } =
+        getBogotaStartEndOfDayFromKey(getBogotaDayKey(inicio));
+      if (fechaEfectiva.getTime() < inicioDelDiaDelCredito.getTime()) {
+        throw new BadRequestException(
+          `La fecha del pago (${formatBogotaFecha(fechaEfectiva)}) es anterior al inicio del crédito ` +
+            `(${formatBogotaFecha(inicio)}). Revise la fecha antes de registrarlo.`,
+        );
+      }
+    }
   }
 
   async create(
@@ -788,6 +740,7 @@ export class PaymentsService {
   ) {
     const paymentDto = {
       ...dto,
+      tipoRegistro: dto.tipoRegistro ?? 'PAGO',
       cobradorId:
         this.isCollector(actor) && actor?.id ? actor.id : dto.cobradorId,
     };
@@ -959,7 +912,7 @@ export class PaymentsService {
 
     const montoTotal = Number(paymentDto.montoTotal);
 
-    if (!Number.isFinite(montoTotal) || montoTotal <= 0) {
+    if (!Number.isSafeInteger(montoTotal) || montoTotal <= 0) {
       throw new BadRequestException(
         'El monto del pago debe ser un número mayor a cero',
       );
@@ -1005,6 +958,36 @@ export class PaymentsService {
       }
       return new Date(rawFechaPago);
     })();
+
+    this.validarFechaEfectiva(fechaPagoBogota, prestamo, rawFechaPago);
+
+    const claseDeFecha = clasificarFechaEfectiva({
+      rawFechaPago,
+      fechaEfectiva: fechaPagoBogota,
+      rolActor,
+    });
+
+    if (claseDeFecha === 'FUERA_DE_PLAZO') {
+      /*
+       * El pago NO se descarta. Este 400 es la puerta de entrada a revision:
+       * `syncManager` lo considera fallo definitivo, lo manda a
+       * `POST /sync-conflicts/report-failed` con el payload completo y solo
+       * entonces lo borra de la cola del telefono. Queda PENDIENTE para que un
+       * administrador lo resuelva viendo el dinero, el cliente y la fecha.
+       */
+      throw new BadRequestException(
+        `Este cobro se registró el ${formatBogotaFecha(fechaPagoBogota)} y han pasado más de ` +
+          `${diasDeVentanaOffline()} días, así que no puede aplicarse solo. ` +
+          'Queda guardado para que un administrador lo revise y lo autorice.',
+      );
+    }
+
+    await this.rechazarSiLaJornadaYaCerro({
+      claseDeFecha,
+      fechaEfectiva: fechaPagoBogota,
+      rutaId: paymentDto.rutaId || prestamo.rutaId || null,
+      esRegularizacion: paymentDto.origenGestion === 'CIERRE_PENDIENTE',
+    });
 
     // Si es TRANSFERENCIA, se crea una aprobación pendiente. El pago NO afecta el crédito
     // hasta que sea aprobado en el módulo de Revisiones.
@@ -1097,34 +1080,54 @@ export class PaymentsService {
         );
       }
 
-      const approval = await this.prisma.aprobacion.create({
-        data: {
-          tipoAprobacion: 'PAGO_TRANSFERENCIA',
-          idempotencyKey,
-          referenciaId: prestamoIdVal,
-          tablaReferencia: 'prestamos',
-          solicitadoPorId: cobradorIdVal,
-          estado: EstadoAprobacion.PENDIENTE,
-          montoSolicitud: montoTotal,
-          datosSolicitud: {
-            prestamoId: prestamoIdVal,
-            clienteId: prestamo.clienteId,
-            cobradorId: cobradorIdVal,
-            rutaId: rutaIdOperativa || paymentDto.rutaId || null,
-            montoTotal,
-            fechaPago: formatBogotaOffsetIso(fechaPagoBogota),
-            numeroReferencia: paymentDto.numeroReferencia || null,
-            notas: paymentDto.notas || null,
-            metodoPago: 'TRANSFERENCIA',
-            cuotaId: paymentDto.cuotaId || null,
-            fechaOperativaRuta: paymentDto.fechaOperativaRuta || null,
-            origenGestion: resolverOrigenDeGestion(
-              paymentDto.origenGestion,
-              actor?.rol,
-            ),
-            idempotencyKey: idempotencyKey || null,
+      if (paymentDto.tipoRegistro === 'PAGO') {
+        validarPagoOrdinario(
+          prestamo,
+          montoTotal,
+          paymentDto.cuotaId,
+          paymentDto.cuotaNumeroEsperada,
+        );
+      } else {
+        calcularAplicacionAbono(prestamo, montoTotal, fechaPagoBogota);
+      }
+
+      // `let` capturado dentro del callback de $transaction pierde el
+      // narrowing de los guardas de arriba; se fija en una const.
+      const cobradorIdAprobacion = cobradorIdVal;
+      const approval = await this.prisma.$transaction(async (tx) => {
+        const creada = await tx.aprobacion.create({
+          data: {
+            tipoAprobacion: 'PAGO_TRANSFERENCIA',
+            idempotencyKey,
+            referenciaId: prestamoIdVal,
+            tablaReferencia: 'prestamos',
+            solicitadoPorId: cobradorIdAprobacion,
+            estado: EstadoAprobacion.PENDIENTE,
+            montoSolicitud: montoTotal,
+            datosSolicitud: {
+              prestamoId: prestamoIdVal,
+              clienteId: prestamo.clienteId,
+              cobradorId: cobradorIdVal,
+              rutaId: rutaIdOperativa || paymentDto.rutaId || null,
+              montoTotal,
+              fechaPago: formatBogotaOffsetIso(fechaPagoBogota),
+              numeroReferencia: paymentDto.numeroReferencia || null,
+              notas: paymentDto.notas || null,
+              metodoPago: 'TRANSFERENCIA',
+              tipoRegistro: paymentDto.tipoRegistro,
+              cuotaNumeroEsperada: paymentDto.cuotaNumeroEsperada ?? null,
+              cuotaId: paymentDto.cuotaId || null,
+              fechaOperativaRuta: paymentDto.fechaOperativaRuta || null,
+              origenGestion: resolverOrigenDeGestion(
+                paymentDto.origenGestion,
+                actor?.rol,
+              ),
+              idempotencyKey: idempotencyKey || null,
+            },
           },
-        },
+        });
+        await auditarSolicitudAprobacion(tx, creada);
+        return creada;
       });
 
       // Subir comprobante y asociarlo a la aprobación.
@@ -1168,7 +1171,11 @@ export class PaymentsService {
             tamanoBytes: cloudResult.tamanoBytes,
             esPublico: false,
             esPrincipal: true,
-            subidoPorId: cobradorIdVal,
+            // Quien subio el archivo es quien esta registrando el pago, no el
+            // cobrador de la ruta: en un cobro de oficina `cobradorIdVal` es
+            // el cobrador (el recaudo se le acredita a el) pero el comprobante
+            // lo esta adjuntando oficina.
+            subidoPorId: actor?.id || cobradorIdVal,
           },
         });
       } catch (err) {
@@ -1249,20 +1256,24 @@ export class PaymentsService {
           );
         }
 
-        this.validatePagoIntentAgainstCurrentCuota(paymentDto, prestamoActual);
-
+        // CIERRE_PENDIENTE es una regularización: puede cubrir varias cuotas
+        // desde la objetivo hacia adelante, así que no se valida como pago
+        // ordinario de una sola cuota. El resto usa la regla del tipo enviado.
+        const esCierrePendiente =
+          paymentDto.origenGestion === 'CIERRE_PENDIENTE';
         const {
           detallesPago: detallesPagoActuales,
           cuotasActualizar: cuotasActualizarActuales,
           capitalTotal: capitalTotalActual,
           interesTotal: interesTotalActual,
           moraTotal: moraTotalActual,
-        } = this.calcularAplicacionPago(
-          prestamoActual,
-          montoTotal,
-          paymentDto.cuotaId,
-          paymentDto.origenGestion === 'CIERRE_PENDIENTE',
-        );
+          interesCondonado: interesCondonadoActual,
+        } = aplicarCobro(prestamoActual, montoTotal, fechaPagoBogota, {
+          tipo: esCierrePendiente ? undefined : paymentDto.tipoRegistro,
+          cuotaId: paymentDto.cuotaId,
+          numeroEsperado: paymentDto.cuotaNumeroEsperada,
+          cierrePendiente: esCierrePendiente,
+        });
 
         const interesTotalFinalActual = truncCop(interesTotalActual);
         const moraTotalFinalActual = truncCop(moraTotalActual);
@@ -1333,12 +1344,8 @@ export class PaymentsService {
             fechaPago: fechaPagoBogota,
             montoTotal,
             metodoPago: paymentDto.metodoPago || MetodoPago.EFECTIVO,
-            // Se guarda: hasta ahora `tipoRegistro` solo decidia comportamiento (el
-            // minimo del abono, el estado de la visita, la nota de gestion) y se perdia.
-            // Por eso el export de pagos tenia una columna `esAbono` que salia siempre en
-            // false. Va sin valor por omision: si el cliente no lo manda, queda null
-            // ("no se sabe") en vez de fingir que fue un pago.
             tipoRegistro: paymentDto.tipoRegistro,
+            versionAplicacion: prestamoActual.version + 1,
             numeroReferencia: paymentDto.numeroReferencia,
             notas: paymentDto.notas,
             fechaOperativaRuta: paymentDto.fechaOperativaRuta,
@@ -1393,6 +1400,7 @@ export class PaymentsService {
             clienteId,
             prestamoId: prestamoIdVal,
             cobradorId: cobradorIdVal,
+            registradoPorId: actor?.id || null,
             fechaVisita: fechaKey,
             estadoVisita: estadoVisitaPostPago,
             notas: notaGestionPostPago,
@@ -1404,6 +1412,7 @@ export class PaymentsService {
               paymentDto.tipoRegistro === 'PAGO'
                 ? 'Ausencia anulada automáticamente por registro de pago.'
                 : 'Ausencia anulada automáticamente por registro de abono.',
+            registradoPorId: actor?.id || null,
           },
         });
 
@@ -1414,6 +1423,14 @@ export class PaymentsService {
             data: {
               montoPagado: cuotaUpd.montoPagado,
               estado: cuotaUpd.estado,
+              // Solo el abono extraordinario los manda: al prepagar capital se
+              // condona el interes no corrido y el nominal de la cuota baja.
+              ...(cuotaUpd.monto !== undefined
+                ? { monto: cuotaUpd.monto }
+                : {}),
+              ...(cuotaUpd.montoInteres !== undefined
+                ? { montoInteres: cuotaUpd.montoInteres }
+                : {}),
               fechaPago:
                 cuotaUpd.estado === EstadoCuota.PAGADA
                   ? fechaPagoBogota
@@ -1429,8 +1446,13 @@ export class PaymentsService {
           Number(prestamoActual.capitalPagado) + capitalTotalActual;
         const nuevoInteresPagado =
           Number(prestamoActual.interesPagado) + interesTotalActual;
+        // El saldo pendiente es la suma de lo que falta por cobrar, asi que si
+        // el abono condono interes no corrido tambien hay que restarlo: ese
+        // dinero ya no se le va a pedir al cliente.
         const nuevoSaldoPendiente =
-          Number(prestamoActual.saldoPendiente) - montoTotal;
+          Number(prestamoActual.saldoPendiente) -
+          montoTotal -
+          interesCondonadoActual;
 
         const saldoPendienteFinal = Math.max(0, truncCop(nuevoSaldoPendiente));
 
@@ -1460,8 +1482,20 @@ export class PaymentsService {
             totalPagado: nuevoTotalPagado,
             capitalPagado: nuevoCapitalPagado,
             interesPagado: nuevoInteresPagado,
+            interesMoraPagado: { increment: moraTotalFinalActual },
             saldoPendiente: saldoPendienteFinal,
+            // Acumula lo condonado sin tocar `interesTotal`, que son las
+            // condiciones originales del contrato. El total efectivo es
+            // `monto + interesTotal - interesCondonado`.
+            ...(interesCondonadoActual > 0
+              ? {
+                  interesCondonado:
+                    Number(prestamoActual.interesCondonado || 0) +
+                    interesCondonadoActual,
+                }
+              : {}),
             estado: nuevoEstadoPrestamo,
+            version: { increment: 1 },
             estadoSincronizacion: 'PENDIENTE',
           },
         });
@@ -1480,16 +1514,21 @@ export class PaymentsService {
             creadoPorId: actor?.id || cobradorIdVal,
             tipoReferencia: 'PAGO',
             referenciaId: numeroPago,
+            // `fechaTransaccion` es la fecha efectiva del movimiento (la que
+            // reportan los informes de caja), no la de registro: un cobro
+            // digitado hoy con fecha de cobro de ayer —o sincronizado días
+            // después— debe caer en el día en que el dinero se recibió.
+            fechaTransaccion: fechaPagoBogota,
           },
         });
 
         // Asiento contable de Partida Doble
-        // Débito: 1.2.1 Caja Ruta (+montoTotal) | Crédito: 1.3.1 Cartera + 3.1 Interés + 3.2 Mora
+        // Débito en la cuenta de la caja que recibe; crédito a Cartera, interés y mora.
         // LedgerService actualiza saldoActual de la caja en la misma transacción (cajaDelta=+montoTotal)
         await this.ledgerService.registrarPago(
           {
             pagoId: pago.id,
-            cajaRutaId: cajaIngreso.id,
+            cajaReceptora: cajaIngreso,
             montoCapital: capitalTotalFinalActual,
             montoInteres: interesTotalFinalActual,
             montoMora: moraTotalFinalActual,
@@ -1669,6 +1708,7 @@ export class PaymentsService {
       rutaId?: string;
       cobradorId?: string;
       fechaOperativa?: string;
+      soloRevertidos?: boolean;
       page?: number;
       limit?: number;
     },
@@ -1686,7 +1726,19 @@ export class PaymentsService {
     const limit = Math.min(Math.max(1, Number(limitRaw) || 20), 200);
     const skip = (page - 1) * limit;
 
-    const where: Prisma.PagoWhereInput = {};
+    const soloRevertidos = filters?.soloRevertidos === true;
+    if (
+      soloRevertidos &&
+      actor?.rol !== RolUsuario.ADMIN &&
+      actor?.rol !== RolUsuario.SUPER_ADMINISTRADOR
+    ) {
+      throw new ForbiddenException(
+        'Solo Admin y Super Administrador pueden consultar el historial de reversiones.',
+      );
+    }
+    const where: Prisma.PagoWhereInput = {
+      reversion: soloRevertidos ? { isNot: null } : null,
+    };
     if (prestamoId) where.prestamoId = prestamoId;
     if (clienteId) where.clienteId = clienteId;
     if (rutaId) where.rutaId = rutaId;
@@ -1764,6 +1816,18 @@ export class PaymentsService {
       this.prisma.pago.findMany({
         where,
         include: {
+          ...(soloRevertidos
+            ? {
+                reversion: {
+                  select: {
+                    revertidoEn: true,
+                    motivo: true,
+                    monto: true,
+                    creadoPorId: true,
+                  },
+                },
+              }
+            : {}),
           detalles: {
             include: {
               cuota: {
@@ -1809,13 +1873,52 @@ export class PaymentsService {
         },
         skip,
         take: limit,
-        orderBy: { fechaPago: 'desc' },
+        orderBy: soloRevertidos
+          ? [{ reversion: { revertidoEn: 'desc' } }, { id: 'desc' }]
+          : { fechaPago: 'desc' },
       }),
       this.prisma.pago.count({ where }),
     ]);
 
+    /**
+     * Quien REGISTRO el pago, que no siempre es el cobrador del pago.
+     *
+     * `Pago.cobradorId` es el cobrador de la ruta a proposito —el recaudo y
+     * la meta lo cuentan a el—, asi que un pago recibido en oficina queda
+     * atribuido al cobrador aunque lo haya digitado el coordinador. El actor
+     * real ya quedaba en `Transaccion.creadoPorId` (se escribe en la misma
+     * transaccion que aplica el pago), y cada pago tiene exactamente una
+     * transaccion `tipoReferencia='PAGO'` con `referenciaId=numeroPago`.
+     * Se resuelve aqui, en una sola consulta para toda la pagina, para que
+     * el historial y el detalle puedan decir quien lo registro de verdad.
+     */
+    const registradosPor = await this.registradosPorDePagos(pagos);
+    let pagosConRegistradoPor = pagos.map((pago) => ({
+      ...pago,
+      registradoPor: registradosPor.get(pago.numeroPago) ?? null,
+    }));
+
+    // Quien revirtio cada pago (`ReversionPago.creadoPorId` es un id suelto,
+    // sin relacion en el esquema): se resuelven los nombres en una consulta.
+    if (soloRevertidos) {
+      const idsRevertidores = [
+        ...new Set(
+          pagosConRegistradoPor
+            .map((p) => p.reversion?.creadoPorId)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ];
+      const revertidores = await this.usuariosBasicosPorIds(idsRevertidores);
+      pagosConRegistradoPor = pagosConRegistradoPor.map((pago) => ({
+        ...pago,
+        revertidoPor: pago.reversion?.creadoPorId
+          ? (revertidores.get(pago.reversion.creadoPorId) ?? null)
+          : null,
+      }));
+    }
+
     return {
-      pagos,
+      pagos: pagosConRegistradoPor,
       paginacion: {
         total,
         pagina: page,
@@ -1828,11 +1931,22 @@ export class PaymentsService {
   async findOne(id: string, actor?: PaymentActor) {
     const where: Prisma.PagoWhereInput = { id };
     if (this.isCollector(actor) && actor?.id) where.cobradorId = actor.id;
-    if (actor?.rol === RolUsuario.SUPERVISOR && actor.id) where.ruta = { supervisorId: actor.id };
+    if (actor?.rol === RolUsuario.SUPERVISOR && actor.id)
+      where.ruta = { supervisorId: actor.id };
 
     const pago = await this.prisma.pago.findFirst({
       where,
       include: {
+        reversion: {
+          select: {
+            revertidoEn: true,
+            monto: true,
+            motivo:
+              actor?.rol === RolUsuario.ADMIN ||
+              actor?.rol === RolUsuario.SUPER_ADMINISTRADOR,
+            creadoPorId: true,
+          },
+        },
         detalles: {
           include: {
             cuota: true,
@@ -1845,6 +1959,8 @@ export class PaymentsService {
           select: {
             id: true,
             numeroPrestamo: true,
+            tipoPrestamo: true,
+            productoId: true,
             monto: true,
             tasaInteres: true,
             saldoPendiente: true,
@@ -1881,7 +1997,74 @@ export class PaymentsService {
       throw new NotFoundException('Pago no encontrado');
     }
 
-    return pago;
+    const registradosPor = await this.registradosPorDePagos([pago]);
+    const revertidoPor = pago.reversion?.creadoPorId
+      ? ((await this.usuariosBasicosPorIds([pago.reversion.creadoPorId])).get(
+          pago.reversion.creadoPorId,
+        ) ?? null)
+      : null;
+    return {
+      ...pago,
+      registradoPor: registradosPor.get(pago.numeroPago) ?? null,
+      revertidoPor,
+    };
+  }
+
+  /** Id -> {id,nombres,apellidos} para los usuarios indicados. */
+  private async usuariosBasicosPorIds(
+    ids: string[],
+  ): Promise<Map<string, { id: string; nombres: string; apellidos: string }>> {
+    const mapa = new Map<
+      string,
+      { id: string; nombres: string; apellidos: string }
+    >();
+    if (!ids.length) return mapa;
+    const usuarios = await this.prisma.usuario.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, nombres: true, apellidos: true },
+    });
+    for (const u of usuarios) mapa.set(u.id, u);
+    return mapa;
+  }
+
+  /**
+   * Actor real que registro cada pago (`Transaccion.creadoPor`), por numero
+   * de pago. `Pago.cobradorId` siempre es el cobrador de la ruta; quien
+   * digita el pago —cobrador en ruta u oficina en mostrador— queda en la
+   * transaccion contable que aplica el pago. Una sola consulta para toda
+   * la pagina del listado.
+   */
+  private async registradosPorDePagos(
+    pagos: { numeroPago: string }[],
+  ): Promise<
+    Map<string, { id: string; nombres: string; apellidos: string; rol: string }>
+  > {
+    const mapa = new Map<
+      string,
+      { id: string; nombres: string; apellidos: string; rol: string }
+    >();
+    const numeros = pagos.map((p) => p.numeroPago).filter(Boolean);
+    if (!numeros.length) return mapa;
+
+    const transacciones = await this.prisma.transaccion.findMany({
+      where: {
+        tipoReferencia: 'PAGO',
+        referenciaId: { in: numeros },
+      },
+      select: {
+        referenciaId: true,
+        creadoPor: {
+          select: { id: true, nombres: true, apellidos: true, rol: true },
+        },
+      },
+    });
+
+    for (const tx of transacciones) {
+      if (tx.referenciaId && tx.creadoPor && !mapa.has(tx.referenciaId)) {
+        mapa.set(tx.referenciaId, tx.creadoPor);
+      }
+    }
+    return mapa;
   }
 
   async reconcilePayment(pagoId: string): Promise<{
@@ -1897,7 +2080,7 @@ export class PaymentsService {
     prestamoEstadoDespues: string;
   }> {
     const pago = await this.prisma.pago.findUnique({
-      where: { id: pagoId },
+      where: { id: pagoId, reversion: null },
       include: {
         detalles: true,
       },
@@ -1938,6 +2121,17 @@ export class PaymentsService {
     let prestamoEstadoDespues = prestamoEstadoAntes;
 
     await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Pago" WHERE id = ${pagoId} FOR UPDATE`;
+      if (
+        await tx.reversionPago.findUnique({
+          where: { pagoId },
+          select: { pagoId: true },
+        })
+      ) {
+        throw new ConflictException(
+          'Un pago revertido no puede volver a aplicarse.',
+        );
+      }
       for (const detalle of pago.detalles) {
         const cuota = await tx.cuota.findUnique({
           where: { id: detalle.cuotaId },
@@ -2046,7 +2240,7 @@ export class PaymentsService {
     format: 'excel' | 'pdf',
   ): Promise<{ data: Buffer; contentType: string; filename: string }> {
     // 1. Solo consulta de BD
-    const where: Prisma.PagoWhereInput = {};
+    const where: Prisma.PagoWhereInput = { reversion: null };
     if (filters.prestamoId) {
       where.prestamoId = filters.prestamoId;
     }
@@ -2264,7 +2458,7 @@ export class PaymentsService {
     to?: string;
     cliente?: string;
   }) {
-    const where: Prisma.PagoWhereInput = {};
+    const where: Prisma.PagoWhereInput = { reversion: null };
 
     if (
       Number.isFinite(Number(filters.amount || 0)) &&
@@ -2284,12 +2478,16 @@ export class PaymentsService {
     }
 
     if (filters.cliente?.trim()) {
-      const search = filters.cliente.trim();
+      // Cada palabra del nombre debe aparecer en nombres o apellidos: el
+      // texto entero no es subcadena de ninguno cuando se busca "Nombre
+      // Apellido" completo.
       where.cliente = {
-        OR: [
-          { nombres: { contains: search, mode: 'insensitive' } },
-          { apellidos: { contains: search, mode: 'insensitive' } },
-        ],
+        AND: tokensDeBusqueda(filters.cliente).map((token) => ({
+          OR: [
+            { nombres: { contains: token, mode: 'insensitive' as const } },
+            { apellidos: { contains: token, mode: 'insensitive' as const } },
+          ],
+        })),
       };
     }
 
@@ -2354,8 +2552,11 @@ export class PaymentsService {
    * La `fechaPago` solo se conserva si la cuota sigue completa; en cualquier otro
    * caso se limpia, porque ya no esta saldada.
    */
-  private getCuotaStateAfterRevert(cuota: Cuota, nextPaid: number) {
-    const amount = Number(cuota?.monto || 0);
+  private getCuotaStateAfterRevert(
+    cuota: Cuota,
+    nextPaid: number,
+    amount = Number(cuota.monto),
+  ) {
     if (nextPaid >= amount) {
       return {
         estado: EstadoCuota.PAGADA,
@@ -2366,11 +2567,438 @@ export class PaymentsService {
       return { estado: EstadoCuota.PARCIAL, fechaPago: null };
     }
     const due = cuota?.fechaVencimientoProrroga || cuota?.fechaVencimiento;
-    const isOverdue = due ? new Date(due).getTime() < Date.now() : false;
+    const isOverdue = due
+      ? getBogotaDayKey(due) < getBogotaDayKey(new Date())
+      : false;
     return {
-      estado: isOverdue ? EstadoCuota.VENCIDA : EstadoCuota.PENDIENTE,
+      estado: estadoCuotaProyectada(isOverdue, cuota.extensionId),
       fechaPago: null,
     };
+  }
+
+  /**
+   * Verifica que el pago se pueda revertir y devuelve los totales
+   * conciliados contra el crédito. Cualquier inconsistencia aborta la
+   * transacción sin tocar nada.
+   */
+  private async verificarElegibilidadReversion(
+    tx: TransaccionPrisma,
+    pago: Prisma.PagoGetPayload<{}>,
+    prestamo: Prisma.PrestamoGetPayload<{}>,
+    detalles: Prisma.DetallePagoGetPayload<{}>[],
+  ) {
+    if (!detalles.length) {
+      throw new BadRequestException(
+        'El pago no tiene detalles de cuotas; no se puede reversar automáticamente.',
+      );
+    }
+    if (
+      pago.tipoRegistro === 'ABONO' &&
+      Number(prestamo.interesCondonado) > 0 &&
+      detalles.some((d) => d.interesCondonado == null)
+    ) {
+      throw new ConflictException(
+        'Este abono puede incluir interés condonado. Concilie su aplicación antes de reversarlo.',
+      );
+    }
+    const interesRestaurado = detalles.reduce(
+      (total, detalle) => total.plus(detalle.interesCondonado ?? 0),
+      new Prisma.Decimal(0),
+    );
+    if (
+      interesRestaurado.lt(0) ||
+      (interesRestaurado.gt(0) &&
+        (pago.tipoRegistro !== 'ABONO' ||
+          prestamo.interesCondonado.lt(interesRestaurado)))
+    ) {
+      throw new ConflictException(
+        'La condonación no concilia con el crédito.',
+      );
+    }
+
+    const abonoPosterior = await tx.detallePago.findFirst({
+      where: {
+        cuotaId: { in: detalles.map((d) => d.cuotaId) },
+        interesCondonado: { gt: 0 },
+        pago: {
+          id: { not: pago.id },
+          reversion: null,
+          versionAplicacion:
+            pago.versionAplicacion != null
+              ? { gt: pago.versionAplicacion }
+              : { not: null },
+        },
+      },
+      select: { pagoId: true },
+    });
+    if (abonoPosterior) {
+      throw new ConflictException(
+        'Revierta primero el abono posterior que modificó el interés de estas cuotas.',
+      );
+    }
+
+    const montoTotal = Number(pago.montoTotal || 0);
+    const capitalTotal = detalles.reduce(
+      (s: number, d) => s + Number(d.montoCapital || 0),
+      0,
+    );
+    const interesTotal = detalles.reduce(
+      (s: number, d) => s + Number(d.montoInteres || 0),
+      0,
+    );
+    const moraTotal = detalles.reduce(
+      (s: number, d) => s + Number(d.montoInteresMora || 0),
+      0,
+    );
+    if (
+      montoTotal <= 0 ||
+      capitalTotal + interesTotal + moraTotal !== montoTotal ||
+      detalles.reduce((s, d) => s + Number(d.monto), 0) !== montoTotal ||
+      Number(prestamo.totalPagado) < montoTotal ||
+      Number(prestamo.capitalPagado) < capitalTotal ||
+      Number(prestamo.interesPagado) < interesTotal ||
+      Number(prestamo.interesMoraPagado) < moraTotal
+    ) {
+      throw new ConflictException(
+        'El pago no concilia con los acumulados vigentes del crédito.',
+      );
+    }
+    return { interesRestaurado, montoTotal, capitalTotal, interesTotal, moraTotal };
+  }
+
+  /**
+   * Localiza el soporte contable del pago (asiento y/o movimiento de caja)
+   * y prepara las líneas de reversa y los deltas de caja. Verifica que el
+   * asiento original y la caja receptora concilien con el importe.
+   */
+  private async prepararSoporteReversion(
+    tx: TransaccionPrisma,
+    pago: Prisma.PagoGetPayload<{}>,
+  ) {
+    const originalTransaccion = await tx.transaccion.findFirst({
+      where: { tipoReferencia: 'PAGO', referenciaId: pago.numeroPago },
+    });
+    const originalEntry = await tx.journalEntry.findFirst({
+      where: { referenceType: 'PAGO', referenceId: pago.id },
+      include: { lines: true },
+    });
+    if (!originalEntry && !originalTransaccion) {
+      throw new ConflictException(
+        'No se encontró el soporte contable del pago.',
+      );
+    }
+    if (
+      originalTransaccion &&
+      (originalTransaccion.tipo !== TipoTransaccion.INGRESO ||
+        !originalTransaccion.monto.eq(pago.montoTotal))
+    ) {
+      throw new ConflictException(
+        'El movimiento original no coincide con el importe del pago.',
+      );
+    }
+    const cero = new Prisma.Decimal(0);
+    const deltasCaja = new Map<string, Prisma.Decimal>();
+    const lineasReversas = originalEntry?.lines.map((linea) => {
+      const cajaDelta = linea.cajaId
+        ? (
+            linea.cajaDelta ??
+            (linea.debitAmount ?? cero).minus(linea.creditAmount ?? cero)
+          ).neg()
+        : null;
+      if (linea.cajaId && cajaDelta) {
+        deltasCaja.set(
+          linea.cajaId,
+          (deltasCaja.get(linea.cajaId) ?? cero).plus(cajaDelta),
+        );
+      }
+      return {
+        accountCode: linea.accountCode,
+        debitAmount: linea.creditAmount,
+        creditAmount: linea.debitAmount,
+        cajaId: linea.cajaId,
+        cajaDelta,
+      };
+    });
+    if (originalEntry) {
+      const diferencia = originalEntry.lines.reduce(
+        (saldo, linea) =>
+          saldo.plus(linea.debitAmount ?? 0).minus(linea.creditAmount ?? 0),
+        cero,
+      );
+      const movimientoCaja = [...deltasCaja].filter(
+        ([, delta]) => !delta.isZero(),
+      );
+      if (
+        !diferencia.isZero() ||
+        movimientoCaja.length !== 1 ||
+        !movimientoCaja[0][1].eq(pago.montoTotal.neg()) ||
+        (originalTransaccion &&
+          movimientoCaja[0][0] !== originalTransaccion.cajaId)
+      ) {
+        throw new ConflictException(
+          'El asiento original y la caja receptora no concilian con el pago.',
+        );
+      }
+    }
+    return { originalTransaccion, originalEntry, lineasReversas, deltasCaja };
+  }
+
+  /** Descuenta cada detalle del pago de su cuota, bloqueando la fila. */
+  private async revertirCuotasDelPago(
+    tx: TransaccionPrisma,
+    pago: Prisma.PagoGetPayload<{}>,
+    detalles: Prisma.DetallePagoGetPayload<{}>[],
+  ) {
+    for (const detalle of detalles) {
+      await tx.$queryRaw`SELECT id FROM "cuotas" WHERE id = ${detalle.cuotaId} FOR UPDATE`; // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
+      const cuota = await tx.cuota.findUnique({ // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
+        where: { id: detalle.cuotaId },
+      });
+      if (!cuota)
+        throw new NotFoundException(`Cuota ${detalle.cuotaId} no encontrada`);
+
+      const nextPaid = cuota.montoPagado.minus(detalle.monto);
+      if (cuota.prestamoId !== pago.prestamoId || nextPaid.lt(0)) {
+        throw new ConflictException(
+          'El detalle no coincide con el monto aplicado a la cuota.',
+        );
+      }
+      const restitucion = detalle.interesCondonado;
+      if (
+        restitucion?.gt(0) &&
+        (!detalle.montoCuotaResultante?.eq(cuota.monto) ||
+          !detalle.pagadoCuotaResultante?.eq(cuota.montoPagado) ||
+          !detalle.interesCuotaResultante?.eq(cuota.montoInteres) ||
+          !cuota.monto.eq(cuota.montoCapital.plus(cuota.montoInteres)) ||
+          !cuota.montoInteresMora.isZero())
+      ) {
+        throw new ConflictException(
+          'La cuota cambió después del abono; concilie sus movimientos antes de reversarlo.',
+        );
+      }
+      const montoRestaurado = cuota.monto.plus(restitucion ?? 0);
+      const nextState = this.getCuotaStateAfterRevert(
+        cuota,
+        Number(nextPaid),
+        Number(montoRestaurado),
+      );
+      await tx.cuota.update({ // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
+        where: { id: cuota.id },
+        data: {
+          montoPagado: nextPaid,
+          estado: nextState.estado,
+          fechaPago: nextState.fechaPago,
+          ...(restitucion?.gt(0) && {
+            monto: montoRestaurado,
+            montoInteres: { increment: restitucion },
+          }),
+        },
+      });
+    }
+  }
+
+  /**
+   * Recalcula el estado del crédito tras la reversión y actualiza sus
+   * acumulados. Devuelve el saldo y el estado resultantes.
+   */
+  private async actualizarPrestamoTrasReversion(
+    tx: TransaccionPrisma,
+    pago: Prisma.PagoGetPayload<{}>,
+    prestamo: Prisma.PrestamoGetPayload<{}>,
+    totales: {
+      montoTotal: number;
+      capitalTotal: number;
+      interesTotal: number;
+      moraTotal: number;
+      interesRestaurado: Prisma.Decimal;
+    },
+  ) {
+    const { startDate: inicioHoy } = getBogotaStartEndOfDayFromKey(
+      getBogotaDayKey(new Date()),
+    );
+    const cuotasVencidas = await tx.cuota.count({
+      where: {
+        prestamoId: pago.prestamoId,
+        estado: {
+          in: [
+            EstadoCuota.PENDIENTE,
+            EstadoCuota.PARCIAL,
+            EstadoCuota.VENCIDA,
+            EstadoCuota.PRORROGADA,
+          ],
+        },
+        monto: { gt: tx.cuota.fields.montoPagado },
+        OR: [
+          { fechaVencimientoProrroga: { lt: inicioHoy } },
+          {
+            fechaVencimientoProrroga: null,
+            fechaVencimiento: { lt: inicioHoy },
+          },
+        ],
+      },
+    });
+    const saldoDespues = prestamo.saldoPendiente
+      .plus(pago.montoTotal)
+      .plus(totales.interesRestaurado);
+    const estadosProtegidos: readonly EstadoPrestamo[] = [
+      EstadoPrestamo.INCUMPLIDO,
+      EstadoPrestamo.PERDIDA,
+    ];
+    let estadoDespues: EstadoPrestamo = EstadoPrestamo.ACTIVO;
+    if (estadosProtegidos.includes(prestamo.estado)) estadoDespues = prestamo.estado;
+    else if (cuotasVencidas > 0) estadoDespues = EstadoPrestamo.EN_MORA;
+
+    await tx.prestamo.update({
+      where: { id: pago.prestamoId },
+      data: {
+        totalPagado: Number(prestamo.totalPagado) - totales.montoTotal,
+        capitalPagado: Number(prestamo.capitalPagado) - totales.capitalTotal,
+        interesPagado: Number(prestamo.interesPagado) - totales.interesTotal,
+        interesMoraPagado:
+          Number(prestamo.interesMoraPagado) - totales.moraTotal,
+        saldoPendiente: saldoDespues,
+        ...(totales.interesRestaurado.gt(0) && {
+          interesCondonado: { decrement: totales.interesRestaurado },
+        }),
+        estado: estadoDespues,
+        version: { increment: 1 },
+        estadoSincronizacion: 'PENDIENTE',
+      },
+    });
+    return { saldoDespues, estadoDespues };
+  }
+
+  /**
+   * Crea el movimiento de egreso, el asiento de reversa y aplica los
+   * deltas de caja. Devuelve los ids para `ReversionPago`.
+   */
+  private async registrarSoporteReversion(
+    tx: TransaccionPrisma,
+    pago: Prisma.PagoGetPayload<{}>,
+    soporte: {
+      originalTransaccion: Prisma.TransaccionGetPayload<{}> | null;
+      originalEntry: Prisma.JournalEntryGetPayload<{ include: { lines: true } }> | null;
+      lineasReversas:
+        | {
+            accountCode: string;
+            debitAmount: Prisma.Decimal | null;
+            creditAmount: Prisma.Decimal | null;
+            cajaId: string | null;
+            cajaDelta: Prisma.Decimal | null;
+          }[]
+        | undefined;
+      deltasCaja: Map<string, Prisma.Decimal>;
+    },
+    actorId: string,
+    motivo: string,
+    montoTotal: number,
+    reverseId: string,
+  ) {
+    const transaccionReversa = soporte.originalTransaccion
+      ? await tx.transaccion.create({
+          data: {
+            numeroTransaccion: this.generarNumeroTransaccion('TRX-REV'),
+            cajaId: soporte.originalTransaccion.cajaId,
+            tipo: TipoTransaccion.EGRESO,
+            monto: montoTotal,
+            descripcion: `Reverso pago ${pago.numeroPago}`,
+            notas: motivo,
+            creadoPorId: actorId,
+            tipoReferencia: 'REVERSO_PAGO',
+            referenciaId: pago.numeroPago,
+          },
+          select: { id: true },
+        })
+      : null;
+
+    let asientoReversaId: string | undefined;
+    if (soporte.originalEntry) {
+      const asiento = await tx.journalEntry.create({
+        data: {
+          referenceType: 'AJUSTE',
+          referenceId: reverseId,
+          description: `Reverso administrativo de pago ${pago.numeroPago}`,
+          createdBy: actorId,
+          lines: { create: soporte.lineasReversas },
+        },
+        select: { id: true },
+      });
+      asientoReversaId = asiento.id;
+
+      for (const [cajaId, delta] of soporte.deltasCaja) {
+        if (!delta.isZero())
+          await this.ledgerService.aplicarDeltaCajaSeguro( // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
+            tx,
+            cajaId,
+            Number(delta),
+          );
+      }
+    } else if (soporte.originalTransaccion) {
+      await this.ledgerService.aplicarDeltaCajaSeguro(
+        tx,
+        soporte.originalTransaccion.cajaId,
+        -montoTotal,
+      );
+    }
+    return {
+      transaccionReversaId: transaccionReversa?.id,
+      asientoReversaId,
+    };
+  }
+
+  /**
+   * Si el pago vino de una visita de ruta y ya no queda otro recaudo ese
+   * día para el cliente, la visita vuelve a pendiente (solo si el estado
+   * lo generó la cobranza, no una gestión manual posterior).
+   */
+  private async revertirVisitaRutaDelPago(
+    tx: TransaccionPrisma,
+    pago: Prisma.PagoGetPayload<{}>,
+  ) {
+    if (!pago.rutaId) return;
+    const fechaVisita = this.parseFechaOperativaPagoKey(
+      pago.fechaOperativaRuta ?? undefined,
+      pago.fechaPago,
+    );
+    const { startDate, endDate } =
+      getBogotaStartEndOfDayFromKey(fechaVisita);
+    const otroRecaudo = await tx.pago.findFirst({
+      where: {
+        rutaId: pago.rutaId,
+        clienteId: pago.clienteId,
+        reversion: null,
+        OR: [
+          { fechaOperativaRuta: fechaVisita },
+          {
+            fechaOperativaRuta: null,
+            fechaPago: { gte: startDate, lte: endDate },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+    if (otroRecaudo) return;
+    await tx.registroVisita.updateMany({
+      where: {
+        rutaId: pago.rutaId,
+        clienteId: pago.clienteId,
+        prestamoId: pago.prestamoId,
+        fechaVisita,
+        estadoVisita: { in: ['pagado', 'gestionado'] },
+        notas: {
+          in: [
+            'Gestión operativa completada por registro de pago.',
+            'Gestión operativa completada por registro de abono.',
+            'Ausencia anulada automáticamente por registro de pago.',
+            'Ausencia anulada automáticamente por registro de abono.',
+          ],
+        },
+      },
+      data: {
+        estadoVisita: 'pendiente',
+        notas: 'Recaudo revertido; consultar el pago original.',
+      },
+    });
   }
 
   async revertPaymentForRepair(params: {
@@ -2386,19 +3014,51 @@ export class PaymentsService {
         'Para reversar, confirmPagoId debe ser igual al pagoId',
       );
     }
+    const actorId = params.actor?.id;
+    const rol = params.actor?.rol;
+    if (
+      !actorId ||
+      (rol !== RolUsuario.ADMIN && rol !== RolUsuario.SUPER_ADMINISTRADOR)
+    ) {
+      throw new ForbiddenException(
+        'Solo Admin y Super Administrador pueden reversar pagos.',
+      );
+    }
+    const motivo = params.motivo?.trim();
+    if (!motivo || motivo.length > 500) {
+      throw new BadRequestException(
+        'Indique un motivo de reversión de hasta 500 caracteres.',
+      );
+    }
 
-    const result = await this.prisma.$transaction(async (tx) => {
+    const { result, cambio } = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Pago" WHERE id = ${pagoId} FOR UPDATE`;
 
       const pago = await tx.pago.findUnique({
         where: { id: pagoId },
         include: {
-          detalles: true,
-          prestamo: true,
           cliente: { select: { nombres: true, apellidos: true } },
+          reversion: true,
         },
       });
       if (!pago) throw new NotFoundException('Pago no encontrado');
+      const cliente = pago.cliente
+        ? `${pago.cliente.nombres || ''} ${pago.cliente.apellidos || ''}`.trim()
+        : pago.clienteId;
+      if (pago.reversion) {
+        return {
+          result: {
+            pagoId: pago.id,
+            numeroPago: pago.numeroPago,
+            cliente,
+            montoReversado: Number(pago.reversion.monto),
+            cuotasAfectadas: pago.reversion.cuotasAfectadas,
+            saldoPrestamo: Number(pago.reversion.saldoRestaurado),
+            revertidoEn: pago.reversion.revertidoEn,
+          },
+          cambio: null,
+        };
+      }
 
       const reverseId = `REVERSO-${pago.id}`;
       const existingReverse = await tx.journalEntry.findFirst({
@@ -2412,197 +3072,101 @@ export class PaymentsService {
       }
 
       await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${pago.prestamoId} FOR UPDATE`;
-
+      const prestamo = await tx.prestamo.findUnique({
+        where: { id: pago.prestamoId },
+      });
+      if (!prestamo) throw new NotFoundException('Préstamo no encontrado');
+      if (prestamo.estado === EstadoPrestamo.PERDIDA) {
+        throw new ConflictException(
+          'El crédito tiene una baja contable. No se puede reabrir mediante la reversión de un pago.',
+        );
+      }
       const detalles = await tx.detallePago.findMany({
         where: { pagoId: pago.id },
-        include: { cuota: true },
       });
-      if (!detalles.length) {
-        throw new BadRequestException(
-          'El pago no tiene detalles de cuotas; no se puede reversar automáticamente.',
+
+      const totales = await this.verificarElegibilidadReversion(
+        tx,
+        pago,
+        prestamo,
+        detalles,
+      );
+      const { interesRestaurado, montoTotal } = totales;
+      const soporte = await this.prepararSoporteReversion(tx, pago);
+
+      await this.revertirCuotasDelPago(tx, pago, detalles);
+      const { saldoDespues, estadoDespues } =
+        await this.actualizarPrestamoTrasReversion(tx, pago, prestamo, totales);
+
+      const { transaccionReversaId, asientoReversaId } =
+        await this.registrarSoporteReversion(
+          tx, pago, soporte, actorId, motivo, montoTotal, reverseId,
         );
-      }
 
-      const montoTotal = Number(pago.montoTotal || 0);
-      const capitalTotal = detalles.reduce(
-        (s: number, d) => s + Number(d.montoCapital || 0),
-        0,
-      );
-      const interesTotal = detalles.reduce(
-        (s: number, d) => s + Number(d.montoInteres || 0),
-        0,
-      );
-      const moraTotal = detalles.reduce(
-        (s: number, d) => s + Number(d.montoInteresMora || 0),
-        0,
-      );
-
-      for (const detalle of detalles) {
-        await tx.$queryRaw`SELECT id FROM "cuotas" WHERE id = ${detalle.cuotaId} FOR UPDATE`;
-        const cuota = await tx.cuota.findUnique({
-          where: { id: detalle.cuotaId },
-        });
-        if (!cuota)
-          throw new NotFoundException(`Cuota ${detalle.cuotaId} no encontrada`);
-
-        const nextPaid = Math.max(
-          0,
-          Number(cuota.montoPagado || 0) - Number(detalle.monto || 0),
-        );
-        const nextState = this.getCuotaStateAfterRevert(cuota, nextPaid);
-        await tx.cuota.update({
-          where: { id: cuota.id },
-          data: {
-            montoPagado: nextPaid,
-            estado: nextState.estado,
-            fechaPago: nextState.fechaPago,
-          },
-        });
-      }
-
-      const cuotasVencidas = await tx.cuota.count({
-        where: { prestamoId: pago.prestamoId, estado: EstadoCuota.VENCIDA },
-      });
-      const saldoDespues =
-        Number(pago.prestamo.saldoPendiente || 0) + montoTotal;
-      const estadoDespues =
-        pago.prestamo.estado === EstadoPrestamo.INCUMPLIDO ||
-        pago.prestamo.estado === EstadoPrestamo.PERDIDA
-          ? pago.prestamo.estado
-          : cuotasVencidas > 0
-            ? EstadoPrestamo.EN_MORA
-            : EstadoPrestamo.ACTIVO;
-
-      await tx.prestamo.update({
-        where: { id: pago.prestamoId },
+      const reversionCreada = await tx.reversionPago.create({
         data: {
-          totalPagado: Math.max(
-            0,
-            Number(pago.prestamo.totalPagado || 0) - montoTotal,
-          ),
-          capitalPagado: Math.max(
-            0,
-            Number(pago.prestamo.capitalPagado || 0) - capitalTotal,
-          ),
-          interesPagado: Math.max(
-            0,
-            Number(pago.prestamo.interesPagado || 0) - interesTotal,
-          ),
-          interesMoraPagado: Math.max(
-            0,
-            Number(pago.prestamo.interesMoraPagado || 0) - moraTotal,
-          ),
-          saldoPendiente: saldoDespues,
-          estado: estadoDespues,
-          version: { increment: 1 },
-          estadoSincronizacion: 'PENDIENTE',
+          pagoId,
+          creadoPorId: actorId,
+          motivo,
+          monto: montoTotal,
+          saldoRestaurado: saldoDespues,
+          cuotasAfectadas: detalles.length,
+          transaccionReversaId,
+          asientoReversaId,
         },
       });
+      await this.revertirVisitaRutaDelPago(tx, pago);
+      await this.moraService.recalcularNivelRiesgoCliente(pago.clienteId, tx);
 
-      const originalTransaccion = await tx.transaccion.findFirst({
-        where: { tipoReferencia: 'PAGO', referenciaId: pago.numeroPago },
-      });
-      if (originalTransaccion) {
-        await tx.transaccion.create({
-          data: {
-            numeroTransaccion: this.generarNumeroTransaccion('TRX-REV'),
-            cajaId: originalTransaccion.cajaId,
-            tipo: TipoTransaccion.EGRESO,
-            monto: montoTotal,
-            descripcion: `Reverso pago ${pago.numeroPago}`,
-            notas:
-              params.motivo ||
-              'Reverso administrativo de pago duplicado o incorrecto',
-            creadoPorId: params.actor?.id || pago.cobradorId,
-            tipoReferencia: 'REVERSO_PAGO',
-            referenciaId: pago.numeroPago,
-          },
-        });
-      }
-
-      const originalEntry = await tx.journalEntry.findFirst({
-        where: { referenceType: 'PAGO', referenceId: pago.id },
-        include: { lines: true },
-      });
-      if (originalEntry) {
-        await tx.journalEntry.create({
-          data: {
-            referenceType: 'AJUSTE',
-            referenceId: reverseId,
-            description: `Reverso administrativo de pago ${pago.numeroPago}`,
-            createdBy: params.actor?.id || pago.cobradorId,
-            lines: {
-              create: originalEntry.lines.map((line) => ({
-                accountCode: line.accountCode,
-                debitAmount: line.creditAmount || null,
-                creditAmount: line.debitAmount || null,
-                cajaId: line.cajaId || null,
-              })),
-            },
-          },
-        });
-
-        // `include: { lines: true }` ya tipa esto; el cast y la anotacion `line: any`
-        // de arriba solo apagaban la comprobacion.
-        for (const line of originalEntry.lines) {
-          if (!line.cajaId) continue;
-          const originalDelta =
-            Number(line.debitAmount || 0) - Number(line.creditAmount || 0);
-          if (originalDelta === 0) continue;
-
-          await tx.$queryRaw`SELECT id FROM "cajas" WHERE id = ${line.cajaId} FOR UPDATE`;
-
-          await this.ledgerService.aplicarDeltaCajaSeguro(
-            tx,
-            line.cajaId,
-            -originalDelta,
-          );
-        }
-      } else if (originalTransaccion) {
-        await tx.$queryRaw`SELECT id FROM "cajas" WHERE id = ${originalTransaccion.cajaId} FOR UPDATE`;
-
-        await this.ledgerService.aplicarDeltaCajaSeguro(
-          tx,
-          originalTransaccion.cajaId,
-          -montoTotal,
-        );
-      }
-
-      await tx.recibo.deleteMany({ where: { pagoId: pago.id } });
-      await tx.multimedia.deleteMany({ where: { pagoId: pago.id } });
-      await tx.detallePago.deleteMany({ where: { pagoId: pago.id } });
-      await tx.pago.delete({ where: { id: pago.id } });
-
-      return {
+      const result = {
         pagoId: pago.id,
         numeroPago: pago.numeroPago,
-        cliente: pago.cliente
-          ? `${pago.cliente.nombres || ''} ${pago.cliente.apellidos || ''}`.trim()
-          : pago.clienteId,
+        cliente,
         montoReversado: montoTotal,
         cuotasAfectadas: detalles.length,
-        saldoPrestamo: saldoDespues,
+        saldoPrestamo: Number(saldoDespues),
       };
-    });
-
-    await this.auditService
-      .create({
-        usuarioId: params.actor?.id || '',
-        accion: 'REVERSAR_PAGO',
-        entidad: 'Pago',
-        entidadId: pagoId,
-        datosNuevos: result,
-        metadata: {
-          motivo: params.motivo,
+      await tx.registroAuditoria.create({
+        data: {
+          usuarioId: actorId,
+          rolUsuario: rol,
+          accion: 'REVERSAR_PAGO',
+          entidad: 'Pago',
+          entidadId: pagoId,
+          valoresAnteriores: {
+            saldoPrestamo: Number(prestamo.saldoPendiente),
+            estado: prestamo.estado,
+          },
+          valoresNuevos: { ...result, estado: estadoDespues },
+          cambios: {
+            motivo,
+            interesCondonadoRestaurado: Number(interesRestaurado),
+          },
           endpoint: `/payments/repair/revert/${pagoId}`,
         },
-      })
-      .catch((error) => {
-        this.logger.warn(
-          `No se pudo registrar auditoría de reverso de pago ${pagoId}: ${error?.message || error}`,
-        );
       });
-
+      return {
+        result: { ...result, revertidoEn: reversionCreada.revertidoEn },
+        cambio: {
+          accion: 'REVERSAR_PAGO',
+          pagoId,
+          prestamoId: pago.prestamoId,
+          rutaId: pago.rutaId,
+        },
+      };
+    });
+    if (cambio) {
+      try {
+        this.notificacionesGateway.broadcastPagosActualizados(cambio);
+        this.notificacionesGateway.broadcastPrestamosActualizados(cambio);
+        this.notificacionesGateway.broadcastRutasActualizadas(cambio);
+        this.notificacionesGateway.broadcastDashboardsActualizados(cambio);
+      } catch (error) {
+        this.logger.warn(
+          `La reversión de ${pagoId} se guardó, pero falló la actualización en vivo: ${String(error)}`,
+        );
+      }
+    }
     return result;
   }
 }

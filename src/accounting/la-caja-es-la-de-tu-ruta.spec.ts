@@ -68,24 +68,33 @@ const armar = (rol: string) => {
     return Promise.resolve(hallada ?? null);
   });
 
+  const prisma = {
+    aprobacion: { findFirst: jest.fn().mockResolvedValue(null), create },
+    usuario: {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'yo',
+        nombres: 'Ana',
+        apellidos: 'G.',
+        rol,
+      }),
+    },
+    ruta: { findFirst: rutaFindFirst },
+    caja: {
+      findFirst: jest
+        .fn()
+        .mockResolvedValue({ id: 'caja-x', nombre: 'Caja de la ruta' }),
+    },
+    registroAuditoria: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({}),
+    },
+  };
+  (prisma as Record<string, unknown>).$transaction = jest.fn(
+    async (cb: (t: unknown) => unknown) => cb(prisma),
+  );
+
   const servicio = new AccountingService(
-    comoPrisma({
-      aprobacion: { findFirst: jest.fn().mockResolvedValue(null), create },
-      usuario: {
-        findUnique: jest.fn().mockResolvedValue({
-          id: 'yo',
-          nombres: 'Ana',
-          apellidos: 'G.',
-          rol,
-        }),
-      },
-      ruta: { findFirst: rutaFindFirst },
-      caja: {
-        findFirst: jest
-          .fn()
-          .mockResolvedValue({ id: 'caja-x', nombre: 'Caja de la ruta' }),
-      },
-    }),
+    comoPrisma(prisma),
     comoDependencia<NotificacionesService>({
       notifyApprovers: jest.fn().mockResolvedValue(undefined),
       create: jest.fn().mockResolvedValue(undefined),

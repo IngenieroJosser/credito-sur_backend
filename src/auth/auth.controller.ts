@@ -12,7 +12,7 @@ import {
   Res,
 } from '@nestjs/common';
 
-import type { Request as PeticionExpress, Response } from 'express';
+import type { Response } from 'express';
 import { conSenalDelCliente } from '../common/senal-del-cliente';
 import { AuthService } from './auth.service';
 import { LoginAuthDto } from './dto/login-auth.dto';

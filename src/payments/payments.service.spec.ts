@@ -86,6 +86,7 @@ const mockNotificacionesGateway = {
 
 const mockLedgerService = {
   registrarPago: jest.fn().mockResolvedValue(undefined),
+  aplicarDeltaCajaSeguro: jest.fn().mockResolvedValue(undefined),
 };
 
 const mockMoraService = {
@@ -250,6 +251,15 @@ function buildMockPrisma(overrides: Record<string, unknown> = {}) {
       findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue({ id: 'approval-1' }),
     },
+    // `findOne`/`findAll` resuelven quien registro cada pago desde la
+    // transaccion contable; sin este doble la consulta revienta.
+    transaccion: {
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn().mockResolvedValue({}),
+    },
+    usuario: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     // $transaction ejecuta el callback con el txMock directamente
     $transaction: jest
       .fn()
@@ -292,6 +302,195 @@ describe('PaymentsService', () => {
   // ── Instanciación ──────────────────────────
   it('debería instanciarse correctamente', () => {
     expect(service).toBeDefined();
+  });
+
+  describe('reversa administrativa', () => {
+    const solicitud = {
+      pagoId: 'pago',
+      confirmPagoId: 'pago',
+      motivo: 'Pago duplicado según los soportes.',
+      actor: { id: 'admin', rol: RolUsuario.ADMIN },
+    };
+    function prepararReversa(soporte: boolean) {
+      const pago = {
+        id: 'pago',
+        prestamoId: 'credito',
+        numeroPago: 'PAG-1',
+        montoTotal: new Prisma.Decimal(1000),
+        cobradorId: 'admin',
+      };
+      const cuota = {
+        id: 'cuota',
+        prestamoId: 'credito',
+        monto: new Prisma.Decimal(2000),
+        montoPagado: new Prisma.Decimal(2000),
+      };
+      return {
+        $queryRaw: jest.fn(),
+        pago: {
+          findUnique: jest.fn().mockResolvedValue(pago),
+          delete: jest.fn(),
+        },
+        prestamo: {
+          findUnique: jest.fn().mockResolvedValue({
+            saldoPendiente: new Prisma.Decimal(3000),
+            totalPagado: 2000,
+            capitalPagado: 2000,
+            interesPagado: 0,
+            interesMoraPagado: 0,
+            estado: EstadoPrestamo.ACTIVO,
+          }),
+          update: jest.fn(),
+        },
+        cuota: {
+          fields: { montoPagado: 0 },
+          findUnique: jest.fn().mockResolvedValue(cuota),
+          count: jest.fn().mockResolvedValue(0),
+          update: jest.fn(),
+        },
+        detallePago: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              cuotaId: 'cuota',
+              monto: 1000,
+              montoCapital: 1000,
+              montoInteres: 0,
+              montoInteresMora: 0,
+            },
+          ]),
+          findFirst: jest.fn().mockResolvedValue(null),
+          deleteMany: jest.fn(),
+        },
+        transaccion: {
+          findFirst: jest.fn().mockResolvedValue(
+            soporte
+              ? {
+                  cajaId: 'oficina',
+                  monto: new Prisma.Decimal(1000),
+                  tipo: 'INGRESO',
+                }
+              : null,
+          ),
+          create: jest.fn(),
+        },
+        journalEntry: { findFirst: jest.fn().mockResolvedValue(null) },
+        reversionPago: {
+          create: jest.fn().mockResolvedValue({
+            revertidoEn: new Date('2026-12-11T15:00:00Z'),
+          }),
+        },
+        registroAuditoria: { create: jest.fn() },
+        recibo: { deleteMany: jest.fn() },
+        multimedia: { deleteMany: jest.fn() },
+      };
+    }
+
+    it('rechaza un reverso sin asiento ni movimiento original sin cambiar el crédito', async () => {
+      const tx = prepararReversa(false);
+      await createModule({
+        $transaction: (cb: (t: typeof tx) => unknown) => cb(tx),
+      });
+      await expect(service.revertPaymentForRepair(solicitud)).rejects.toThrow(
+        'soporte contable',
+      );
+      expect(tx.prestamo.update).not.toHaveBeenCalled();
+      expect(tx.cuota.update).not.toHaveBeenCalled();
+      expect(tx.pago.delete).not.toHaveBeenCalled();
+    });
+
+    it('lee los acumulados con el préstamo bloqueado y deja aplicado el otro pago', async () => {
+      const tx = prepararReversa(true);
+      await createModule({
+        $transaction: (cb: (t: typeof tx) => unknown) => cb(tx),
+      });
+      await service.revertPaymentForRepair(solicitud);
+      expect(tx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(
+        tx.prestamo.findUnique.mock.invocationCallOrder[0],
+      );
+      expect(tx.prestamo.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            totalPagado: 1000,
+            capitalPagado: 1000,
+            saldoPendiente: new Prisma.Decimal(4000),
+          }),
+        }),
+      );
+      expect(mockLedgerService.aplicarDeltaCajaSeguro).toHaveBeenCalledWith(
+        tx,
+        'oficina',
+        -1000,
+      );
+      expect(tx.reversionPago.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          pagoId: 'pago',
+          creadoPorId: 'admin',
+          motivo: solicitud.motivo,
+          monto: 1000,
+          saldoRestaurado: new Prisma.Decimal(4000),
+        }),
+      });
+      expect(tx.pago.delete).not.toHaveBeenCalled();
+      expect(tx.detallePago.deleteMany).not.toHaveBeenCalled();
+      expect(tx.recibo.deleteMany).not.toHaveBeenCalled();
+      expect(tx.multimedia.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('un reintento devuelve el mismo resultado sin volver a tocar cuotas ni caja', async () => {
+      const tx = prepararReversa(true);
+      tx.pago.findUnique.mockResolvedValueOnce({
+        id: 'pago',
+        prestamoId: 'credito',
+        numeroPago: 'PAG-1',
+        montoTotal: 1000,
+        cobradorId: 'admin',
+        reversion: { monto: 1000, saldoRestaurado: 4000, cuotasAfectadas: 1 },
+      });
+      await createModule({
+        $transaction: (cb: (t: typeof tx) => unknown) => cb(tx),
+      });
+      await expect(
+        service.revertPaymentForRepair(solicitud),
+      ).resolves.toMatchObject({
+        pagoId: 'pago',
+        montoReversado: 1000,
+        saldoPrestamo: 4000,
+        cuotasAfectadas: 1,
+      });
+      expect(tx.prestamo.update).not.toHaveBeenCalled();
+      expect(tx.reversionPago.create).not.toHaveBeenCalled();
+      expect(mockLedgerService.aplicarDeltaCajaSeguro).not.toHaveBeenCalled();
+    });
+
+    it('identifica el abono posterior por el orden confirmado, no por la hora del pago', async () => {
+      const tx = prepararReversa(true);
+      tx.pago.findUnique.mockResolvedValueOnce({
+        id: 'pago',
+        prestamoId: 'credito',
+        numeroPago: 'PAG-1',
+        versionAplicacion: 7,
+      });
+      tx.detallePago.findFirst.mockResolvedValueOnce({ pagoId: 'abono-8' });
+      await createModule({
+        $transaction: (cb: (t: typeof tx) => unknown) => cb(tx),
+      });
+      await expect(service.revertPaymentForRepair(solicitud)).rejects.toThrow(
+        'Revierta primero el abono posterior',
+      );
+      expect(tx.detallePago.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            pago: {
+              id: { not: 'pago' },
+              reversion: null,
+              versionAplicacion: { gt: 7 },
+            },
+          }),
+        }),
+      );
+      expect(tx.cuota.update).not.toHaveBeenCalled();
+      expect(mockLedgerService.aplicarDeltaCajaSeguro).not.toHaveBeenCalled();
+    });
   });
 
   describe('isDomingoBogota', () => {
@@ -811,9 +1010,7 @@ describe('PaymentsService', () => {
         prestamoId: 'prestamo-1',
         cobradorId: 'cobrador-1',
         montoTotal: 63333,
-        tipoRegistro: 'PAGO',
-        cuotaNumeroEsperada: 10,
-        montoCuotaEsperado: 63333,
+        tipoRegistro: 'ABONO',
       });
 
       expect(pagoRegistrado(resultado).descomposicion.prestamoQuedaPagado).toBe(
@@ -911,6 +1108,7 @@ describe('PaymentsService', () => {
           where: {
             prestamoId: 'prestamo-1',
             cobradorId: 'cobrador-propio',
+            reversion: null,
           },
         }),
       );
@@ -918,6 +1116,7 @@ describe('PaymentsService', () => {
         where: {
           prestamoId: 'prestamo-1',
           cobradorId: 'cobrador-propio',
+          reversion: null,
         },
       });
     });
@@ -1106,7 +1305,7 @@ describe('PaymentsService', () => {
       expect(mockLedgerService.registrarPago).toHaveBeenCalledWith(
         expect.objectContaining({
           createdBy: 'admin-1',
-          cajaRutaId: 'caja-1',
+          cajaReceptora: expect.objectContaining({ id: 'caja-1' }),
         }),
         expect.anything(),
       );
@@ -1149,17 +1348,33 @@ describe('PaymentsService', () => {
         { id: 'coord-1', rol: RolUsuario.COORDINADOR },
       );
 
-      for (const buscar of [prisma.asignacionRuta.findFirst, prisma._txMock.asignacionRuta.findFirst]) {
-        expect(buscar).toHaveBeenCalledWith(expect.objectContaining({
-          where: expect.objectContaining({ rutaId: 'ruta-1', clienteId: 'cliente-1', activa: true }),
-        }));
+      for (const buscar of [
+        prisma.asignacionRuta.findFirst,
+        prisma._txMock.asignacionRuta.findFirst,
+      ]) {
+        expect(buscar).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({
+              rutaId: 'ruta-1',
+              clienteId: 'cliente-1',
+              activa: true,
+            }),
+          }),
+        );
       }
-      expect(prisma._txMock.caja.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-        where: expect.objectContaining({ codigo: 'CAJA-OFICINA' }),
-      }));
-      expect(prisma._txMock.pago.create).toHaveBeenCalledWith(expect.objectContaining({
-        data: expect.objectContaining({ origenGestion: 'OFICINA', rutaId: 'ruta-1' }),
-      }));
+      expect(prisma._txMock.caja.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ codigo: 'CAJA-OFICINA' }),
+        }),
+      );
+      expect(prisma._txMock.pago.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            origenGestion: 'OFICINA',
+            rutaId: 'ruta-1',
+          }),
+        }),
+      );
     });
 
     it('permite el cobro de oficina sin ruta explícita con una asignación activa', async () => {
@@ -1178,11 +1393,16 @@ describe('PaymentsService', () => {
       );
 
       expect(prisma._txMock.asignacionRuta.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { clienteId: 'cliente-1', activa: true } }),
+        expect.objectContaining({
+          where: { clienteId: 'cliente-1', activa: true },
+        }),
       );
       expect(prisma._txMock.pago.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({ origenGestion: 'OFICINA', rutaId: 'ruta-1' }),
+          data: expect.objectContaining({
+            origenGestion: 'OFICINA',
+            rutaId: 'ruta-1',
+          }),
         }),
       );
     });
@@ -1361,16 +1581,31 @@ describe('PaymentsService', () => {
       );
     });
 
-    it('si no lo mandan queda sin valor, no como PAGO', async () => {
-      // Poner PAGO por omision etiquetaria como pago lo que en realidad no se sabe.
+    it('cuando no se envía tipoRegistro se asume PAGO ordinario', async () => {
+      // PAGO es la modalidad por defecto: el pago ordinario debe corresponder
+      // exactamente al importe exigible. Para otros importes hay que enviar
+      // tipoRegistro: 'ABONO' (regla de la sección 5 del pliego).
       await service.create({
         prestamoId: 'prestamo-1',
         cobradorId: 'cobrador-1',
-        montoTotal: 10_000,
+        montoTotal: 110000,
       });
 
       const [argumento] = prisma._txMock.pago.create.mock.calls.at(-1);
-      expect(argumento.data.tipoRegistro).toBeUndefined();
+      expect(argumento.data.tipoRegistro).toBe('PAGO');
+    });
+
+    it('rechaza un PAGO directo aunque se omita el tipo o se envíe el monto esperado alterado', async () => {
+      await expect(
+        service.create({
+          prestamoId: 'prestamo-1',
+          cobradorId: 'cobrador-1',
+          cuotaId: 'cuota-1',
+          montoTotal: 30_000,
+          montoCuotaEsperado: 30_000,
+        }),
+      ).rejects.toThrow(/exactamente/);
+      expect(prisma._txMock.pago.create).not.toHaveBeenCalled();
     });
 
     it('rechaza abonos menores a 1000 pesos', async () => {
@@ -1494,9 +1729,8 @@ describe('PaymentsService', () => {
           prestamoId: 'prestamo-1',
           cobradorId: 'cobrador-1',
           montoTotal: 92000,
-          tipoRegistro: 'PAGO',
+          tipoRegistro: 'ABONO',
           cuotaNumeroEsperada: 1,
-          montoCuotaEsperado: 92000,
         }),
       ).resolves.toBeDefined();
 
@@ -1591,9 +1825,17 @@ describe('PaymentsService', () => {
 
       jest.clearAllMocks();
       prisma.pago.findFirst.mockResolvedValue(null);
+      prisma.prestamo.findFirst.mockResolvedValue(PRESTAMO_ACTIVO);
+      prisma._txMock.prestamo.findFirst.mockResolvedValue(PRESTAMO_ACTIVO);
       prisma._txMock.pago.create.mockResolvedValue(PAGO_CREADO);
 
-      await service.create({ ...DTO, montoTotal: 120000 });
+      // 120.000 no coincide con el exigible (110.000): es un abono, no un
+      // pago ordinario. La llave sigue derivando del contenido.
+      await service.create({
+        ...DTO,
+        montoTotal: 120000,
+        tipoRegistro: 'ABONO',
+      });
       const otraLlave = prisma._txMock.pago.create.mock.calls[0][0].data
         .idempotencyKey as string;
 

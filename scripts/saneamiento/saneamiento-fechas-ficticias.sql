@@ -1,0 +1,108 @@
+-- ============================================================
+-- SANEAMIENTO — fechas de pago ficticias (version corregida)
+-- Base: produccion_sanidad (copia nueva del dump 2026-12-11,
+--        migraciones aplicadas, SIN la correccion de Jesus Yair)
+--
+-- Correcciones respecto a la version anterior:
+--   1. NOT EXISTS explicito sobre detalles_pago: ninguna cuota con
+--      aplicacion de pago real se toca (hoy da 0, pero queda
+--      protegido si el dato cambia).
+--   2. Eliminado el LEFT JOIN dentro del FROM del UPDATE que
+--      referenciaba el alias objetivo c (ilegal en Postgres).
+--      La exclusion de la ultima cuota abonada ahora es NOT EXISTS.
+--   3. Transaccional, idempotente, con tabla de respaldo previa,
+--      fila de auditoria y script de reversion.
+--
+-- Regla de identificacion (verificada contra git 0cad8b0 y el
+-- importador anterior): el avance historico estampaba
+-- fechaPago = fechaVencimiento en cada cuota cubierta; solo la
+-- ultima abonada recibia la fecha real del ultimo pago.
+--   FICTICIA = cuota historica, montoPagado > 0,
+--              fechaPago::date = fechaVencimiento::date,
+--              NO es la ultima cuota abonada de su credito,
+--              NO tiene DetallePago.
+--   AMBIGUA  = ultima cuota abonada de cada credito (12 creditos
+--              EFECTIVO): puede ser fecha real legitima; se
+--              contrastan contra el Excel antes de decidir.
+--
+-- USO EN PRODUCCION (Neon): este archivo se verifico sobre la copia
+-- produccion_sanidad. Antes de ejecutarlo en produccion:
+--   1. Respaldar con pg_dump y restaurar en local; correrlo primero
+--      ahi y comparar conteos (esperado ~1.527 filas, no 1.523: la
+--      copia ya tenia un calendario corregido).
+--   2. Renombrar la tabla de respaldo
+--      respaldo_fechas_pago_sanidad_20261212 por una con la fecha de
+--      la corrida de produccion (aparece en los pasos 0, 1 y en la
+--      seccion de reversion del final del archivo).
+--   3. Ejecutar solo con autorizacion; el orden es ANTES de la
+--      correccion de calendarios quincenales.
+-- ============================================================
+
+BEGIN;
+
+-- ============ 0. RESPALDO de las filas afectadas ============
+CREATE TABLE IF NOT EXISTS respaldo_fechas_pago_sanidad_20261212 AS
+SELECT c.id AS cuota_id, c."prestamoId", c."numeroCuota",
+       c."fechaPago" AS fecha_pago_anterior,
+       c."fechaVencimiento" AS fecha_vencimiento,
+       c."montoPagado", c.estado,
+       now() AS saneado_en
+FROM cuotas c
+JOIN "Prestamo" p ON p.id = c."prestamoId"
+WHERE false;  -- estructura; las filas se insertan en el paso 1
+
+-- ============ 1. RESPALDO de las filas afectadas ============
+WITH ultima AS (
+  SELECT DISTINCT ON (c."prestamoId") c."prestamoId", c.id AS ultima_id
+  FROM cuotas c JOIN "Prestamo" p ON p.id = c."prestamoId"
+  WHERE p."cargaHistoricaEn" IS NOT NULL AND c."montoPagado" > 0
+  ORDER BY c."prestamoId", c."numeroCuota" DESC
+), objetivo AS MATERIALIZED (
+  SELECT c.id, c."fechaPago" AS anterior
+  FROM cuotas c JOIN "Prestamo" p ON p.id = c."prestamoId"
+  WHERE p."cargaHistoricaEn" IS NOT NULL AND c."montoPagado" > 0
+    AND c."fechaPago"::date = c."fechaVencimiento"::date
+    AND NOT EXISTS (SELECT 1 FROM ultima u WHERE u.ultima_id = c.id)
+    AND NOT EXISTS (SELECT 1 FROM detalles_pago d WHERE d."cuotaId" = c.id)
+  FOR UPDATE OF c
+), modificadas AS (
+  UPDATE cuotas c SET "fechaPago" = NULL, "actualizadoEn" = now()
+  FROM objetivo o WHERE o.id = c.id AND c."fechaPago" = o.anterior
+  RETURNING c.id, c."prestamoId", c."numeroCuota", o.anterior, c."fechaVencimiento", c."montoPagado", c.estado
+), respaldadas AS (
+  INSERT INTO respaldo_fechas_pago_sanidad_20261212
+    (cuota_id, "prestamoId", "numeroCuota", fecha_pago_anterior, fecha_vencimiento, "montoPagado", estado, saneado_en)
+  SELECT m.*, now() FROM modificadas m RETURNING cuota_id
+)
+INSERT INTO registros_auditoria
+  (id, "usuarioId", "rolUsuario", accion, entidad, "entidadId", "valoresAnteriores", "valoresNuevos", cambios, "creadoEn")
+SELECT gen_random_uuid(), NULL, NULL, 'SANEAMIENTO_FECHAS_PAGO_FICTICIAS', 'Cuota', 'Lote',
+       jsonb_build_object('filas', count(*), 'tabla_respaldo', 'respaldo_fechas_pago_sanidad_20261212'),
+       jsonb_build_object('fechaPago', NULL),
+       jsonb_build_object('motivo', 'Fechas de pago artificiales del importador anterior'), now()
+FROM respaldadas HAVING count(*) > 0;
+
+-- ============ 4. VERIFICACION (debe devolver 0) ============
+WITH ultima AS (
+  SELECT DISTINCT ON (c."prestamoId") c."prestamoId", c.id AS ultima_id
+  FROM cuotas c
+  JOIN "Prestamo" p ON p.id = c."prestamoId"
+  WHERE p."cargaHistoricaEn" IS NOT NULL AND c."montoPagado" > 0
+  ORDER BY c."prestamoId", c."numeroCuota" DESC
+)
+SELECT COUNT(*) AS pendientes
+FROM cuotas c
+JOIN "Prestamo" p ON p.id = c."prestamoId"
+WHERE p."cargaHistoricaEn" IS NOT NULL
+  AND c."montoPagado" > 0
+  AND c."fechaPago" IS NOT NULL
+  AND c."fechaPago"::date = c."fechaVencimiento"::date
+  AND NOT EXISTS (SELECT 1 FROM ultima u WHERE u.ultima_id = c.id)
+  AND NOT EXISTS (SELECT 1 FROM detalles_pago d WHERE d."cuotaId" = c.id);
+
+COMMIT;
+
+-- ============ 4. REVERSIÓN (si fuera necesario) ============
+-- El script de reversión vive en reversion-fechas-ficticias.sql (mismo
+-- directorio): restaura fechaPago desde el respaldo sin pisar fechas
+-- registradas después y deja su propio evento de auditoría.

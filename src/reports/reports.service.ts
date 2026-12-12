@@ -5,6 +5,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
 import { EstadoAprobacion, RolUsuario, Prisma } from '@prisma/client';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import {
@@ -30,12 +31,19 @@ import {
   RoutePerformanceDetail,
 } from './dto/responses-routes.dto';
 import {
+  computeEficienciaRecaudo,
+  computeMetaRecaudoPeriodo,
+  type CuotaParaMetaRecaudo,
+  type PeriodoDeMeta,
+} from './meta-recaudo';
+import {
   TimeFilterPeriod,
   calculateDateRange,
   getBogotaDayKey,
   getBogotaStartEndOfDay,
   getBogotaStartEndOfDayFromKey,
 } from '../utils/date-utils';
+import { calcularDiasMoraOperativos } from '../loans/mora.service';
 import { RoutesService } from '../routes/routes.service';
 import {
   generarExcelMora,
@@ -74,6 +82,7 @@ export class ReportsService {
     const ingresosResult = await this.prisma.pago.aggregate({
       _sum: { montoTotal: true },
       where: {
+        reversion: null,
         fechaPago: {
           gte: startDate,
           lte: end,
@@ -116,6 +125,7 @@ export class ReportsService {
 
     const pagos = await this.prisma.pago.findMany({
       where: {
+        reversion: null,
         fechaPago: { gte: startOfYear, lte: endOfYear },
         /*
          * Excluir los de cierre pendiente SIN perder los de siempre.
@@ -264,29 +274,6 @@ export class ReportsService {
 
     const { startDate: hoyInicioBogota } = getBogotaStartEndOfDay(new Date());
     const hoyKeyBogota = getBogotaDayKey(new Date());
-
-    const diasMoraDiarioExcluyendoDomingos = (
-      startKey: string,
-      endKey: string,
-    ): number => {
-      // Cuenta los días transcurridos DESPUÉS del vencimiento hasta hoy inclusive,
-      // excluyendo domingos (no se cobra).
-      //
-      // Importante: usamos llaves YYYY-MM-DD (UTC key para vencimientos + hoyKeyBogota)
-      // y construimos fechas en Bogotá al mediodía para evitar desfases por zona horaria.
-      if (!startKey || !endKey) return 0;
-      const cur = new Date(`${startKey}T12:00:00-05:00`);
-      const endD = new Date(`${endKey}T12:00:00-05:00`);
-      if (isNaN(cur.getTime()) || isNaN(endD.getTime())) return 0;
-
-      let count = 0;
-      cur.setDate(cur.getDate() + 1);
-      while (cur.getTime() <= endD.getTime()) {
-        if (cur.getDay() !== 0) count++;
-        cur.setDate(cur.getDate() + 1);
-      }
-      return count;
-    };
 
     const utcDateKey = (d: Date): string => {
       const y = d.getUTCFullYear();
@@ -454,6 +441,7 @@ export class ReportsService {
           },
         },
         pagos: {
+          where: { reversion: null },
           orderBy: {
             fechaPago: 'desc',
           },
@@ -507,34 +495,20 @@ export class ReportsService {
           null as null | { cuota: CuotaVencida; eff: Date },
         );
 
-        const cuotaMasAntiguaKey = cuotaMasAntigua?.eff
-          ? utcDateKey(cuotaMasAntigua.eff)
-          : '';
-
-        const diasMora = (() => {
-          if (!cuotaMasAntiguaKey) return 0;
-          const frecuencia = String(
-            prestamo?.frecuenciaPago || '',
-          ).toUpperCase();
-          if (frecuencia === 'DIARIO') {
-            return diasMoraDiarioExcluyendoDomingos(
-              cuotaMasAntiguaKey,
-              hoyKeyBogota || '',
-            );
-          }
-          // Para frecuencias NO diarias, usamos llaves YYYY-MM-DD y fechas a mediodía Bogotá
-          // para evitar desfases por hora/zona (UTC vs Bogotá) que pueden dar 0d aunque
-          // la cuota ya esté vencida por llave.
-          const parseKeyToBogotaMidday = (key: string) =>
-            new Date(`${key}T12:00:00-05:00`);
-          const start = parseKeyToBogotaMidday(cuotaMasAntiguaKey);
-          const end = parseKeyToBogotaMidday(hoyKeyBogota || '');
-          if (isNaN(start.getTime()) || isNaN(end.getTime())) return 0;
-          const diff = Math.floor(
-            (end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24),
-          );
-          return diff > 0 ? diff : 0;
-        })();
+        /*
+         * Los días de mora salen de `calcularDiasMoraOperativos`, la MISMA
+         * función que usa el proceso de mora, la situación financiera del
+         * cliente y el listado de clientes. Antes este reporte tenía aquí su
+         * propia cuenta —clave UTC del vencimiento y fechas a mediodía Bogotá—
+         * y podía dar un día más que el resto del sistema para la misma cuota.
+         */
+        const diasMora = cuotaMasAntigua
+          ? calcularDiasMoraOperativos(
+              cuotaMasAntigua.eff,
+              new Date(),
+              prestamo?.frecuenciaPago,
+            )
+          : 0;
 
         // Calcular monto de mora (suma de intereses de mora de cuotas vencidas)
         const montoMora = cuotasVencidas.reduce(
@@ -935,27 +909,31 @@ export class ReportsService {
       tipoAprobacion = TipoAprobacion.BAJA_POR_PERDIDA;
     }
 
-    const aprobacion = await this.prisma.aprobacion.create({
-      data: {
-        tipoAprobacion,
-        referenciaId: decisionDto.prestamoId,
-        tablaReferencia: 'Prestamo',
-        solicitadoPorId: usuarioId,
-        datosSolicitud: {
-          decision: decisionDto.decision,
-          montoInteres: decisionDto.montoInteres || 0,
-          comentarios: decisionDto.comentarios,
-          nuevaFechaVencimiento: decisionDto.nuevaFechaVencimiento,
-          prestamoId: decisionDto.prestamoId,
-          cuotaId,
-          fechaVencimientoOriginal: prestamo.fechaFin,
-          clienteNombre: `${prestamo.cliente.nombres} ${prestamo.cliente.apellidos}`,
-          saldoPendiente: prestamo.saldoPendiente.toNumber(),
-          numeroPrestamo: prestamo.numeroPrestamo,
-          diasGracia: decisionDto.diasGracia,
+    const aprobacion = await this.prisma.$transaction(async (tx) => {
+      const creada = await tx.aprobacion.create({
+        data: {
+          tipoAprobacion,
+          referenciaId: decisionDto.prestamoId,
+          tablaReferencia: 'Prestamo',
+          solicitadoPorId: usuarioId,
+          datosSolicitud: {
+            decision: decisionDto.decision,
+            montoInteres: decisionDto.montoInteres || 0,
+            comentarios: decisionDto.comentarios,
+            nuevaFechaVencimiento: decisionDto.nuevaFechaVencimiento,
+            prestamoId: decisionDto.prestamoId,
+            cuotaId,
+            fechaVencimientoOriginal: prestamo.fechaFin,
+            clienteNombre: `${prestamo.cliente.nombres} ${prestamo.cliente.apellidos}`,
+            saldoPendiente: prestamo.saldoPendiente.toNumber(),
+            numeroPrestamo: prestamo.numeroPrestamo,
+            diasGracia: decisionDto.diasGracia,
+          },
+          montoSolicitud: decisionDto.montoInteres || 0,
         },
-        montoSolicitud: decisionDto.montoInteres || 0,
-      },
+      });
+      await auditarSolicitudAprobacion(tx, creada);
+      return creada;
     });
 
     let nombreUsuario = 'Usuario';
@@ -1278,6 +1256,7 @@ export class ReportsService {
     const [pagos, cuotas, novedades] = await Promise.all([
       this.prisma.pago.findMany({
         where: {
+          reversion: null,
           prestamo: { rutaId: { in: routeIds } },
           fechaPago: {
             gte: dateRange.startDate,
@@ -1289,37 +1268,59 @@ export class ReportsService {
           prestamo: { select: { rutaId: true } },
         },
       }),
+      // Las cuotas candidatas a la meta del periodo. El filtro es un
+      // SUPERCONJUNTO de lo que la regla necesita: decide
+      // `computeMetaRecaudoPeriodo`, no el SQL.
+      //
+      // Dos cosas cambian respecto del filtro anterior. `PRORROGADA` entra en
+      // la lista de estados que siguen debiendo: antes no estaba, asi que una
+      // cuota prorrogada que vencio antes del periodo desaparecia de la meta.
+      // Y se mira tambien `fechaVencimientoProrroga`, porque la fecha que
+      // decide el periodo es la EFECTIVA.
+      //
+      // Una cuota PAGADA cobrada ANTES del periodo no entra: aporta cero. Una
+      // PAGADA sin `fechaPago` tampoco, y eso es una decision: no se sabe
+      // cuando se cobro, y se trata como cobrada en el pasado, igual que antes.
       this.prisma.cuota.findMany({
         where: {
           prestamo: {
             rutaId: { in: routeIds },
             estado: { in: ['ACTIVO', 'EN_MORA'] },
           },
-          OR: [
+          AND: [
             {
-              fechaVencimiento: {
-                gte: dateRange.startDate,
-                lte: dateRange.endDate,
-              },
+              OR: [
+                { fechaVencimiento: { lte: dateRange.endDate } },
+                { fechaVencimientoProrroga: { lte: dateRange.endDate } },
+              ],
             },
             {
-              estado: { in: ['PENDIENTE', 'PARCIAL', 'VENCIDA'] },
-              fechaVencimiento: { lt: dateRange.startDate },
-            },
-            {
-              estado: 'PAGADA',
-              fechaVencimiento: { lt: dateRange.startDate },
-              fechaPago: {
-                gte: dateRange.startDate,
-                lte: dateRange.endDate,
-              },
+              OR: [
+                {
+                  estado: {
+                    in: ['PENDIENTE', 'PARCIAL', 'VENCIDA', 'PRORROGADA'],
+                  },
+                },
+                {
+                  estado: 'PAGADA',
+                  fechaPago: {
+                    gte: dateRange.startDate,
+                    lte: dateRange.endDate,
+                  },
+                },
+              ],
             },
           ],
         },
         select: {
+          id: true,
+          estado: true,
           monto: true,
-          montoInteresMora: true,
-          prestamo: { select: { rutaId: true } },
+          montoPagado: true,
+          fechaPago: true,
+          fechaVencimiento: true,
+          fechaVencimientoProrroga: true,
+          prestamo: { select: { rutaId: true, cargaHistoricaEn: true } },
         },
       }),
       this.cargarNovedadesPorRuta(
@@ -1339,13 +1340,65 @@ export class ReportsService {
       );
     }
 
-    const metaPorRuta = new Map<string, number>();
+    // Lo ya aplicado a estas cuotas ANTES de que empezara el periodo, pago a
+    // pago. Se piden solo los detalles anteriores al inicio, que es lo unico
+    // que la regla usa, y solo de las cuotas que tienen algo cobrado: los
+    // detalles posteriores aportarian cero y traerlos solo gasta memoria.
+    const cuotasConAlgoCobrado = cuotas
+      .filter((cuota) => Number(cuota.montoPagado || 0) > 0)
+      .map((cuota) => cuota.id);
+    const aplicacionesPorCuota = new Map<
+      string,
+      Array<{ fecha: Date; monto: number }>
+    >();
+    if (cuotasConAlgoCobrado.length > 0) {
+      const detalles = await this.prisma.detallePago.findMany({
+        where: {
+          cuotaId: { in: cuotasConAlgoCobrado },
+          pago: { fechaPago: { lt: dateRange.startDate }, reversion: null },
+        },
+        select: {
+          cuotaId: true,
+          monto: true,
+          pago: { select: { fechaPago: true } },
+        },
+      });
+      for (const detalle of detalles) {
+        const lista = aplicacionesPorCuota.get(detalle.cuotaId) || [];
+        lista.push({
+          fecha: detalle.pago.fechaPago,
+          monto: Number(detalle.monto || 0),
+        });
+        aplicacionesPorCuota.set(detalle.cuotaId, lista);
+      }
+    }
+
+    // La meta de cada ruta, con la definicion canonica. El periodo va en claves
+    // de dia de Bogota: comparar fechas en UTC corre el dia de noche.
+    const periodo: PeriodoDeMeta = {
+      inicio: getBogotaDayKey(dateRange.startDate),
+      fin: getBogotaDayKey(dateRange.endDate),
+    };
+    const cuotasPorRuta = new Map<string, CuotaParaMetaRecaudo[]>();
     for (const cuota of cuotas) {
       const rutaIdCuota = cuota.prestamo.rutaId;
       if (!rutaIdCuota) continue;
-      const monto =
-        Number(cuota.monto || 0) + Number(cuota.montoInteresMora || 0);
-      metaPorRuta.set(rutaIdCuota, (metaPorRuta.get(rutaIdCuota) || 0) + monto);
+      const lista = cuotasPorRuta.get(rutaIdCuota) || [];
+      lista.push({
+        estado: cuota.estado,
+        monto: cuota.monto,
+        montoPagado: cuota.montoPagado,
+        fechaPago: cuota.fechaPago,
+        fechaVencimiento: cuota.fechaVencimiento,
+        fechaVencimientoProrroga: cuota.fechaVencimientoProrroga,
+        cargaHistoricaEn: cuota.prestamo.cargaHistoricaEn,
+        aplicaciones: aplicacionesPorCuota.get(cuota.id) || [],
+      });
+      cuotasPorRuta.set(rutaIdCuota, lista);
+    }
+    const metaPorRuta = new Map<string, number>();
+    for (const [rutaIdCuota, lista] of cuotasPorRuta) {
+      metaPorRuta.set(rutaIdCuota, computeMetaRecaudoPeriodo(lista, periodo));
     }
 
     const routePerformance: RoutePerformanceDetail[] = routes.map((route) => {
@@ -1353,8 +1406,9 @@ export class ReportsService {
       const target = metaPorRuta.get(route.id) || 0;
       const prestamosNuevos = novedades.prestamosPorRuta.get(route.id);
 
-      const efficiency =
-        target > 0 ? Math.round((collected / target) * 100) : 0;
+      // `null` con meta cero, no 0 %: no habia nada que cobrar, que es lo
+      // contrario de «no recaudo nada». Y sin recortar al 100 %.
+      const efficiency = computeEficienciaRecaudo(collected, target);
 
       return {
         id: route.id,
@@ -1387,18 +1441,21 @@ export class ReportsService {
       0,
     );
 
-    const porcentajeGlobal =
-      totalMeta > 0 ? Math.round((totalRecaudo / totalMeta) * 100) : 0;
+    const porcentajeGlobal = computeEficienciaRecaudo(totalRecaudo, totalMeta);
 
     const totalAfiliaciones = novedades.clientesUnicos;
 
+    // El promedio solo entre las rutas donde la eficiencia es aplicable. Antes
+    // un `|| 0` metia un cero por cada ruta sin nada que cobrar y hundia el
+    // promedio de las que si cobraron.
+    const eficienciasAplicables = routePerformance
+      .map((r) => r.eficiencia)
+      .filter((e): e is number => typeof e === 'number');
     const efectividadPromedio =
-      routePerformance.length > 0
-        ? Math.round(
-            routePerformance.reduce((sum, r) => sum + (r.eficiencia || 0), 0) /
-              routePerformance.length,
-          )
-        : 0;
+      eficienciasAplicables.length > 0
+        ? eficienciasAplicables.reduce((suma, e) => suma + e, 0) /
+          eficienciasAplicables.length
+        : null;
 
     return {
       totalRecaudo,
@@ -1499,6 +1556,7 @@ export class ReportsService {
     const clientIds = assignments.map((a) => a.cliente.id);
     const payments = await this.prisma.pago.findMany({
       where: {
+        reversion: null,
         clienteId: { in: clientIds },
         fechaPago: {
           gte: dateRange.startDate,
@@ -1518,7 +1576,10 @@ export class ReportsService {
       },
     });
 
-    const porDia = new Map<string, { dia: string; cantidad: number; total: number }>();
+    const porDia = new Map<
+      string,
+      { dia: string; cantidad: number; total: number }
+    >();
     let totalCollected = 0;
     for (const pago of payments) {
       const importe = Number(pago.montoTotal);
@@ -1530,7 +1591,9 @@ export class ReportsService {
       totalCollected += importe;
     }
     const paymentCount = payments.length;
-    const paymentsByDay = [...porDia.values()].sort((a, b) => a.dia.localeCompare(b.dia));
+    const paymentsByDay = [...porDia.values()].sort((a, b) =>
+      a.dia.localeCompare(b.dia),
+    );
 
     return {
       ruta: {
@@ -1596,7 +1659,9 @@ export class ReportsService {
         cobrador: r.cobrador || '',
         meta: Number(r.meta || 0),
         recaudado: Number(r.recaudado || 0),
-        eficiencia: Number(r.eficiencia || 0),
+        // Sin `|| 0`: la exportacion escribe «Sin meta» donde la pantalla
+        // dice «Sin meta», y no un 0 % que se lee como «no recaudo nada».
+        eficiencia: r.eficiencia,
         nuevosPrestamos: Number(r.nuevosPrestamos || 0),
         nuevosClientes: Number(r.nuevosClientes || 0),
       }),
@@ -1605,10 +1670,10 @@ export class ReportsService {
     const resumen: OperativoResumen = {
       totalRecaudo: Number(reportData.totalRecaudo || 0),
       totalMeta: Number(reportData.totalMeta || 0),
-      porcentajeGlobal: Number(reportData.porcentajeGlobal || 0),
+      porcentajeGlobal: reportData.porcentajeGlobal,
       totalPrestamosNuevos: Number(reportData.totalPrestamosNuevos || 0),
       totalAfiliaciones: Number(reportData.totalAfiliaciones || 0),
-      efectividadPromedio: Number(reportData.efectividadPromedio || 0),
+      efectividadPromedio: reportData.efectividadPromedio,
       periodo: String(reportData.periodo || filters.period || ''),
       fechaInicio: String(reportData.fechaInicio || filters.startDate || ''),
       fechaFin: String(reportData.fechaFin || filters.endDate || ''),

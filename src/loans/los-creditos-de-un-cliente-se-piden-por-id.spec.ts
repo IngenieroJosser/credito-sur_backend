@@ -37,6 +37,7 @@ import { comoPrisma, type DobleDePrisma } from '../common/testing/dobles';
 type Where = {
   clienteId?: string;
   OR?: unknown[];
+  AND?: unknown[];
 };
 
 describe('getAllLoans filtra por cliente', () => {
@@ -174,6 +175,11 @@ describe('getAllLoans filtra por cliente', () => {
 
     const where = whereUsado(prisma);
     expect(where.clienteId).toBe('cliente-1');
-    expect(JSON.stringify(where.OR ?? [])).toContain('IMP-1032');
+    // La búsqueda multi-palabra ya no vive en `where.OR`: cada palabra es un
+    // grupo `OR` propio y los grupos se suman en `where.AND` (todas las
+    // palabras deben aparecer). Lo que esta prueba vigila es que el texto
+    // siga buscando DENTRO del filtro del cliente, no que la estructura sea
+    // la vieja.
+    expect(JSON.stringify(where.AND ?? [])).toContain('IMP-1032');
   });
 });

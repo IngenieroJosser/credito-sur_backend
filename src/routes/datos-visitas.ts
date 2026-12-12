@@ -2,7 +2,10 @@ import { Prisma, EstadoAprobacion, TipoAprobacion } from '@prisma/client';
 import type { TransaccionPrisma } from '../prisma/prisma.service';
 import { getBogotaStartEndOfDayFromKey } from '../utils/date-utils';
 import { objetoDeJson, textoDeJson } from '../common/json.util';
-import { leerCuotasResumidas, type ResumenCuotas } from './cuotas-resumen-listado';
+import {
+  leerCuotasResumidas,
+  type ResumenCuotas,
+} from './cuotas-resumen-listado';
 
 export interface OpcionesDatosVisitas {
   cuotasSoloParaElResumen?: boolean;
@@ -190,7 +193,9 @@ async function cargarAsignacionesPlanas(
     resumen &&
     prestamoIds.length > 0 &&
     new Set(
-      filas.filter((fila) => typeof fila.total === 'number').map((fila) => fila.prestamoId),
+      filas
+        .filter((fila) => typeof fila.total === 'number')
+        .map((fila) => fila.prestamoId),
     ).size === prestamoIds.length;
   if (filasCompletas) {
     for (const fila of filas) {
@@ -203,15 +208,15 @@ async function cargarAsignacionesPlanas(
         id ? [{ ...cuota, id }] : [],
       )
     : prestamos.length
-    ? await db.cuota.findMany({
-        where: {
-          prestamoId: { in: prestamoIds },
-          ...cuotasHastaLaFecha(fFin),
-        },
-        select: CUOTA_PARA_EL_RESUMEN,
-        orderBy: [{ fechaVencimiento: 'asc' }, { numeroCuota: 'asc' }],
-      })
-    : [];
+      ? await db.cuota.findMany({
+          where: {
+            prestamoId: { in: prestamoIds },
+            ...cuotasHastaLaFecha(fFin),
+          },
+          select: CUOTA_PARA_EL_RESUMEN,
+          orderBy: [{ fechaVencimiento: 'asc' }, { numeroCuota: 'asc' }],
+        })
+      : [];
 
   const cuotasPorPrestamo = new Map<string, (typeof cuotas)[number][]>();
   for (const c of cuotas) {
@@ -326,30 +331,52 @@ export async function cargarVisitas(
   const { startDate: fInicio, endDate: fFin } =
     getBogotaStartEndOfDayFromKey(fechaKey);
   const resumen: ResumenCuotas | undefined = opciones?.agregarCuotasEnPostgres
-    ? { totales: new Map(), vencido: new Map() } : undefined;
+    ? { totales: new Map(), vencido: new Map() }
+    : undefined;
   const cargarReprogramaciones = () =>
     db.aprobacion.findMany({
       where: {
         tipoAprobacion: TipoAprobacion.REPROGRAMACION_CUOTA,
         estado: { in: [EstadoAprobacion.PENDIENTE, EstadoAprobacion.APROBADO] },
         OR: [
-          { datosSolicitud: { path: ['fechaOperativaRuta'], equals: fechaKey } },
-          { datosSolicitud: { path: ['fechaGestionOriginal'], equals: fechaKey } },
+          {
+            datosSolicitud: { path: ['fechaOperativaRuta'], equals: fechaKey },
+          },
+          {
+            datosSolicitud: {
+              path: ['fechaGestionOriginal'],
+              equals: fechaKey,
+            },
+          },
         ],
       },
       orderBy: { creadoEn: 'desc' },
-      select: { id: true, referenciaId: true, estado: true, datosSolicitud: true, creadoEn: true },
+      select: {
+        id: true,
+        referenciaId: true,
+        estado: true,
+        datosSolicitud: true,
+        creadoEn: true,
+      },
     });
   const reprogramacionesPrecargadas = resumen ? cargarReprogramaciones() : null;
   const cargarPlanas = async () => {
     const reprogramaciones = await reprogramacionesPrecargadas;
-    const referencias = new Set((reprogramaciones ?? []).flatMap((revision) => {
-      const datos = objetoDeJson(revision.datosSolicitud);
-      if (textoDeJson(datos.prestamoId)?.trim()) return [];
-      const cuota = (textoDeJson(datos.cuotaId) || revision.referenciaId || '').trim();
-      return cuota ? [cuota] : [];
-    }));
-    return cargarAsignacionesPlanas(db, ids, fInicio, fFin, resumen, [...referencias]);
+    const referencias = new Set(
+      (reprogramaciones ?? []).flatMap((revision) => {
+        const datos = objetoDeJson(revision.datosSolicitud);
+        if (textoDeJson(datos.prestamoId)?.trim()) return [];
+        const cuota = (
+          textoDeJson(datos.cuotaId) ||
+          revision.referenciaId ||
+          ''
+        ).trim();
+        return cuota ? [cuota] : [];
+      }),
+    );
+    return cargarAsignacionesPlanas(db, ids, fInicio, fFin, resumen, [
+      ...referencias,
+    ]);
   };
   const [jornadas, pagos, historial, asignaciones, registros, gastos] =
     await Promise.all([
@@ -365,6 +392,7 @@ export async function cargarVisitas(
       }),
       db.pago.findMany({
         where: {
+          reversion: null,
           prestamo: { rutaId: { in: ids } },
           OR: [
             {
@@ -424,18 +452,21 @@ export async function cargarVisitas(
       }),
       // La lista no muestra el historial por crédito ni el neto de efectivo.
       // Detalle y offline conservan íntegros ambos conjuntos.
-      resumen ? [] : db.$queryRaw<
-        {
-          rutaId: string;
-          prestamoId: string;
-          ultimoPago: Date;
-          totalPagado: number;
-        }[]
-      >`
+      resumen
+        ? []
+        : db.$queryRaw<
+            {
+              rutaId: string;
+              prestamoId: string;
+              ultimoPago: Date;
+              totalPagado: number;
+            }[]
+          >`
       SELECT c."rutaId", p."prestamoId", MAX(COALESCE(p."fechaPago", p."creadoEn")) AS "ultimoPago",
              SUM(p."montoTotal")::float8 AS "totalPagado"
       FROM "Pago" p JOIN "Prestamo" c ON c.id = p."prestamoId"
       WHERE c."rutaId" IN (${Prisma.join(ids)})
+        AND NOT EXISTS (SELECT 1 FROM "reversiones_pago" r WHERE r."pagoId" = p.id)
       GROUP BY c."rutaId", p."prestamoId"
     `,
       opciones?.cuotasSoloParaElResumen
@@ -460,7 +491,9 @@ export async function cargarVisitas(
       db.registroVisita.findMany({
         where: { rutaId: { in: ids }, fechaVisita: fechaKey },
       }),
-      resumen ? [] : db.$queryRaw<{ rutaId: string; monto: number }[]>`
+      resumen
+        ? []
+        : db.$queryRaw<{ rutaId: string; monto: number }[]>`
       SELECT c."rutaId",SUM(g.monto)::float8 AS monto FROM "Gasto" g JOIN cajas c ON c.id=g."cajaId"
       WHERE c."rutaId" IN (${Prisma.join(ids)}) AND g."fechaGasto" BETWEEN ${fInicio} AND ${fFin}
       GROUP BY c."rutaId"
@@ -520,36 +553,36 @@ export async function cargarVisitas(
   const totalCuotasPorPrestamo = resumen?.totales.size
     ? resumen.totales
     : opciones?.cuotasSoloParaElResumen
-    ? new Map(
-        (
-          await db.cuota.groupBy({
-            by: ['prestamoId'],
-            where: {
-              prestamoId: {
-                in: [
-                  ...new Set(
-                    asignaciones.flatMap((a) =>
-                      /*
-                       * `?.` a propósito, y medido: el recorrido de abajo
-                       * (`a.cliente.prestamos.filter`) es perezoso y vive
-                       * dentro del `try` por ruta de `proyectarRutas`, así que
-                       * una asignación sin cliente salía como aviso y las
-                       * demás rutas seguían. Esta consulta, en cambio, es
-                       * eager: sin la guarda, esa misma asignación tumbaba el
-                       * listado completo con un 500. Dos pruebas de
-                       * `routes.service.spec.ts` lo cazaron.
-                       */
-                      (a.cliente?.prestamos ?? []).map((p) => p.id),
+      ? new Map(
+          (
+            await db.cuota.groupBy({
+              by: ['prestamoId'],
+              where: {
+                prestamoId: {
+                  in: [
+                    ...new Set(
+                      asignaciones.flatMap((a) =>
+                        /*
+                         * `?.` a propósito, y medido: el recorrido de abajo
+                         * (`a.cliente.prestamos.filter`) es perezoso y vive
+                         * dentro del `try` por ruta de `proyectarRutas`, así que
+                         * una asignación sin cliente salía como aviso y las
+                         * demás rutas seguían. Esta consulta, en cambio, es
+                         * eager: sin la guarda, esa misma asignación tumbaba el
+                         * listado completo con un 500. Dos pruebas de
+                         * `routes.service.spec.ts` lo cazaron.
+                         */
+                        (a.cliente?.prestamos ?? []).map((p) => p.id),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                },
               },
-            },
-            _sum: { monto: true },
-          })
-        ).map((fila) => [fila.prestamoId, Number(fila._sum.monto ?? 0)]),
-      )
-    : null;
+              _sum: { monto: true },
+            })
+          ).map((fila) => [fila.prestamoId, Number(fila._sum.monto ?? 0)]),
+        )
+      : null;
 
   return (rutaId: string) => ({
     jornada: jornadaRuta.get(rutaId),

@@ -94,6 +94,26 @@ describe('un supervisor no escribe sobre la ruta de otro', () => {
     ).rejects.toThrow(/permiso/i);
   });
 
+  it('no puede trasladar la cartera de una ruta ajena', async () => {
+    const { servicio, actor } = armar(RolUsuario.SUPERVISOR);
+    await expect(servicio.moveClient('c-1', 'r-ajena', 'r-destino', actor)).rejects.toThrow(/permiso/i);
+  });
+
+  it('no puede mover un crédito suelto desde una ruta ajena', async () => {
+    const { servicio, actor } = armar(RolUsuario.SUPERVISOR, {
+      prestamo: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'p-1',
+          clienteId: 'c-1',
+          rutaId: 'r-ajena',
+        }),
+      },
+    });
+    await expect(
+      servicio.moveLoan('p-1', 'r-destino', actor),
+    ).rejects.toThrow(/permiso/i);
+  });
+
   it('la comprobación pregunta por el supervisor, no por el nombre de la ruta', async () => {
     const { servicio, findFirst, actor } = armar(RolUsuario.SUPERVISOR);
 

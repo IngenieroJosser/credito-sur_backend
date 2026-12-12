@@ -8,12 +8,15 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
-import * as fs from 'fs';
-import * as path from 'path';
 import {
   formatBogotaFecha,
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
+import {
+  PALETA_PDF,
+  dibujarMarcaDeAgua,
+  dibujarPieDePagina,
+} from './maquinaria-export';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -23,6 +26,10 @@ export interface AuditoriaRow {
   accion: string;
   entidad: string;
   entidadId: string;
+  /** Nombre legible de la entidad cuando el backend lo resolvio (cliente,
+   *  credito, pago...). Vacio cuando la entidad no tiene nombre o el id ya
+   *  no existe; en ese caso la columna de id sigue siendo la referencia. */
+  entidadNombre?: string;
   // Solo se les hace `JSON.stringify(...).substring(0, 150)` para la columna del Excel
   // (linea 107): `unknown` es exactamente lo que hace falta y lo que la columna es, un
   // Json que nadie interpreta aqui.
@@ -51,6 +58,7 @@ export async function generarExcelAuditoria(
     { header: 'Usuario', key: 'usuario', width: 28 },
     { header: 'Acción', key: 'accion', width: 24 },
     { header: 'Entidad', key: 'entidad', width: 18 },
+    { header: 'Nombre Entidad', key: 'entidadNombre', width: 30 },
     { header: 'ID Entidad', key: 'entidadId', width: 20 },
     { header: 'Datos Anteriores', key: 'datosAnteriores', width: 40 },
     { header: 'Datos Nuevos', key: 'datosNuevos', width: 40 },
@@ -64,7 +72,7 @@ export async function generarExcelAuditoria(
     pattern: 'solid',
     fgColor: { argb: 'FF475569' },
   };
-  ws.mergeCells('A1:G1');
+  ws.mergeCells('A1:H1');
   ws.getRow(1).height = 32;
   ws.getRow(2).height = 22;
 
@@ -97,7 +105,7 @@ export async function generarExcelAuditoria(
     cell.alignment = { horizontal: 'center', vertical: 'middle' };
   });
   headerRow.height = 22;
-  ws.autoFilter = { from: 'A4', to: 'G4' };
+  ws.autoFilter = { from: 'A4', to: 'H4' };
 
   // Datos
   filas.forEach((fila, idx) => {
@@ -106,6 +114,7 @@ export async function generarExcelAuditoria(
       usuario: fila.usuario || '',
       accion: fila.accion?.replace(/_/g, ' ') || '',
       entidad: fila.entidad || '',
+      entidadNombre: fila.entidadNombre || '',
       entidadId: fila.entidadId || '',
       datosAnteriores: fila.datosAnteriores
         ? JSON.stringify(fila.datosAnteriores).substring(0, 150)
@@ -167,37 +176,18 @@ export async function generarPDFAuditoria(
   const buffers: Buffer[] = [];
   doc.on('data', (chunk: Buffer) => buffers.push(chunk));
 
-  const BLANCO = '#FFFFFF';
-  const GRIS_CLR = '#E2E8F0';
-  const GRIS_MED = '#94A3B8';
-  const GRIS_TXT = '#475569';
+  const {
+    BLANCO,
+    BORDE: GRIS_CLR,
+    ATENUADO_LISTADO: GRIS_MED,
+    TEXTO_LISTADO: GRIS_TXT,
+  } = PALETA_PDF;
   const SLATE_DARK = '#1E293B';
-  const SLATE_MED = '#475569';
+  const { TEXTO_LISTADO: SLATE_MED } = PALETA_PDF;
   const SLATE_PALE = '#F1F5F9';
-  const AZUL_DARK = '#1A5F8A';
+  const { AZUL_CORPORATIVO: AZUL_DARK } = PALETA_PDF;
 
-  const getLogoPath = () => {
-    const pProd = path.join(process.cwd(), 'dist/assets/logo.png');
-    const pDev = path.join(process.cwd(), 'src/assets/logo.png');
-    return fs.existsSync(pProd) ? pProd : fs.existsSync(pDev) ? pDev : null;
-  };
-
-  const drawWatermark = () => {
-    try {
-      const lp = getLogoPath();
-      if (lp) {
-        doc.save();
-        doc.opacity(0.08);
-        const W = doc.page.width;
-        const H = doc.page.height;
-        doc.image(lp, (W - 300) / 2, (H - 300) / 2, { width: 300 });
-        doc.restore();
-      }
-    } catch {
-      // El watermark es decorativo: si el logo no se puede dibujar
-      // (falta el archivo, o el PDF ya se cerro), el reporte sale igual.
-    }
-  };
+  const drawWatermark = () => dibujarMarcaDeAgua(doc);
 
   let pageNumber = 1;
 
@@ -244,13 +234,13 @@ export async function generarPDFAuditoria(
       {
         label: 'SISTEMA BASE',
         val: 'Créditos del Sur V1.0',
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         color: GRIS_TXT,
       },
       {
         label: 'NIVEL DE ACCESO',
         val: 'Administrador / Sistema',
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         color: GRIS_TXT,
       },
     ].forEach((m, i) => {
@@ -270,25 +260,16 @@ export async function generarPDFAuditoria(
     return kY + 58;
   };
 
-  const drawFooter = () => {
-    const W = doc.page.width;
-    const H = doc.page.height;
-    doc.fontSize(7).font('Helvetica').fillColor(GRIS_MED);
-    doc.text(
-      `Pág. ${pageNumber}  •  Generado: ${formatBogotaFechaHora(new Date())}`,
-      0,
-      H - 25,
-      { align: 'right', width: W - 30 },
-    );
-  };
+  const drawFooter = () => dibujarPieDePagina(doc, pageNumber, GRIS_MED);
 
   const cols = [
     { label: 'Fecha', width: 90 },
-    { label: 'Usuario', width: 110 },
-    { label: 'Acción', width: 120 },
+    { label: 'Usuario', width: 100 },
+    { label: 'Acción', width: 105 },
     { label: 'Entidad', width: 80 },
-    { label: 'ID Entidad', width: 100 },
-    { label: 'Detalle (Nuevos / Cambio)', width: 232 },
+    { label: 'Nombre Entidad', width: 95 },
+    { label: 'ID Entidad', width: 85 },
+    { label: 'Detalle (Nuevos / Cambio)', width: 177 },
   ];
 
   const tableLeft = 30;
@@ -336,6 +317,7 @@ export async function generarPDFAuditoria(
       fila.usuario || '',
       fila.accion?.replace(/_/g, ' ') || '',
       fila.entidad || '',
+      fila.entidadNombre || '',
       fila.entidadId || '',
       detalle,
     ];

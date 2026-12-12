@@ -142,6 +142,7 @@ export class AccountingController {
   )
   updateCaja(
     @Param('id') id: string,
+    @Request() req: RequestConUsuario,
     @Body()
     body: {
       nombre?: string;
@@ -149,13 +150,13 @@ export class AccountingController {
       activa?: boolean;
     },
   ) {
-    return this.accountingService.updateCaja(id, body);
+    return this.accountingService.updateCaja(id, body, req.user);
   }
 
   @Delete('cajas/:id')
   @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.ADMIN)
-  deleteCaja(@Param('id') id: string) {
-    return this.accountingService.deleteCaja(id);
+  deleteCaja(@Param('id') id: string, @Request() req: RequestConUsuario) {
+    return this.accountingService.deleteCaja(id, req.user);
   }
 
   @Post('cajas/:id/consolidar')
@@ -258,6 +259,7 @@ export class AccountingController {
     @Query('accountPrefix') accountPrefix?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
+    @Query('vistaEgreso') vistaEgreso?: string,
   ) {
     return this.accountingService.getMovimientosLedger({
       fechaInicio,
@@ -266,6 +268,7 @@ export class AccountingController {
       cajaId,
       accountCode,
       accountPrefix,
+      vistaEgreso,
       page: page ? parseInt(page) : 1,
       limit: limit ? parseInt(limit) : 50,
     });
@@ -322,6 +325,7 @@ export class AccountingController {
       cajaOrigenId?: string;
       accountCode?: string; // Código de cuenta de contrapartida (opcional)
       idempotencyKey?: string;
+      fechaEfectiva?: string; // Fecha en que ocurrió el movimiento (AAAA-MM-DD o ISO)
     },
   ) {
     if (!req.user || !req.user.id) {
@@ -464,6 +468,7 @@ export class AccountingController {
       comprobanteUrl?: string;
       fotoRecibo?: string;
       idempotencyKey?: string;
+      fechaEfectiva?: string;
     },
   ) {
     if (!req.user || !req.user.id) {
@@ -510,6 +515,7 @@ export class AccountingController {
       comprobanteUrl: body.comprobanteUrl,
       fotoRecibo: body.fotoRecibo,
       idempotencyKey: body.idempotencyKey,
+      fechaEfectiva: body.fechaEfectiva,
     });
   }
 
@@ -666,9 +672,13 @@ export class AccountingController {
   @Post('reparaciones/caja-oficina-ingresos')
   @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.ADMIN)
   @HttpCode(HttpStatus.OK)
-  repararCajaOficinaIngresosMalAsignados(@Query('dryRun') dryRun?: string) {
+  repararCajaOficinaIngresosMalAsignados(
+    @Query('dryRun') dryRun?: string,
+    @Request() req?: RequestConUsuario,
+  ) {
     return this.accountingService.repararCajaOficinaIngresosMalAsignados({
       dryRun: dryRun === '1' || String(dryRun || '').toLowerCase() === 'true',
+      actor: req?.user,
     });
   }
 

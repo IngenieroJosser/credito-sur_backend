@@ -66,15 +66,34 @@ const ENV_VARS: EnvVar[] = [
     key: 'PORT',
     required: false,
     description: 'Puerto del servidor HTTP (default: 3001)',
-    validator: (v) => !isNaN(parseInt(v, 10)) && parseInt(v, 10) > 0,
+    validator: (v) => {
+      const puerto = Number.parseInt(v, 10);
+      return !Number.isNaN(puerto) && puerto > 0;
+    },
     validatorMessage: 'Debe ser un número de puerto válido',
   },
   {
     key: 'REDIS_PORT',
     required: false,
     description: 'Puerto de Redis (default: 6379)',
-    validator: (v) => !isNaN(parseInt(v, 10)) && parseInt(v, 10) > 0,
+    validator: (v) => {
+      const puerto = Number.parseInt(v, 10);
+      return !Number.isNaN(puerto) && puerto > 0;
+    },
     validatorMessage: 'Debe ser un número de puerto válido',
+  },
+  {
+    key: 'OFFLINE_SYNC_MAX_DAYS',
+    required: false,
+    description:
+      'Días calendario que tiene un cobro sin señal para llegar solo (default: 7). ' +
+      'Pasado el plazo el pago NO se descarta: se rechaza y queda en sync-conflicts ' +
+      'para revisión administrativa.',
+    validator: (v) => {
+      const dias = Number.parseInt(v, 10);
+      return !Number.isNaN(dias) && dias >= 1;
+    },
+    validatorMessage: 'Debe ser un número de días mayor o igual a 1',
   },
 ];
 

@@ -35,6 +35,9 @@ const makePrisma = () => {
     historialCliente: {
       create: jest.fn().mockResolvedValue({ id: 'historial-1' }),
     },
+    registroAuditoria: {
+      create: jest.fn().mockResolvedValue({ id: 'aud-1' }),
+    },
   };
 
   return {

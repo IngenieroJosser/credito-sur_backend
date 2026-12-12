@@ -8,8 +8,6 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
-import * as fs from 'fs';
-import * as path from 'path';
 import {
   claveColorRiesgoExport,
   etiquetaNivelRiesgoExport,
@@ -18,6 +16,11 @@ import {
   formatBogotaFecha,
   formatBogotaFechaHora,
 } from '../../utils/date-utils';
+import {
+  PALETA_PDF,
+  dibujarMarcaDeAgua,
+  dibujarPieDePagina,
+} from './maquinaria-export';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -344,40 +347,21 @@ export async function generarPDFVencidas(
   const buffers: Buffer[] = [];
   doc.on('data', (chunk: Buffer) => buffers.push(chunk));
 
-  const BLANCO = '#FFFFFF';
-  const GRIS_CLR = '#E2E8F0';
-  const GRIS_MED = '#94A3B8';
-  const GRIS_TXT = '#475569';
+  const {
+    BLANCO,
+    BORDE: GRIS_CLR,
+    ATENUADO_LISTADO: GRIS_MED,
+    TEXTO_LISTADO: GRIS_TXT,
+  } = PALETA_PDF;
   const PURPLE = '#7C3AED';
   const PURPLE_MED = '#8B5CF6';
   const PURPLE_DARK = '#5B21B6';
   const PURPLE_PALE = '#F5F3FF';
-  const ROJO_DARK = '#DC2626';
+  const { ROJO: ROJO_DARK } = PALETA_PDF;
 
   const fmtCOP = (v: number) => `$${(v || 0).toLocaleString('es-CO')}`;
 
-  const getLogoPath = () => {
-    const pProd = path.join(process.cwd(), 'dist/assets/logo.png');
-    const pDev = path.join(process.cwd(), 'src/assets/logo.png');
-    return fs.existsSync(pProd) ? pProd : fs.existsSync(pDev) ? pDev : null;
-  };
-
-  const drawWatermark = () => {
-    try {
-      const lp = getLogoPath();
-      if (lp) {
-        doc.save();
-        doc.opacity(0.08);
-        const W = doc.page.width;
-        const H = doc.page.height;
-        doc.image(lp, (W - 300) / 2, (H - 300) / 2, { width: 300 });
-        doc.restore();
-      }
-    } catch {
-      // El watermark es decorativo: si el logo no se puede dibujar
-      // (falta el archivo, o el PDF ya se cerro), el reporte sale igual.
-    }
-  };
+  const drawWatermark = () => dibujarMarcaDeAgua(doc);
 
   let pageNumber = 1;
 
@@ -423,21 +407,21 @@ export async function generarPDFVencidas(
       {
         label: 'MONTO ORIGINAL',
         val: fmtCOP(totales.totalMontoOriginal),
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         color: GRIS_TXT,
         isNum: true,
       },
       {
         label: 'INTERESES MORA',
         val: fmtCOP(totales.totalInteresesMora),
-        bg: '#FEF2F2',
+        bg: PALETA_PDF.ROJO_SUAVE,
         color: ROJO_DARK,
         isNum: true,
       },
       {
         label: 'PROMEDIO DÍAS VENC.',
         val: String(totales.diasPromedioVencimiento),
-        bg: '#F0F4F8',
+        bg: PALETA_PDF.FILA_ALTERNA,
         color: GRIS_TXT,
         isNum: false,
       },
@@ -458,17 +442,7 @@ export async function generarPDFVencidas(
     return kY + 58;
   };
 
-  const drawFooter = () => {
-    const W = doc.page.width;
-    const H = doc.page.height;
-    doc.fontSize(7).font('Helvetica').fillColor(GRIS_MED);
-    doc.text(
-      `Pág. ${pageNumber}  •  Generado: ${formatBogotaFechaHora(new Date())}`,
-      0,
-      H - 25,
-      { align: 'right', width: W - 30 },
-    );
-  };
+  const drawFooter = () => dibujarPieDePagina(doc, pageNumber, GRIS_MED);
 
   const realCols = [
     { label: 'N° Préstamo', width: 78 },
@@ -550,7 +524,7 @@ export async function generarPDFVencidas(
       dias: fila.diasVencidos,
     });
     const baseBg = i % 2 === 0 ? BLANCO : PURPLE_PALE;
-    const bg = fila.diasVencidos > 90 ? '#FEF2F2' : baseBg; // Rojo claro si > 90 días
+    const bg = fila.diasVencidos > 90 ? PALETA_PDF.ROJO_SUAVE : baseBg; // Rojo claro si > 90 días
 
     doc.rect(tableLeft, y, tableWidth, maxRowHeight).fill(bg);
     doc

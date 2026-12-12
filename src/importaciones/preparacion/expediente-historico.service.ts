@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { Prisma } from '@prisma/client';
 import { PrismaService, type TransaccionPrisma } from '../../prisma/prisma.service';
 import { prepararFilasHistoricas, type PreparacionHistorica } from './preparar-historicos';
+import { ErrorDeValidacionHistorica } from './error-validacion-historica';
 
 export const resumenExpediente = {
   id: true, estado: true, revision: true, actualizadoEn: true, creadoEn: true,
@@ -97,7 +98,13 @@ export class ExpedienteHistoricoService {
         ...decisiones, responsable: usuarioId, aprobadasEn: new Date().toISOString(),
       });
     } catch (error) {
-      throw new BadRequestException(error instanceof Error ? error.message : 'No se pudieron aplicar las decisiones.');
+      // Solo los errores de dominio (decisiones inválidas) llegan a la
+      // pantalla; cualquier otro sigue hasta el filtro global, que no
+      // expone detalles técnicos.
+      if (error instanceof ErrorDeValidacionHistorica) {
+        throw new BadRequestException(error.message);
+      }
+      throw error;
     }
     await this.prisma.$transaction(async (tx) => {
       const reclamo = await tx.expedienteHistorico.updateMany({

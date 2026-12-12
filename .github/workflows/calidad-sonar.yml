@@ -1,0 +1,82 @@
+name: Calidad y SonarQube
+
+on:
+  push:
+    branches: [main, 'refactor/**']
+  pull_request:
+
+jobs:
+  pruebas-cobertura-sonar:
+    runs-on: ubuntu-latest
+
+    services:
+      # Instancia PostgreSQL temporal y aislada para las suites *.aislada.
+      # El expediente verifica también inet_server_port() dentro de PostgreSQL.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: fase3_pruebas
+          PGPORT: '55484'
+        ports:
+          - 55484:55484
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -p 55484 -U postgres -d fase3_pruebas"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:55484/fase3_pruebas?schema=public
+      CREDISUR_IMPORTACION_TEST_URL: postgresql://postgres:postgres@127.0.0.1:55484/fase3_pruebas
+      # Solo expediente-historico.aislada activa y restaura el modo histórico.
+      # Valores de prueba: no son secretos reales, solo habilitan el arranque
+      # de validaciones de entorno dentro de Jest.
+      JWT_SECRET: ci-solo-pruebas-no-es-secreto
+      JWT_REFRESH_SECRET: ci-solo-pruebas-no-es-secreto
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - name: Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Instalar dependencias
+        run: pnpm install --frozen-lockfile
+
+      - name: Generar cliente Prisma
+        run: node scripts/ensure-prisma-client.js
+
+      - name: Aplicar migraciones versionadas a la base de pruebas
+        run: pnpm exec prisma migrate deploy
+
+      - name: TypeScript
+        run: pnpm exec tsc --noEmit -p tsconfig.json
+
+      - name: Pruebas con cobertura LCOV
+        # --runInBand: las suites aisladas comparten fase3_pruebas y en
+        # paralelo producen timeouts ambientales.
+        run: pnpm exec jest --coverage --coverageReporters=lcovonly --runInBand
+
+      # secrets no puede usarse en `if:`; se expone vía env para poder
+      # omitir el análisis mientras el token no esté configurado.
+      - name: Aviso — análisis Sonar omitido
+        if: env.SONAR_TOKEN == ''
+        run: echo "SONAR_TOKEN no configurado; las pruebas y la cobertura sí corrieron."
+
+      - name: Análisis SonarQube Cloud
+        if: env.SONAR_TOKEN != ''
+        uses: SonarSource/sonarqube-scan-action@fd88b7d7ccbaefd23d8f36f73b59db7a3d246602 # v6
+        env:
+          SONAR_TOKEN: ${{ env.SONAR_TOKEN }}

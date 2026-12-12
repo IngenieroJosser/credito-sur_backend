@@ -5,6 +5,7 @@ import { FILA_ENCABEZADOS, FILA_INICIO_DATOS, normalizarEncabezado } from '../pa
 import { loadWorkbookFromBuffer } from '../parsers/xlsx-workbook.loader';
 import { esCodigoArticuloHistorico, leerModoHistorico } from '../parsers/control-historico-xlsx';
 import { verificarArchivoXlsx } from './validar-archivo-xlsx';
+import { ErrorDeValidacionHistorica } from './error-validacion-historica';
 
 export type TipoFila = 'CLIENTE' | 'ARTICULO' | 'DINERO' | 'CREDITO_ARTICULO';
 export type TipoFuente = 'cartera' | 'inventario';
@@ -58,17 +59,19 @@ export const COLUMNAS = {
     ultimo_pago: ['Fecha último pago'], abonado: ['Total abonado'],
     saldo_informado: ['Saldo informado por cartera'], saldo_excel: ['Saldo pendiente (automático)'],
     saldo_corte: ['Fecha de corte'], notas: ['Notas'], numero_manual: ['Número de crédito manual'],
+    numero_importado: ['Número de crédito', 'Número préstamo'],
   },
   CREDITO_ARTICULO: {
     documento: ['Cliente / Referencia', 'CC cliente'], codigo_articulo: ['Código del artículo', 'Producto código'],
-    monto: ['Monto'], financiado: ['Total financiado'], precio_pactado: ['Precio total pactado'],
+    monto: ['Monto'], financiado: ['Total financiado'], precio_pactado: ['Precio total de venta pactado', 'Precio total pactado'],
     inicial: ['Cuota inicial'], plazo: ['Plazo meses'], carga: ['Tipo carga'],
     frecuencia: ['Frecuencia pago'], cuotas: ['Cuotas pactadas', 'Cantidad cuotas'],
     valor_cuota_pactado: ['Valor de cuota pactado'],
     fecha_credito: ['Fecha crédito'], primer_cobro: ['Fecha primer cobro'],
-    ultimo_pago: ['Fecha último pago'], abonado: ['Total abonado'],
+    ultimo_pago: ['Fecha último pago'], abonado: ['Abonos posteriores a la inicial', 'Total abonado'],
     saldo_informado: ['Saldo informado por cartera'], saldo_excel: ['Saldo pendiente (automático)'],
     saldo_corte: ['Fecha de corte'], notas: ['Notas'], numero_manual: ['Número de crédito manual'],
+    numero_importado: ['Número de crédito', 'Número préstamo'],
   },
 } satisfies Record<TipoFila, Record<string, string[]>>;
 
@@ -105,7 +108,7 @@ function leerFilas(
   huella: string,
 ): FilaOrigen[] {
   if (hoja.rowCount > MAX_FILAS || hoja.columnCount > MAX_COLUMNAS) {
-    throw new Error('La hoja excede los límites de preparación.');
+    throw new ErrorDeValidacionHistorica('La hoja excede los límites de preparación.');
   }
 
   const encabezados = new Map<number, { clave: string; original: string }>();
@@ -114,7 +117,7 @@ function leerFilas(
     const original = leerTexto(celda.value);
     const clave = normalizarEncabezado(celda.value);
     if (!clave) return;
-    if (nombres.has(clave)) throw new Error('Hay encabezados duplicados en ' + hoja.name + '.');
+    if (nombres.has(clave)) throw new ErrorDeValidacionHistorica('Hay encabezados duplicados en ' + hoja.name + '.');
     nombres.add(clave);
     encabezados.set(columna, { clave, original });
   });
@@ -129,11 +132,11 @@ function leerFilas(
   for (const [campo, aliases] of Object.entries(COLUMNAS[tipo])) {
     const claves = aliases.map(normalizarEncabezado);
     const coincidencias = [...encabezados].filter(([, h]) => claves.includes(h.clave));
-    if (coincidencias.length > 1) throw new Error('Hay columnas equivalentes en ' + hoja.name + '.');
+    if (coincidencias.length > 1) throw new ErrorDeValidacionHistorica('Hay columnas equivalentes en ' + hoja.name + '.');
     if (coincidencias[0]) indices.set(campo, coincidencias[0][0]);
   }
   if (requeridas[tipo].some((key) => !indices.has(key))) {
-    throw new Error('Faltan encabezados obligatorios en ' + hoja.name + '.');
+    throw new ErrorDeValidacionHistorica('Faltan encabezados obligatorios en ' + hoja.name + '.');
   }
 
   const filas: FilaOrigen[] = [];
@@ -183,7 +186,7 @@ export async function leerFuentes(
     const { nombre, bytes } = entradas[key];
     if (!nombre.toLowerCase().endsWith('.xlsx') || bytes.length > MAX_BYTES || bytes.length < 4 ||
         bytes.readUInt32LE(0) !== 0x04034b50) {
-      throw new Error('Se requiere un Excel .xlsx válido de hasta 8 MB por fuente.');
+      throw new ErrorDeValidacionHistorica('Se requiere un Excel .xlsx válido de hasta 8 MB por fuente.');
     }
     return { nombre, sha256: createHash('sha256').update(bytes).digest('hex') };
   };
@@ -199,7 +202,7 @@ export async function leerFuentes(
     const hoja = libros[fuente].worksheets.find(
       (ws) => normalizarEncabezado(ws.name) === normalizarEncabezado(nombre),
     );
-    if (!hoja) throw new Error('Falta la hoja ' + nombre + '.');
+    if (!hoja) throw new ErrorDeValidacionHistorica('Falta la hoja ' + nombre + '.');
     const leidas = leerFilas(hoja, tipo, fuente, fuentes[fuente].sha256);
     if (leerModoHistorico(libros[fuente])) {
       for (const f of leidas) {
