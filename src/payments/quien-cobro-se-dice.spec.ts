@@ -101,9 +101,7 @@ describe('el pago recibido en la oficina se dice', () => {
     // El DTO solo admite CIERRE_PENDIENTE, asi que copiar el campo tal cual
     // era la via por la que la marca no podia entrar nunca.
     expect(fuente).not.toMatch(/origenGestion: paymentDto\.origenGestion\b/)
-    expect(
-      (fuente.match(/origenGestion: resolverOrigenDeGestion\(/g) || []).length,
-    ).toBe(2)
+    expect(fuente.match(/origenGestion: resolverOrigenDeGestion\(/g) ?? []).toHaveLength(2)
   })
 
   it('el coordinador cuenta como oficina, y el cobrador y el supervisor no', () => {

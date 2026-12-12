@@ -438,7 +438,7 @@ export function distribuirExcedente(
     new Date(efectivo(c)).getTime() <= finHoy.getTime();
 
   for (const excedente of excedentes) {
-    distribuirUnExcedente(excedente, tratamiento, cuotas, hoy, exigible, aplicarCascada, mutar, resultado);
+    distribuirUnExcedente(excedente, tratamiento, cuotas, { hoy, exigible }, aplicarCascada, mutar, resultado);
   }
   return resultado;
 }
@@ -452,8 +452,7 @@ function distribuirUnExcedente(
   excedente: ExcedenteOrigen,
   tratamiento: TratamientoExcedente,
   cuotas: readonly CuotaMotor[],
-  hoy: string,
-  exigible: (c: CuotaMotor) => boolean,
+  { hoy, exigible }: { hoy: string; exigible: (c: CuotaMotor) => boolean },
   aplicarCascada: (
     cuota: CuotaMotor,
     disponible: number,

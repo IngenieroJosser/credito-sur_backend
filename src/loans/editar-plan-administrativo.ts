@@ -263,6 +263,27 @@ function costoArticuloEfectivo(
   return costoArticulo === null ? null : Number(costoArticulo);
 }
 
+type LedgerEdicion = Pick<LedgerService,
+  'registrarAjusteCartera' | 'registrarAjusteVentaArticulo' | 'registrarAjusteCostoArticulo' | 'registrarExcedenteCuota'
+>;
+
+function importesDeEdicion(credito: CreditoEdicion, cambios: EditarPlanAdministrativoDto, articulo: boolean) {
+  const inicial = cambios.cuotaInicial ?? Number(credito.cuotaInicial);
+  const editaPrecio = cambios.precioPactado !== undefined || cambios.cuotaInicial !== undefined;
+  const editaCapital = editaPrecio || (cambios.monto !== undefined && cambios.monto !== Number(credito.monto));
+  const precioAnterior = credito.precioVentaArticulo === null ? null : Number(credito.precioVentaArticulo);
+  const precio = cambios.precioPactado !== undefined ? Number(cambios.precioPactado) : precioAnterior;
+  if (articulo && editaCapital && precio == null) {
+    throw new BadRequestException('Informe el precio pactado para calcular el capital financiado.');
+  }
+  const monto = articulo && editaCapital && precio !== null ? precio - inicial : cambios.monto ?? Number(credito.monto);
+  if (![monto, inicial].every(n => Number.isFinite(n) && n >= 0 && n < 10_000_000_000) ||
+      (editaCapital && ![monto, inicial].every(Number.isSafeInteger))) {
+    throw new BadRequestException('Ingrese importes válidos en pesos enteros.');
+  }
+  return { inicial, editaPrecio, editaCapital, precioAnterior, precio, monto };
+}
+
 /** Carga el crédito con sus cuotas y valida las reglas básicas de la edición. */
 async function cargarYValidarEdicion(
   tx: TransaccionPrisma, id: string,
@@ -291,19 +312,8 @@ async function cargarYValidarEdicion(
   validarReglasEstadoYArticulo(credito, cambios, articulo, corrigeLiquidado);
   validarCombinacionDeCambios(cambios, correcciones, corrigeLiquidado);
   const frecuencia = cambios.frecuenciaPago ?? credito.frecuenciaPago;
-  const inicial = cambios.cuotaInicial ?? Number(credito.cuotaInicial);
-  const editaPrecio = cambios.precioPactado !== undefined || cambios.cuotaInicial !== undefined;
-  const editaCapital = editaPrecio || (cambios.monto !== undefined && cambios.monto !== Number(credito.monto));
-  const precioAnterior = credito.precioVentaArticulo === null ? null : Number(credito.precioVentaArticulo);
-  const precio = cambios.precioPactado !== undefined ? Number(cambios.precioPactado) : precioAnterior;
-  if (articulo && editaCapital && precio == null) {
-    throw new BadRequestException('Informe el precio pactado para calcular el capital financiado.');
-  }
-  const monto = articulo && editaCapital && precio !== null ? precio - inicial : cambios.monto ?? Number(credito.monto);
-  if (![monto, inicial].every(n => Number.isFinite(n) && n >= 0 && n < 10_000_000_000) ||
-      (editaCapital && ![monto, inicial].every(Number.isSafeInteger))) {
-    throw new BadRequestException('Ingrese importes válidos en pesos enteros.');
-  }
+  const { inicial, editaPrecio, editaCapital, precioAnterior, precio, monto } =
+    importesDeEdicion(credito, cambios, articulo);
   const inicio = leerFechaDeEdicion(cambios.fechaInicio) ?? credito.fechaInicio;
   const primerCobro = leerFechaDeEdicion(cambios.fechaPrimerCobro);
   const primeraFutura = leerFechaDeEdicion(cambios.fechaSiguienteCuota);
@@ -380,7 +390,7 @@ const desembolsadoVivo = (credito: CreditoEdicion) =>
 async function resolverAjustesDeCapital(
   tx: TransaccionPrisma, e: EntradaEdicion,
   cambios: EditarPlanAdministrativoDto,
-  ledger?: Pick<LedgerService, 'registrarAjusteCartera' | 'registrarAjusteVentaArticulo' | 'registrarAjusteCostoArticulo' | 'registrarExcedenteCuota'>,
+  ledger?: LedgerEdicion,
 ): Promise<{ ajusteCartera: AjusteCarteraEdicion | null; ajusteVenta: AjusteVentaEdicion | null }> {
   const ajusteCartera: AjusteCarteraEdicion | null = null;
   let ajusteVenta: AjusteVentaEdicion | null = null;
@@ -739,7 +749,7 @@ async function resolverAjusteCorreccionContable(
 
 interface OpcionesEdicionPlan {
   confirmar?: ConfirmarPlanAdministrativoDto;
-  ledger?: Pick<LedgerService, 'registrarAjusteCartera' | 'registrarAjusteVentaArticulo' | 'registrarAjusteCostoArticulo' | 'registrarExcedenteCuota'>;
+  ledger?: LedgerEdicion;
   generarNumero?: (prefijo: string) => string;
 }
 
@@ -759,7 +769,7 @@ export async function editarPlanAdministrativo(
   try {
     return await prisma.$transaction(async tx => {
       const entrada = await cargarYValidarEdicion(tx, id, cambios, confirmar);
-      const { credito, correcciones, corrigeLiquidado } = entrada;
+      const { credito, corrigeLiquidado } = entrada;
       const { ajusteCartera, ajusteVenta } = await resolverAjustesDeCapital(tx, entrada, cambios, ledger);
       const cambioArticulo = await resolverCambioDeArticulo(tx, credito, cambios);
       await verificarSinAprobacionesPendientes(tx, id, credito);
@@ -817,7 +827,7 @@ interface ConfirmacionEdicion {
   id: string;
   credito: CreditoEdicion;
   actor: UsuarioAutenticado;
-  ledger?: Pick<LedgerService, 'registrarAjusteCartera' | 'registrarAjusteVentaArticulo' | 'registrarAjusteCostoArticulo' | 'registrarExcedenteCuota'>;
+  ledger?: LedgerEdicion;
   generarNumero?: (prefijo: string) => string;
   confirmar: ConfirmarPlanAdministrativoDto;
   cambios: EditarPlanAdministrativoDto;
@@ -1101,7 +1111,7 @@ async function registrarAjustesCuota(
       .map(cuota => [cuota.numeroCuota, cuota.id]),
   );
   const filas = await Promise.all([
-    ...excedenteResult.aplicaciones.map(async app => {
+    ...excedenteResult.aplicaciones.map(app => {
       const destinoId = cuotasPorNumero.get(app.numeroCuota);
       if (!destinoId) throw new ConflictException('La cuota destino del excedente no existe.');
       return tx.ajusteCuota.create({ data: {
@@ -1129,7 +1139,7 @@ async function registrarAjustesCuota(
 async function confirmarEdicionPlan(
   tx: TransaccionPrisma, c: ConfirmacionEdicion,
 ): Promise<ResultadoEdicionPlan> {
-  const { id, credito, actor, confirmar, plan } = c;
+  const { id, actor, confirmar, plan } = c;
   await persistirCuotasYPrestamo(tx, c);
   const asientos = await registrarAjustesContables(tx, c);
   const ajustesCuotaIds = await registrarAjustesCuota(tx, c, asientos, asientos.esDevolucion);

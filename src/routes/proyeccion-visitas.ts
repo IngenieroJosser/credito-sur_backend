@@ -762,7 +762,7 @@ function elegirCuotaObjetivo(
   });
 
   const cuotaNoPagadaVencida = cuotasHastaFecha.find((cuota) => {
-    return !CUOTA_ESTADOS_TERMINALES.includes(
+    return !CUOTA_ESTADOS_TERMINALES.has(
       String(cuota.estado || '').toUpperCase(),
     );
   });
@@ -778,7 +778,7 @@ function elegirCuotaObjetivo(
 
   const cuotasVencidasPendientes = sortedCuotas.filter((cuota) => {
     const estadoCuota = String(cuota?.estado || '').toUpperCase();
-    if (CUOTA_ESTADOS_TERMINALES.includes(estadoCuota)) {
+    if (CUOTA_ESTADOS_TERMINALES.has(estadoCuota)) {
       return false;
     }
 
@@ -794,9 +794,9 @@ function describirCuotaObjetivo(
   fechaKey: string,
 ) {
   const estado = String(cuotaObjetivo.estado || '').toUpperCase();
-  const estadoTerminal = CUOTA_ESTADOS_TERMINALES.includes(estado);
-  const pagada = CUOTA_ESTADOS_PAGADA.includes(estado);
-  const anulada = CUOTA_ESTADOS_ANULADA.includes(estado);
+  const estadoTerminal = CUOTA_ESTADOS_TERMINALES.has(estado);
+  const pagada = CUOTA_ESTADOS_PAGADA.has(estado);
+  const anulada = CUOTA_ESTADOS_ANULADA.has(estado);
 
   const fechaEfectivaKey = getCuotaFechaEfectivaKeyRuta(cuotaObjetivo);
   const esCuotaFuturaEnFechaOperativa = fechaEfectivaKey > fechaKey;
@@ -885,14 +885,12 @@ type CuotaObjetivoDePago = NonNullable<
 >;
 type IndicesDeLaJornada = ReturnType<typeof indicesDePagosDelDia>;
 
-const CUOTA_ESTADOS_PAGADA = ['PAGADA', 'PAGADO'];
-const CUOTA_ESTADOS_ANULADA = ['ANULADO', 'ANULADA'];
-const CUOTA_ESTADOS_TERMINALES = [
-  'PAGADA',
-  'PAGADO',
-  'ANULADA',
-  'ANULADO',
-];
+const CUOTA_ESTADOS_PAGADA = new Set(['PAGADA', 'PAGADO']);
+const CUOTA_ESTADOS_ANULADA = new Set(['ANULADO', 'ANULADA']);
+const CUOTA_ESTADOS_TERMINALES = new Set([
+  ...CUOTA_ESTADOS_PAGADA,
+  ...CUOTA_ESTADOS_ANULADA,
+]);
 
 /**
  * Los índices que las distintas fases de la proyección consultan una y otra
@@ -1196,7 +1194,7 @@ function cuotaObjetivoBaseOperativa(
       .find(
         (c) =>
           getCuotaFechaEfectivaKeyRuta(c) <= fechaKey &&
-          !CUOTA_ESTADOS_ANULADA.includes(
+          !CUOTA_ESTADOS_ANULADA.has(
             // `estadoActual` no existe en la cuota de Prisma, asi
             // que el `|| c.estadoActual` que habia aqui nunca entraba.
             normalizeUpper(c.estado),
@@ -1523,8 +1521,8 @@ function cuotaObjetivoDesdePago(pago: PagoDeLaJornada, fechaKey: string) {
   const fechaEfectivaKey = getCuotaFechaEfectivaKeyRuta(cuota);
   const montoCuota = Number(cuota.monto || 0);
   const estado = String(cuota.estado || '').toUpperCase();
-  const pagada = CUOTA_ESTADOS_PAGADA.includes(estado);
-  const anulada = CUOTA_ESTADOS_ANULADA.includes(estado);
+  const pagada = CUOTA_ESTADOS_PAGADA.has(estado);
+  const anulada = CUOTA_ESTADOS_ANULADA.has(estado);
   const estadoTerminal = pagada || anulada;
   const montoPagado = Math.max(
     Number(cuota.montoPagado || 0),

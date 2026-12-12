@@ -24,7 +24,7 @@ type CuotaDeCobro = Pick<
     'montoCapital' | 'montoInteres' | 'montoInteresMora'
   >[];
 };
-type AjustesDeCobro = { ajustesDestino?: CuotaDeCobro['detallesPago'] };
+type AjustesDeCobro = { ajustesDestino?: NonNullable<CuotaDeCobro['detallesPago']> };
 type CreditoParaAplicar = { cuotas: (CuotaDeCobro & AjustesDeCobro)[] };
 
 export const desgloseVigente = {

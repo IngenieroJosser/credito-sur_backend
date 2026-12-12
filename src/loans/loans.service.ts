@@ -2070,6 +2070,11 @@ export class LoansService implements OnModuleInit {
 
       this.logger.log(`Query where clause: ${JSON.stringify(where)}`);
 
+      let orden: Prisma.PrestamoOrderByWithRelationInput | Prisma.PrestamoOrderByWithRelationInput[];
+      if (delta) orden = [{ actualizadoEn: 'asc' }, { id: 'asc' }];
+      else if (esIncremental) orden = { actualizadoEn: 'asc' };
+      else orden = [{ creadoEn: 'desc' }, { id: 'asc' }];
+
       // Obtener préstamos con relaciones - CORREGIDO: cliente solo aparece una vez
       const [prestamos, total] = await Promise.all([
         this.prisma.prestamo.findMany({
@@ -2173,11 +2178,7 @@ export class LoansService implements OnModuleInit {
            * sincronización offline; la pantalla sigue viendo lo más reciente
            * primero.
            */
-          orderBy: delta
-            ? [{ actualizadoEn: 'asc' }, { id: 'asc' }]
-            : esIncremental
-              ? { actualizadoEn: 'asc' }
-              : [{ creadoEn: 'desc' }, { id: 'asc' }],
+          orderBy: orden,
         }),
         this.prisma.prestamo.count({ where }),
       ]);

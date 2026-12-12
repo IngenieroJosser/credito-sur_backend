@@ -16,15 +16,24 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Client } = require('pg');
 
-async function main() {
-  const archivo = process.argv[2];
-  if (!archivo) {
-    console.error('Uso: node ejecutar-sql.js <archivo.sql>');
-    process.exit(2);
+// Nunca construir la ruta del archivo a partir de argumentos del operador.
+function archivoAutorizado(nombre) {
+  switch (nombre) {
+    case 'saneamiento-fechas-ficticias.sql':
+    case 'scripts/saneamiento/saneamiento-fechas-ficticias.sql':
+      return path.join(__dirname, 'saneamiento-fechas-ficticias.sql');
+    case 'reversion-fechas-ficticias.sql':
+    case 'scripts/saneamiento/reversion-fechas-ficticias.sql':
+      return path.join(__dirname, 'reversion-fechas-ficticias.sql');
+    default:
+      return null;
   }
-  const ruta = path.resolve(archivo);
-  if (!fs.existsSync(ruta)) {
-    console.error(`No existe el archivo: ${ruta}`);
+}
+
+async function main() {
+  const ruta = archivoAutorizado(process.argv[2]?.replaceAll('\\', '/'));
+  if (!ruta || process.argv.length !== 3 || !fs.lstatSync(ruta).isFile()) {
+    console.error('Use saneamiento-fechas-ficticias.sql o reversion-fechas-ficticias.sql.');
     process.exit(2);
   }
   if (!process.env.DATABASE_URL) {

@@ -19,7 +19,6 @@
 
 import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
-import { formatBogotaFechaHora } from '../../utils/date-utils';
 import {
   PALETA_PDF,
   dibujarMarcaDeAgua,
@@ -298,7 +297,6 @@ export async function generarPDFRutaCobrador(
   const buffers: Buffer[] = [];
   doc.on('data', (chunk: Buffer) => buffers.push(chunk));
 
-  const PW = doc.page.width; // 792
   const PH = doc.page.height; // 612
 
   // ── Watermark (sin cambios respecto al original) ──────────────────────────

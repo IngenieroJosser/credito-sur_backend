@@ -125,7 +125,7 @@ function obligacionVerificadaArticulo(
 ) {
   return Boolean(base.articulo && reconstruccion && planVerificado && base.abonoPosteriorConfirmado
     && reconstruccion.saldoAlCorte !== null && reconstruccion.saldoAlCorte >= 0
-    && fila.estado === 'PARA_VALIDAR' && (!actual || !actual.pagos.length));
+    && fila.estado === 'PARA_VALIDAR' && !actual?.pagos.length);
 }
 
 function coincideConActual(

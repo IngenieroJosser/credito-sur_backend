@@ -484,18 +484,8 @@ async function persistirCorreccionCalendario(
       accion: 'CORREGIR_CALENDARIO_HISTORICO',
       entidad: 'Prestamo',
       entidadId: id,
-      valoresAnteriores: JSON.parse(
-        JSON.stringify({
-          ...condicionesAnteriores,
-          cuotas: cuotasAntes,
-        }),
-      ) as Prisma.InputJsonValue,
-      valoresNuevos: JSON.parse(
-        JSON.stringify({
-          ...condicionesNuevas,
-          cuotas: cuotasDespues,
-        }),
-      ) as Prisma.InputJsonValue,
+      valoresAnteriores: { ...condicionesAnteriores, cuotas: cuotasAntes },
+      valoresNuevos: { ...condicionesNuevas, cuotas: cuotasDespues },
       cambios: {
         motivo: confirmar.motivo,
         tipoCambio: confirmar.tipoCambio,

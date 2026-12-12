@@ -177,12 +177,8 @@ export async function corregirFechaPago(
             accion: 'CORREGIR_FECHA_PAGO',
             entidad: 'Pago',
             entidadId: pagoId,
-            valoresAnteriores: JSON.parse(
-              JSON.stringify(valoresAnteriores),
-            ) as Prisma.InputJsonValue,
-            valoresNuevos: JSON.parse(
-              JSON.stringify(valoresNuevos),
-            ) as Prisma.InputJsonValue,
+            valoresAnteriores,
+            valoresNuevos,
             cambios: { motivo: explicacion },
           },
         });

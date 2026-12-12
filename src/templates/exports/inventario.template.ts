@@ -16,7 +16,6 @@ import {
   fmtCopExport,
   fmtFechaExport,
   rellenoSolido,
-  rutaDelLogoCorporativo,
   PALETA_PDF,
   dibujarMarcaDeAgua,
   dibujarPieDePagina,
@@ -294,7 +293,6 @@ export async function generarPDFInventario(
   const PH = doc.page.height; // 612
 
   // ── Watermark ──────────────────────────────────────────────────────────────
-  const logoPath = rutaDelLogoCorporativo();
   const drawWatermark = () => dibujarMarcaDeAgua(doc);
 
   // ── Footer ─────────────────────────────────────────────────────────────────

@@ -1231,13 +1231,13 @@ export async function prepararHistoricos(
   );
 }
 
-const CAMPOS_DECISION_REFERENCIA = [
+const CAMPOS_DECISION_REFERENCIA = new Set([
   'consolidar_cliente',
   'identidad_distinta',
   'cliente_ref',
   'articulo_ref',
   'interpretacion_monto',
-];
+]);
 
 function aplicarDecisionesAprobadas(
   decisionesFilas: DecisionFila[],
@@ -1268,7 +1268,7 @@ function aplicarDecisionesAprobadas(
     ) {
       throw new ErrorDeValidacionHistorica('Una decisión no corresponde al tipo de fila.');
     }
-    if (!CAMPOS_DECISION_REFERENCIA.includes(d.campo)) {
+    if (!CAMPOS_DECISION_REFERENCIA.has(d.campo)) {
       registrar(
         fila,
         d.campo,

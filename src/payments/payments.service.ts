@@ -3091,7 +3091,7 @@ export class PaymentsService {
         prestamo,
         detalles,
       );
-      const { interesRestaurado, montoTotal, capitalTotal, interesTotal, moraTotal } = totales;
+      const { interesRestaurado, montoTotal } = totales;
       const soporte = await this.prepararSoporteReversion(tx, pago);
 
       await this.revertirCuotasDelPago(tx, pago, detalles);

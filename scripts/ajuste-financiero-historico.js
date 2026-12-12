@@ -33,16 +33,17 @@ async function leerBaseFinanciera(client, creditoId) {
 }
 
 async function cambiarImportes(client, id, plan, deshacer) {
-  for (const cambio of plan.cambios) {
+  await plan.cambios.reduce(async (anterior, cambio) => {
+    await anterior;
     const [antes, despues] = deshacer ? [cambio.despues, cambio.antes] : [cambio.antes, cambio.despues];
-    if (antes.monto === despues.monto && antes.pagado === despues.pagado && antes.estado === despues.estado) continue;
-    const actualizado = await client.query(` // NOSONAR: secuencial a proposito (orden de transaccion / rate limit)
+    if (antes.monto === despues.monto && antes.pagado === despues.pagado && antes.estado === despues.estado) return;
+    const actualizado = await client.query(`
       UPDATE cuotas SET monto = $1, "montoCapital" = $2, "montoPagado" = $3,
         estado = $4, "actualizadoEn" = now() AT TIME ZONE 'UTC'
       WHERE id = $5 AND "prestamoId" = $6
     `, [despues.monto, despues.capital, despues.pagado, despues.estado, antes.id, id]);
     if (actualizado.rowCount !== 1) throw new Error('Una cuota de la revisión ya no existe.');
-  }
+  }, Promise.resolve());
   const ficha = deshacer ? plan.antes : plan.despues;
   const actualizado = await client.query(`
     UPDATE "Prestamo" SET monto = $1, "precioVentaArticulo" = $2, "cuotaInicial" = $3,

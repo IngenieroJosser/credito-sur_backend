@@ -136,7 +136,7 @@ function filaDePrestamo(
   };
 }
 
-async function cargarRutaConDetalle(db: TransaccionPrisma, rutaId: string) {
+function cargarRutaConDetalle(db: TransaccionPrisma, rutaId: string) {
   return db.ruta.findFirst({
     where: { id: rutaId, eliminadoEn: null },
 

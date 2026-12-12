@@ -156,7 +156,7 @@ export class CargaExpedienteHistoricoService {
       }),
     );
     const where = { expedienteId_huella: { expedienteId: id, huella } };
-    return this.prisma.$transaction(
+    return await this.prisma.$transaction(
       (tx) =>
         this.confirmarCargaEnTransaccion(tx, {
           id,

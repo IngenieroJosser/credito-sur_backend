@@ -122,14 +122,15 @@ async function aplicarFilaPlan(client, fila, financiero, deshacer) {
     await cambiarImportes(client, fila.id, fila, deshacer);
     return;
   }
-  for (const cambio of fila.cambios) {
-    const result = await client.query(` // NOSONAR: secuencial a proposito (orden de transaccion / rate limit)
+  await fila.cambios.reduce(async (anterior, cambio) => {
+    await anterior;
+    const result = await client.query(`
       UPDATE cuotas SET "fechaVencimiento" = $1::timestamp, "actualizadoEn" = now() AT TIME ZONE 'UTC'
       WHERE id = $2 AND "prestamoId" = $3 AND "fechaVencimiento" = $4::timestamp
     `, [deshacer ? cambio.actual : cambio.propuesta, cambio.cuotaId, fila.id,
       deshacer ? cambio.propuesta : cambio.actual]);
     if (result.rowCount !== 1) throw new Error('Conflicto actualizando un vencimiento.');
-  }
+  }, Promise.resolve());
   const result = await client.query(`
     UPDATE "Prestamo" SET "fechaFin" = $1::timestamp, "actualizadoEn" = now() AT TIME ZONE 'UTC',
       version = version + 1 WHERE id = $2 AND "fechaFin" = $3::timestamp

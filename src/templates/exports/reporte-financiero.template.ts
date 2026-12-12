@@ -10,7 +10,6 @@ import * as ExcelJS from 'exceljs';
 import * as PDFDocument from 'pdfkit';
 import {
   formatBogotaFecha,
-  formatBogotaFechaHora,
 } from '../../utils/date-utils';
 import {
   PALETA_PDF,

@@ -395,9 +395,14 @@ async function registrarAuditoriaCorreccion(
           .map((c) => ({ ...c.despues })),
         ...(propuestaCalendario
           ? {
-              calendario: JSON.parse(
-                JSON.stringify(propuestaCalendario),
-              ) as Prisma.InputJsonValue,
+              calendario: {
+                ...propuestaCalendario,
+                inicio: propuestaCalendario.inicio.toISOString(),
+                primerCobro: propuestaCalendario.primerCobro?.toISOString() ?? null,
+                futuras: propuestaCalendario.futuras.map(cuota => ({
+                  ...cuota, fechaVencimiento: cuota.fechaVencimiento.toISOString(),
+                })),
+              },
             }
           : {}),
       },
