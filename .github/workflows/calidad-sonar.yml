@@ -11,18 +11,18 @@ jobs:
 
     services:
       # Instancia PostgreSQL temporal y aislada para las suites *.aislada.
-      # Se publica en el puerto 55484 porque las pruebas validan ese puerto;
-      # la base es fase3_pruebas, nunca producción ni Neon.
+      # El expediente verifica también inet_server_port() dentro de PostgreSQL.
       postgres:
         image: postgres:16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: fase3_pruebas
+          PGPORT: '55484'
         ports:
-          - 55484:5432
+          - 55484:55484
         options: >-
-          --health-cmd "pg_isready -U postgres -d fase3_pruebas"
+          --health-cmd "pg_isready -h 127.0.0.1 -p 55484 -U postgres -d fase3_pruebas"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -30,7 +30,7 @@ jobs:
     env:
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:55484/fase3_pruebas?schema=public
       CREDISUR_IMPORTACION_TEST_URL: postgresql://postgres:postgres@127.0.0.1:55484/fase3_pruebas
-      CREDISUR_HABILITAR_CARGA_HISTORICA_PRUEBA: '1'
+      # Solo expediente-historico.aislada activa y restaura el modo histórico.
       # Valores de prueba: no son secretos reales, solo habilitan el arranque
       # de validaciones de entorno dentro de Jest.
       JWT_SECRET: ci-solo-pruebas-no-es-secreto

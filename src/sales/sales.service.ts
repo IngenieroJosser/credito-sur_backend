@@ -12,6 +12,12 @@ import { resolverFechaEfectivaOperativa } from '../common/fecha-efectiva-operaci
 import { CreateCashSaleDto } from './dto/create-cash-sale.dto';
 import { textoRecortado } from '../common/texto.util';
 
+class StockAgotadoEnVenta extends BadRequestException {
+  constructor() {
+    super('Producto sin stock disponible');
+  }
+}
+
 /**
  * Ventas de contado de artículos.
  *
@@ -108,8 +114,8 @@ export class SalesService {
    *  1. Antes de la transacción se busca una venta con el mismo
    *     `idempotencyKey` y, si existe, se devuelve esa (`duplicada: true`).
    *  2. Si dos reintentos entran a la vez y ambos pasan esa búsqueda, la
-   *     restricción única del `idempotencyKey` hace fallar al segundo (P2002),
-   *     y en vez de propagar el error se devuelve la venta del primero.
+   *     el segundo puede perder la última unidad o chocar con la clave única.
+   *     Tras el rollback se busca la venta confirmada del mismo vendedor.
    */
   async registrarVentaContado(dto: CreateCashSaleDto) {
     const precioVenta = Number(dto.precioVenta || 0);
@@ -137,10 +143,6 @@ export class SalesService {
       throw new NotFoundException('Producto no encontrado');
     }
 
-    if (Number(producto.stock || 0) < 1) {
-      throw new BadRequestException('Producto sin stock disponible');
-    }
-
     const referenciaId = this.generarReferenciaVenta();
     const metodoPago = dto.metodoPago || MetodoPago.EFECTIVO;
     const fechaEfectiva = resolverFechaEfectivaOperativa(dto.fechaEfectiva);
@@ -162,7 +164,8 @@ export class SalesService {
       tipo: TipoTransaccion.INGRESO,
       tipoReferencia: 'VENTA_CONTADO',
     };
-    if (dto.idempotencyKey) {
+    const buscarVentaRegistrada = async () => {
+      if (!dto.idempotencyKey) return null;
       const existente = await this.prisma.transaccion.findUnique({
         where: { idempotencyKey: dto.idempotencyKey, ...alcanceVenta },
         select: {
@@ -186,6 +189,13 @@ export class SalesService {
           duplicada: true,
         };
       }
+      return null;
+    };
+
+    const registrada = await buscarVentaRegistrada();
+    if (registrada) return registrada;
+    if (Number(producto.stock || 0) < 1) {
+      throw new StockAgotadoEnVenta();
     }
 
     let resultado: {
@@ -203,7 +213,7 @@ export class SalesService {
         });
 
         if (stockUpdate.count !== 1) {
-          throw new BadRequestException('Producto sin stock disponible');
+          throw new StockAgotadoEnVenta();
         }
 
         const caja = await this.resolveCajaVenta(tx, metodoPago);
@@ -279,32 +289,9 @@ export class SalesService {
         };
       });
     } catch (error) {
-      // Carrera de idempotencia: otro reintento idéntico ganó la creación.
-      // Devolvemos la venta ya registrada en vez de duplicar o fallar.
-      if (codigoDeError(error) === 'P2002' && dto.idempotencyKey) {
-        const existente = await this.prisma.transaccion.findUnique({
-          where: { idempotencyKey: dto.idempotencyKey, ...alcanceVenta },
-          select: {
-            id: true,
-            numeroTransaccion: true,
-            referenciaId: true,
-            monto: true,
-          },
-        });
-        if (existente) {
-          return {
-            success: true,
-            ventaId: existente.referenciaId || referenciaId,
-            clienteId: dto.clienteId,
-            productoId: dto.productoId,
-            precioVenta: Number(existente.monto ?? precioVenta),
-            metodoPago,
-            transaccionId: existente.id,
-            numeroTransaccion: existente.numeroTransaccion,
-            journalEntryId: null,
-            duplicada: true,
-          };
-        }
+      if (error instanceof StockAgotadoEnVenta || codigoDeError(error) === 'P2002') {
+        const concurrente = await buscarVentaRegistrada();
+        if (concurrente) return concurrente;
       }
       throw error;
     }

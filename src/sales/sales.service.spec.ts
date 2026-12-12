@@ -423,14 +423,14 @@ describe('SalesService venta contado', () => {
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('es idempotente: un reintento con la misma idempotencyKey no duplica la venta', async () => {
+  it.each([3, 0])('un reintento no duplica la venta con stock %i', async (stock) => {
     const prisma = {
       producto: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'producto-1',
           nombre: 'Nevera',
           costo: 650_000,
-          stock: 3,
+          stock,
         }),
       },
       transaccion: {
@@ -472,6 +472,37 @@ describe('SalesService venta contado', () => {
       ventaId: 'VENTA:PREV',
       duplicada: true,
     });
+  });
+
+  it.each([true, false])('la última unidad se vendió en paralelo, misma clave: %s', async (mismaClave) => {
+    const tx = {
+      producto: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+      transaccion: { create: jest.fn() },
+    };
+    const buscar = jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(
+      mismaClave ? {
+        id: 'trx-previa', numeroTransaccion: 'VC-1', referenciaId: 'VENTA:1', monto: 100000,
+      } : null,
+    );
+    const prisma = {
+      producto: { findUnique: jest.fn().mockResolvedValue({ stock: 1 }) },
+      transaccion: { findUnique: buscar },
+      $transaction: jest.fn((ejecutar) => ejecutar(tx)),
+    };
+    const venta = makeService(prisma).registrarVentaContado({
+      clienteId: 'cliente-1', productoId: 'producto-1', precioVenta: 100000,
+      creadoPorId: 'vendedor-1', idempotencyKey: 'venta-1',
+    });
+    if (mismaClave) {
+      await expect(venta).resolves.toMatchObject({
+        duplicada: true, transaccionId: 'trx-previa', ventaId: 'VENTA:1',
+      });
+    } else {
+      await expect(venta).rejects.toThrow('Producto sin stock disponible');
+    }
+    expect(buscar).toHaveBeenCalledTimes(2);
+    expect(buscar.mock.calls[1]).toEqual(buscar.mock.calls[0]);
+    expect(tx.transaccion.create).not.toHaveBeenCalled();
   });
 
   it('rechaza venta de contado en efectivo si no existe Caja Oficina activa', async () => {
