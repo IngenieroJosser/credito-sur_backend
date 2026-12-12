@@ -35,6 +35,7 @@ jobs:
       # de validaciones de entorno dentro de Jest.
       JWT_SECRET: ci-solo-pruebas-no-es-secreto
       JWT_REFRESH_SECRET: ci-solo-pruebas-no-es-secreto
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
     steps:
       - name: Checkout
@@ -68,7 +69,14 @@ jobs:
         # paralelo producen timeouts ambientales.
         run: npx jest --coverage --coverageReporters=lcovonly --runInBand
 
+      # secrets no puede usarse en `if:`; se expone vía env para poder
+      # omitir el análisis mientras el token no esté configurado.
+      - name: Aviso — análisis Sonar omitido
+        if: env.SONAR_TOKEN == ''
+        run: echo "SONAR_TOKEN no configurado; las pruebas y la cobertura sí corrieron."
+
       - name: Análisis SonarQube Cloud
+        if: env.SONAR_TOKEN != ''
         uses: SonarSource/sonarqube-scan-action@v6
         env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_TOKEN: ${{ env.SONAR_TOKEN }}
