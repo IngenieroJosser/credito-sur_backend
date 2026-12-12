@@ -1,7 +1,7 @@
 # Secuencia definitiva de publicación — Credisur
 
-Estado: preparado, NO ejecutado. Requiere autorización expresa para Neon,
-commits, push o despliegue.
+Estado: consolidación y validación completadas; publicación controlada
+autorizada el 12-dic-2026 (ver sección final).
 
 ## Cifras corregidas del informe de simulación
 
@@ -117,7 +117,9 @@ Verificado contra el Excel exacto (`fe4f46a2…`) y el endpoint real:
 
 ## Agrupación definitiva de commits
 
-Nada está commiteado aún. Agrupación propuesta al autorizar:
+Commits ya creados en la rama de trabajo (agrupación aplicada; hashes
+definitivos en la sección "Consolidación final y validación integrada").
+Agrupación propuesta original conservada como referencia:
 
 ### Backend (`credito-sur_backend`, rama `refactor/estructura-2026-12`)
 
@@ -193,7 +195,7 @@ Nada está commiteado aún. Agrupación propuesta al autorizar:
 ## Estado de las bases de verificación
 
 - `produccion_antes`: restauración pre-migraciones (control intacto).
-- `produccion_copia`: migraciones + corrección del crédito histórico de referencia (evidencia).
+- `produccion_copia`: migraciones + corrección de Jesús Yair (evidencia).
 - `produccion_sanidad`: migraciones + 1 calendario corregido +
   saneamiento de 1.523 fechas ejecutado + cuenta 2.4 actualizada.
 - `aceptacion` (55483): importación sintética integral real ejecutada
@@ -253,7 +255,7 @@ Flujo real: `POST /importaciones/integral/validar` → 0 errores,
 | A4 | ARTÍCULO MENSUAL 5m | →5 cuotas | `IMP-900000003-3`: 600.000, **5×120.000** ✓ |
 | A5 | ARTÍCULO QUINCENAL operativa **inicial=0** | 10 cuotas | `IMP-900000001-3`: monto **680.000**, inicial 0, **10×68.000**, sin entrada de caja por inicial ✓ (P7 corregido) |
 | A6 | ARTÍCULO QUINCENAL histórica 680.000/80.000/150.000 | 10 cuotas | `IMP-900000002-4`: 2 PAGADA 60.000 + cuota 3 PARCIAL 30.000/60.000 (fechaPago 2026-08-20) + 7 PENDIENTE 60.000; **saldo 450.000** ✓; vencimientos cada 14 días desde 2026-04-15 ✓ |
-| A7 | Artículo sintético 1.680.000/240.000/1.440.000, 8m | 16 cuotas | `IMP-900000003-4`: precio 1.680.000, inicial 240.000, monto **1.440.000**, 16×90.000, 15 PAGADA + cuota 16 PARCIAL 10.000/90.000 → **saldo 80.000**, abonos 1.360.000 ✓; expediente API confirma `saldoPendiente: 80.000` |
+| A7 | Jesús Yair sintético 1.680.000/240.000/1.440.000, 8m | 16 cuotas | `IMP-900000003-4`: precio 1.680.000, inicial 240.000, monto **1.440.000**, 16×90.000, 15 PAGADA + cuota 16 PARCIAL 10.000/90.000 → **saldo 80.000**, abonos 1.360.000 ✓; expediente API confirma `saldoPendiente: 80.000` |
 
 Sin diferencias entre lo diligenciado, la vista previa y lo persistido.
 
@@ -318,3 +320,100 @@ bloque "Corregir la obligación de una cuota" pasó a `min-h-9
 text-[11px] leading-tight` para envolver en dos líneas dentro de la
 cuadrícula de 3 columnas. `EditarPrestamoModal.test.tsx` 11/11,
 `tsc --noEmit` limpio en ambos repos.
+
+---
+
+# Consolidación final y validación integrada (12-dic-2026, cierre)
+
+## Commits
+
+Los 19 commits de la agrupación anterior quedaron intactos. Se agregaron
+5 commits correctivos sobre la misma rama `refactor/estructura-2026-12`:
+
+Backend (`credito-sur_backend`):
+- `a120dd2` fix(loans): corregir obligaciones, excedentes y reapertura de creditos
+- `40243c4` fix(payments): garantizar la integridad de los abonos y fechas efectivas
+- `d9c63c5` fix(accounting): sincronizar fechas financieras y movimientos contables
+- `9f9edb1` fix(saneamiento): garantizar la idempotencia de fechas historicas y auditoria
+
+Frontend (`credito-sur_frontend`):
+- `7903d617` fix(prestamos): corregir edicion administrativa, prorrogas y calendario historico
+
+HEAD definitivo: backend `9f9edb1`, frontend `7903d617`. Ambos árboles
+limpios, sin push ni merge.
+
+## Validación integrada (Postgres `validacion_55485`@55485, datos sintéticos)
+
+Backend real compilado (`dist/main.js`) + API REST + PostgreSQL real:
+**33/33 escenarios PASS** (`Creditos del Sur/validacion-55485.js`).
+Cubiertos: fecha efectiva sincronizada pago/cuota/caja/asiento;
+reapertura solo con deuda real; excedentes VENCIDAS/CAPITAL/SALDO_FAVOR
+(asiento 2.4)/DEVOLUCION (egreso + asiento); calendario histórico
+15→14 días sin tocar importes; cambio de artículo sin precio viejo;
+prórroga con cargo y reversión idempotente; venta de contado con fecha
+efectiva; reversión no destructiva de pago; saneamiento de fechas
+ficticias idempotente (2 corridas, +1 auditoría, +2 respaldo).
+
+UI real (Playwright/Chromium, frontend dev :3005 → backend :3120):
+**7/7 PASS** — login, buscador multi-palabra, expediente del histórico
+corregido, pestaña de pagos revertidos. Capturas en
+`verificacion-produccion/capturas-ui-55485-*.png`.
+
+## Regresiones y compilación sobre el estado consolidado
+
+- `tsc --noEmit`: limpio en ambos repos. `nest build` y `next build`: OK.
+- Suites automatizadas backend (loans+payments+accounting+sales+
+  approvals): **522 pruebas**, de las cuales 18 son las specs
+  `.aislada.*` que requieren Postgres real. En la corrida paralela
+  completa, 2 de esas 18 fallaron con `ConflictException` (P2034,
+  serialización) por contención de workers; **re-ejecutadas en serie:
+  18/18 PASS**. Los 33 escenarios integrados son una verificación
+  distinta (API real + BD real) y no se suman a los 522.
+- Frontend: 28/28 pruebas de los componentes tocados.
+- Importador/plantillas: sin cambios en esta ronda; verificación previa
+  vigente (52/52 plantillas, 116/116 importaciones, importación real
+  11 créditos/272 cuotas).
+
+## Conflictos P2034 (aclaración)
+
+Los `ConflictException` observados solo ocurrieron en la corrida
+paralela de Jest. El `P2034` se produce dentro de `prisma.$transaction`
+con aislamiento Serializable: la transacción aborta completa, sin
+escrituras parciales ni movimientos duplicados — es la protección de
+concurrencia funcionando, no un bug. En serie las mismas operaciones
+pasan. No se modificó el aislamiento ni las protecciones.
+
+## Pipelines y CRLF/LF
+
+No existe CI configurado en ninguno de los dos repos (sin
+`.github/workflows` ni `render.yaml`). El despliegue es manual:
+`start:prod` ejecuta validar-entorno → ensure-prisma-client →
+resolve-route-activation-migration → `migrate deploy` → `node dist`.
+Ningún paso corre ESLint, por lo que los ~14.600 errores prettier de
+fin de línea (preexistentes, repo-completos, incluyen `src/main.ts`)
+**no bloquean la publicación**. `nest build` y `next build` compilan
+limpios. No se hizo reformateación masiva, según lo acordado.
+
+## Entornos de prueba
+
+- Backend :3120 y frontend :3005 detenidos.
+- Contenedor `credisur-validacion` (55485) **detenido, volumen
+  conservado** (`docker start credisur-validacion` lo reactiva con los
+  datos sintéticos para reproducir).
+- `credisur-aislada` (55483) y `credisur-integracion` (55484): intactos,
+  siguen corriendo como estaban.
+- Scripts de validación conservados fuera de git:
+  `validacion-55485.js`, `ui-55485.js` (raíz del workspace).
+
+## Secuencia de publicación (sin cambios)
+
+1. Respaldo actualizado de producción.
+2. Restauración y comprobación aislada.
+3. Publicación coordinada de backend y frontend.
+4. Aplicación de las diez migraciones pendientes (`migrate deploy`).
+5. Saneamiento de fechas de pago artificiales (~1.527 filas esperadas).
+6. Corrección de los calendarios quincenales elegibles (~61).
+7. Verificación financiera y operativa posterior.
+
+Sin migraciones nuevas: el esquema actual ya cubre todas las
+correcciones. Sin push, merge, despliegue ni Neon hasta autorización.
