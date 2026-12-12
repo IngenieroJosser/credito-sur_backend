@@ -54,70 +54,33 @@ WHERE false;  -- estructura; las filas se insertan en el paso 1
 -- ============ 1. RESPALDO de las filas afectadas ============
 WITH ultima AS (
   SELECT DISTINCT ON (c."prestamoId") c."prestamoId", c.id AS ultima_id
-  FROM cuotas c
-  JOIN "Prestamo" p ON p.id = c."prestamoId"
+  FROM cuotas c JOIN "Prestamo" p ON p.id = c."prestamoId"
   WHERE p."cargaHistoricaEn" IS NOT NULL AND c."montoPagado" > 0
   ORDER BY c."prestamoId", c."numeroCuota" DESC
-),
-objetivo AS (
-  SELECT c.id
-  FROM cuotas c
-  JOIN "Prestamo" p ON p.id = c."prestamoId"
-  WHERE p."cargaHistoricaEn" IS NOT NULL
-    AND c."montoPagado" > 0
-    AND c."fechaPago" IS NOT NULL
+), objetivo AS MATERIALIZED (
+  SELECT c.id, c."fechaPago" AS anterior
+  FROM cuotas c JOIN "Prestamo" p ON p.id = c."prestamoId"
+  WHERE p."cargaHistoricaEn" IS NOT NULL AND c."montoPagado" > 0
     AND c."fechaPago"::date = c."fechaVencimiento"::date
     AND NOT EXISTS (SELECT 1 FROM ultima u WHERE u.ultima_id = c.id)
     AND NOT EXISTS (SELECT 1 FROM detalles_pago d WHERE d."cuotaId" = c.id)
+  FOR UPDATE OF c
+), modificadas AS (
+  UPDATE cuotas c SET "fechaPago" = NULL, "actualizadoEn" = now()
+  FROM objetivo o WHERE o.id = c.id AND c."fechaPago" = o.anterior
+  RETURNING c.id, c."prestamoId", c."numeroCuota", o.anterior, c."fechaVencimiento", c."montoPagado", c.estado
+), respaldadas AS (
+  INSERT INTO respaldo_fechas_pago_sanidad_20261212
+    (cuota_id, "prestamoId", "numeroCuota", fecha_pago_anterior, fecha_vencimiento, "montoPagado", estado, saneado_en)
+  SELECT m.*, now() FROM modificadas m RETURNING cuota_id
 )
-INSERT INTO respaldo_fechas_pago_sanidad_20261212
-  (cuota_id, "prestamoId", "numeroCuota", fecha_pago_anterior,
-   fecha_vencimiento, "montoPagado", estado, saneado_en)
-SELECT c.id, c."prestamoId", c."numeroCuota", c."fechaPago",
-       c."fechaVencimiento", c."montoPagado", c.estado, now()
-FROM cuotas c JOIN objetivo o ON o.id = c.id;
-
--- ============ 2. UPDATE saneamiento ============
-WITH ultima AS (
-  SELECT DISTINCT ON (c."prestamoId") c."prestamoId", c.id AS ultima_id
-  FROM cuotas c
-  JOIN "Prestamo" p ON p.id = c."prestamoId"
-  WHERE p."cargaHistoricaEn" IS NOT NULL AND c."montoPagado" > 0
-  ORDER BY c."prestamoId", c."numeroCuota" DESC
-)
-UPDATE cuotas c
-SET "fechaPago" = NULL, "actualizadoEn" = now()
-FROM "Prestamo" p
-WHERE p.id = c."prestamoId"
-  AND p."cargaHistoricaEn" IS NOT NULL
-  AND c."montoPagado" > 0
-  AND c."fechaPago" IS NOT NULL
-  AND c."fechaPago"::date = c."fechaVencimiento"::date
-  AND NOT EXISTS (SELECT 1 FROM ultima u WHERE u.ultima_id = c.id)
-  AND NOT EXISTS (SELECT 1 FROM detalles_pago d WHERE d."cuotaId" = c.id);
-
--- ============ 3. AUDITORIA (solo si hubo filas) ============
--- Idempotente: si el UPDATE no toco nada (segunda ejecucion), no se
--- genera un evento de auditoria vacio.
-DO $$
-DECLARE
-  filas_respaldo bigint;
-BEGIN
-  SELECT COUNT(*) INTO filas_respaldo
-  FROM respaldo_fechas_pago_sanidad_20261212;
-  IF filas_respaldo > 0 THEN
-    INSERT INTO registros_auditoria
-      (id, "usuarioId", "rolUsuario", accion, entidad, "entidadId",
-       "valoresAnteriores", "valoresNuevos", cambios, "creadoEn")
-    VALUES (gen_random_uuid(), NULL, NULL,
-       'SANEAMIENTO_FECHAS_PAGO_FICTICIAS', 'Cuota', 'Lote',
-       jsonb_build_object('filas', filas_respaldo,
-                          'tabla_respaldo', 'respaldo_fechas_pago_sanidad_20261212'),
+INSERT INTO registros_auditoria
+  (id, "usuarioId", "rolUsuario", accion, entidad, "entidadId", "valoresAnteriores", "valoresNuevos", cambios, "creadoEn")
+SELECT gen_random_uuid(), NULL, NULL, 'SANEAMIENTO_FECHAS_PAGO_FICTICIAS', 'Cuota', 'Lote',
+       jsonb_build_object('filas', count(*), 'tabla_respaldo', 'respaldo_fechas_pago_sanidad_20261212'),
        jsonb_build_object('fechaPago', NULL),
-       jsonb_build_object('motivo', 'Fechas de pago artificiales del importador anterior; evidencia en verificacion-produccion/saneamiento-fechas-ficticias.sql'),
-       now());
-  END IF;
-END $$;
+       jsonb_build_object('motivo', 'Fechas de pago artificiales del importador anterior'), now()
+FROM respaldadas HAVING count(*) > 0;
 
 -- ============ 4. VERIFICACION (debe devolver 0) ============
 WITH ultima AS (
