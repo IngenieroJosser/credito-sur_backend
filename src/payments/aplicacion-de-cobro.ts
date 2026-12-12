@@ -24,20 +24,26 @@ type CuotaDeCobro = Pick<
     'montoCapital' | 'montoInteres' | 'montoInteresMora'
   >[];
 };
-type CreditoParaAplicar = { cuotas: CuotaDeCobro[] };
+type AjustesDeCobro = { ajustesDestino?: CuotaDeCobro['detallesPago'] };
+type CreditoParaAplicar = { cuotas: (CuotaDeCobro & AjustesDeCobro)[] };
 
 export const desgloseVigente = {
   where: { pago: { reversion: null } },
   select: { montoCapital: true, montoInteres: true, montoInteresMora: true },
 } as const;
 
-export function partesPendientes(cuota: CuotaDeCobro) {
+export const aplicacionVigente = {
+  detallesPago: desgloseVigente,
+  ajustesDestino: { select: desgloseVigente.select },
+} as const;
+
+export function partesPendientes(cuota: CuotaDeCobro & AjustesDeCobro) {
   const totales = {
     capital: 0,
     interes: 0,
     mora: 0,
   };
-  for (const detalle of cuota.detallesPago ?? []) {
+  for (const detalle of [...(cuota.detallesPago ?? []), ...(cuota.ajustesDestino ?? [])]) {
     totales.capital += Number(detalle.montoCapital);
     totales.interes += Number(detalle.montoInteres);
     totales.mora += Number(detalle.montoInteresMora);
@@ -328,7 +334,7 @@ export function calcularAplicacionAbono(
     const cCapital = Number(cuota.montoCapital);
     const cInteres = Number(cuota.montoInteres);
     const yaPagado = Number(cuota.montoPagado);
-    const pendientes = cuota.detallesPago?.length
+    const pendientes = cuota.detallesPago?.length || cuota.ajustesDestino?.length
       ? partesPendientes(cuota)
       : null;
     const capitalPendiente =

@@ -17,6 +17,16 @@ const cuota = (numeroCuota: number, vence: string, modificaciones = {}) => ({
   ...modificaciones,
 });
 
+it('conserva la imputación de un excedente aplicado a capital en el cobro siguiente', () => {
+  const ajustada = {
+    ...cuota(1, '2026-12-10'), monto: dinero(95000), montoCapital: dinero(90000),
+    montoPagado: dinero(45000), estado: EstadoCuota.PARCIAL,
+    ajustesDestino: [{ montoCapital: dinero(45000), montoInteres: dinero(0), montoInteresMora: dinero(0) }],
+  };
+  const resultado = aplicarCobro({ cuotas: [ajustada] }, 50000, dia('2026-12-11'), { tipo: 'PAGO' });
+  expect(resultado.detallesPago[0]).toMatchObject({ montoCapital: 45000, montoInteres: 5000 });
+});
+
 it('solo acepta como pago ordinario el importe pendiente registrado, no el importe que indique la pantalla', () => {
   const credito = {
     cuotas: [cuota(1, '2026-12-10', { montoPagado: dinero(20_000) })],

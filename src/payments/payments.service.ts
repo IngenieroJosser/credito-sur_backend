@@ -2,7 +2,7 @@ import { formatCurrency } from '../utils/date-utils';
 import {
   aplicarCobro,
   calcularAplicacionAbono,
-  desgloseVigente,
+  aplicacionVigente,
   validarPagoOrdinario,
 } from './aplicacion-de-cobro';
 import {
@@ -128,7 +128,7 @@ const prestamoParaCobrar = Prisma.validator<Prisma.PrestamoDefaultArgs>()({
         },
       },
       orderBy: { numeroCuota: 'asc' },
-      include: { detallesPago: desgloseVigente },
+      include: aplicacionVigente,
     },
     cliente: {
       select: { id: true, dni: true, nombres: true, apellidos: true },

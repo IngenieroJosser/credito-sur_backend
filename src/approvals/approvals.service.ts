@@ -40,7 +40,7 @@ import {
 } from '../utils/date-utils';
 import { LedgerService } from '../accounting/ledger.service';
 import { resolverFechaEfectivaOperativa } from '../common/fecha-efectiva-operacion';
-import { aplicarCobro, desgloseVigente } from '../payments/aplicacion-de-cobro';
+import { aplicarCobro, aplicacionVigente } from '../payments/aplicacion-de-cobro';
 import { randomUUID } from 'crypto';
 import {
   calcularAmortizacionFrancesa,
@@ -1949,7 +1949,7 @@ export class ApprovalsService {
             },
           },
           orderBy: { numeroCuota: 'asc' },
-          include: { detallesPago: desgloseVigente },
+          include: aplicacionVigente,
         },
         cliente: { select: { id: true } },
       },
@@ -1982,7 +1982,7 @@ export class ApprovalsService {
               },
             },
             orderBy: { numeroCuota: 'asc' },
-            include: { detallesPago: desgloseVigente },
+            include: aplicacionVigente,
           },
           cliente: { select: { id: true } },
         },

@@ -17,6 +17,7 @@ const pagoBase = {
     {
       cuota: {
         id: 'cuota-1',
+        detallesPago: [],
         numeroCuota: 1,
         estado: 'PAGADA',
         fechaPago: new Date('2026-03-10T12:00:00-05:00'),
@@ -50,6 +51,8 @@ function prismaDePrueba(pago: unknown = pagoBase) {
       update: jest.fn().mockResolvedValue({ id: 'pago-1' }),
     },
     cuota: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    journalEntry: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    arqueoCaja: { findFirst: jest.fn().mockResolvedValue(null) },
     transaccion: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     registroAuditoria: { create: jest.fn().mockResolvedValue({}) },
   };
@@ -83,6 +86,10 @@ describe('corregirFechaPago', () => {
       where: { id: { in: ['cuota-1'] } },
       data: { fechaPago: new Date('2026-03-12T00:00:00-05:00') },
     });
+    expect(tx.journalEntry.updateMany).toHaveBeenCalledWith({
+      where: { referenceType: 'PAGO', referenceId: pagoBase.id },
+      data: { fechaContable: new Date('2026-03-12T00:00:00-05:00') },
+    });
     // El movimiento de caja sigue la misma fecha efectiva del cobro.
     expect(tx.transaccion.updateMany).toHaveBeenCalledWith({
       where: {
@@ -100,6 +107,24 @@ describe('corregirFechaPago', () => {
         }),
       }),
     );
+  });
+
+  it('no mueve la liquidación realizada por un abono posterior en el mismo instante', async () => {
+    const { prisma, tx } = prismaDePrueba({
+      ...pagoBase, versionAplicacion: 1,
+      detalles: [{ cuota: { ...pagoBase.detalles[0].cuota, detallesPago: [
+        { pago: { id: 'otro', versionAplicacion: 2, fechaPago: pagoBase.fechaPago } },
+      ] } }],
+    });
+    await corregirFechaPago(prisma, pagoBase.id, admin, '2026-03-09', 'Corrección del primer abono');
+    expect(tx.cuota.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('no altera un arqueo confirmado', async () => {
+    const { prisma, tx } = prismaDePrueba();
+    tx.arqueoCaja.findFirst.mockResolvedValue({ id: 'cerrado' });
+    await expect(corregirFechaPago(prisma, pagoBase.id, admin, '2026-03-09', 'Corregir recaudo anterior')).rejects.toThrow(/cerrado/);
+    expect(tx.pago.update).not.toHaveBeenCalled();
   });
 
   it('rechaza pagos revertidos, fechas futuras y actores sin rol administrativo', async () => {

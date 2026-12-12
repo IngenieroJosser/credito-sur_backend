@@ -14,12 +14,8 @@ import { leerFechaDeEdicion } from '../loans/edicion-plan-con-historial';
  * Corrección administrativa de la fecha efectiva de un pago ya registrado
  * (típicamente un abono histórico importado con la fecha equivocada).
  *
- * Solo mueve `Pago.fechaPago`, el `Cuota.fechaPago` de las cuotas que ese
- * pago terminó de pagar y el `fechaTransaccion` del movimiento de caja
- * asociado (`fechaTransaccion` ES la fecha efectiva del movimiento: si la
- * fecha de recaudo cambia, el movimiento de caja debe caer en el mismo
- * día). No toca montos ni asientos: la plata es la misma; cambia el día en
- * que los informes la ubican.
+ * Ajusta la fecha efectiva del recaudo, la liquidación acreditada, el
+ * movimiento y el asiento. No modifica importes, líneas ni fechas de registro.
  */
 export async function corregirFechaPago(
   prisma: PrismaService,
@@ -67,6 +63,10 @@ export async function corregirFechaPago(
                   select: {
                     id: true,
                     numeroCuota: true,
+                    detallesPago: {
+                      where: { pago: { reversion: null } },
+                      select: { pago: { select: { id: true, versionAplicacion: true, fechaPago: true } } },
+                    },
                     estado: true,
                     fechaPago: true,
                   },
@@ -98,18 +98,38 @@ export async function corregirFechaPago(
           throw new BadRequestException('El pago ya tiene esa fecha.');
         }
 
-        // Solo se re-fecha la cuota cuya fecha de pago es la de ESTE pago: la
-        // cuota que este pago terminó de pagar. Una cuota pagada después por
-        // otro pago conserva su propia fecha.
-        const cuotasAFijar = pago.detalles
-          .map((d) => d.cuota)
-          .filter(
-            (c) =>
-              c.estado === 'PAGADA' &&
-              c.fechaPago &&
-              getBogotaDayKey(c.fechaPago) === diaAnterior,
-          );
+        const candidatos = pago.detalles.map(d => d.cuota).filter(c =>
+          c.estado === 'PAGADA' && c.fechaPago?.getTime() === fechaAnterior.getTime(),
+        );
+        // Dos abonos pueden compartir incluso la misma hora. La versión registra
+        // el orden de aplicación, no necesariamente el orden de las fechas.
+        const cuotasAFijar = candidatos.filter(c => {
+          const otros = c.detallesPago.filter(d => d.pago.id !== pago.id);
+          if (!otros.length) return true;
+          if (pago.versionAplicacion != null) {
+            const version = pago.versionAplicacion;
+            return otros.every(d => d.pago.versionAplicacion == null || d.pago.versionAplicacion < version);
+          }
+          if (otros.some(d => d.pago.versionAplicacion != null)) return false;
+          if (otros.some(d => d.pago.fechaPago.getTime() === fechaAnterior.getTime())) {
+            throw new ConflictException('No se puede distinguir qué abono liquidó la cuota. Concilie los pagos antes de cambiar la fecha.');
+          }
+          return true;
+        });
         const idsCuotas = [...new Set(cuotasAFijar.map((c) => c.id))];
+
+        const dias = [diaAnterior, getBogotaDayKey(nuevaFecha)].filter((d): d is string => Boolean(d));
+        const cierre = pago.rutaId && await tx.rutaJornada.findFirst({
+          where: { rutaId: pago.rutaId, fechaOperativa: { in: dias }, estado: { not: 'ABIERTA' } },
+          select: { id: true },
+        });
+        if (cierre || await tx.arqueoCaja.findFirst({
+          where: {
+            estado: 'CONFIRMADO', fechaOperativa: { in: dias },
+            caja: { transacciones: { some: { tipoReferencia: 'PAGO', referenciaId: pago.numeroPago, tipo: 'INGRESO' } } },
+          },
+          select: { id: true },
+        })) throw new ConflictException('La corrección afecta una jornada o un arqueo cerrado. Concilie el cierre antes de continuar.');
 
         await tx.pago.update({
           where: { id: pagoId },
@@ -125,10 +145,11 @@ export async function corregirFechaPago(
           });
         }
 
-        // El movimiento de caja del cobro sigue la misma fecha efectiva:
-        // `fechaTransaccion` es la fecha que reportan los informes de caja.
-        // El asiento contable no se toca (JournalEntry solo tiene createdAt,
-        // la fecha de registro contable).
+        // El asiento conserva su fecha de registro y todas sus líneas.
+        await tx.journalEntry.updateMany({
+          where: { referenceType: 'PAGO', referenceId: pago.id },
+          data: { fechaContable: nuevaFecha },
+        });
         await tx.transaccion.updateMany({
           where: {
             tipoReferencia: 'PAGO',
