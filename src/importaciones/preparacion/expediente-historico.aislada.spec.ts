@@ -25,11 +25,11 @@ const url = process.env.CREDISUR_IMPORTACION_TEST_URL;
       if (
         conexion.protocol !== 'postgresql:' ||
         conexion.hostname !== '127.0.0.1' ||
-        conexion.port !== '55483' ||
+        conexion.port !== '55484' ||
         conexion.pathname !== '/fase3_pruebas'
       ) {
         throw new Error(
-          'Esta prueba requiere la instancia aislada de CrediSur.',
+          'Esta prueba requiere la instancia de integración local de CrediSur (puerto 55484).',
         );
       }
       process.env.DATABASE_URL = conexion.href;
