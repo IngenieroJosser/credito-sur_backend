@@ -14,6 +14,7 @@ import {
 import {
   calculateDateRange,
   getBogotaDayKey,
+  getBogotaWeekday,
   getBogotaStartEndOfDay,
   TimeFilterPeriod as BogotaPeriod,
 } from '../utils/date-utils';
@@ -57,6 +58,7 @@ type PuntoTendencia = {
   label: string;
   value: number;
   target: number;
+  diaNoLaboral?: boolean;
 };
 
 /**
@@ -820,7 +822,7 @@ export class DashboardService {
 
       for (let i = 0; i <= maxDays; i++) {
         const currentDate = new Date(startDate);
-        currentDate.setDate(startDate.getDate() + i);
+        currentDate.setUTCDate(startDate.getUTCDate() + i);
 
         // No procesar días futuros
         if (currentDate > endDate) break;
@@ -833,6 +835,17 @@ export class DashboardService {
 
         const pagos = pagosPorDiaKey.get(dayKey) || 0;
         const total = pagos;
+        const dia = getBogotaWeekday(currentDate);
+        const mes = currentDate.toLocaleDateString('es-CO', {
+          timeZone: 'America/Bogota',
+          month: 'short',
+        });
+        const label = `${daysOfWeek[dia]} ${Number(hoyBogotaKey.slice(-2))}/${mes}`;
+        // El libro conserva el cobro aunque no haya jornada de ruta.
+        if (dia === 0) {
+          result.push({ label, value: total, target: 0, diaNoLaboral: true });
+          continue;
+        }
 
         // Calcular meta operativa del día: una cuota objetivo por préstamo
         const cuotaObjetivoPorPrestamo = new Map<string, number>();
@@ -869,14 +882,6 @@ export class DashboardService {
           0,
         );
 
-        // Crear etiqueta más descriptiva: día de semana + fecha
-        const dayName = daysOfWeek[currentDate.getDay()];
-        const dayNumber = currentDate.getDate();
-        const monthName = currentDate.toLocaleDateString('es-CO', {
-          month: 'short',
-        });
-        const label = `${dayName} ${dayNumber}/${monthName}`;
-
         result.push({
           label,
           value: total,
@@ -903,10 +908,12 @@ export class DashboardService {
         const dayKey = dayStartBogota.toISOString();
         const cutoffTime = dayEndBogota.getTime();
         const hoyBogotaKey = getBogotaDayKey(cursor);
-        const monthKey = `${dayStartBogota.getFullYear()}-${String(dayStartBogota.getMonth() + 1).padStart(2, '0')}`;
+        const monthKey = hoyBogotaKey.slice(0, 7);
 
         const pagos = pagosPorDiaKey.get(dayKey) || 0;
-        const value = pagos;
+        monthMapValue.set(monthKey, (monthMapValue.get(monthKey) || 0) + pagos);
+        cursor.setUTCDate(cursor.getUTCDate() + 1);
+        if (getBogotaWeekday(dayStartBogota) === 0) continue;
 
         // Calcular meta operativa del día: una cuota objetivo por préstamo
         const cuotaObjetivoPorPrestamo = new Map<string, number>();
@@ -948,33 +955,22 @@ export class DashboardService {
           0,
         );
 
-        monthMapValue.set(monthKey, (monthMapValue.get(monthKey) || 0) + value);
         monthMapTarget.set(
           monthKey,
           (monthMapTarget.get(monthKey) || 0) + target,
         );
 
-        cursor.setDate(cursor.getDate() + 1);
       }
 
       // Generar puntos de tendencia por mes dentro del rango
-      const current = new Date(
-        startDate.getFullYear(),
-        startDate.getMonth(),
-        1,
-      );
-      const { startDate: currentStart } = getBogotaStartEndOfDay(current);
-      current.setTime(currentStart.getTime());
-
-      while (current <= endDate) {
-        const key = `${current.getFullYear()}-${String(current.getMonth() + 1).padStart(2, '0')}`;
-        const total = monthMapValue.get(key) || 0;
+      for (const [key, total] of monthMapValue) {
         const target = monthMapTarget.get(key) || 0;
 
-        const monthName = current.toLocaleDateString('es-CO', {
+        const monthName = new Date(key + '-01T12:00:00Z').toLocaleDateString('es-CO', {
+          timeZone: 'America/Bogota',
           month: 'short',
         });
-        const label = `${monthName} ${current.getFullYear()}`;
+        const label = `${monthName} ${key.slice(0, 4)}`;
 
         result.push({
           label,
@@ -982,8 +978,6 @@ export class DashboardService {
           target,
         });
 
-        // Avanzar al siguiente mes
-        current.setMonth(current.getMonth() + 1);
       }
     }
 
