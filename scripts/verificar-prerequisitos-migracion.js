@@ -115,6 +115,49 @@ async function esquemaTieneLaMigracion(cliente) {
   return r.rows[0].n === TABLAS.length;
 }
 
+/** Migración ya aplicada: verificar que el esquema la refleja y salir. */
+async function confirmarMigracionAplicada(cliente) {
+  if (await esquemaTieneLaMigracion(cliente)) {
+    console.log(
+      `[prerequisitos] La migración ${MIGRACION} ya está aplicada y el esquema la refleja. ` +
+        'No se requieren comprobaciones de permisos DDL.',
+    );
+    return;
+  }
+  console.error(
+    `[prerequisitos] _prisma_migrations marca ${MIGRACION} como aplicada, pero faltan ` +
+      'columnas busquedaNorm. Hay que revisar el estado real de la base antes de desplegar.',
+  );
+  process.exit(1);
+}
+
+function textoUnaccent(permisos) {
+  if (permisos.instalada) return 'instalada';
+  if (permisos.disponible) return 'disponible';
+  return 'NO disponible';
+}
+
+/** Permisos DDL que la migración pendiente necesita del rol de la base. */
+function fallosDePermisos(permisos) {
+  const fallos = [];
+  if (!permisos.instalada && !permisos.disponible) {
+    fallos.push('la extensión «unaccent» no está disponible en este PostgreSQL');
+  }
+  // CREATE EXTENSION solo hace falta si unaccent no está instalada.
+  if (!permisos.instalada && !permisos.crear_extension) {
+    fallos.push('el rol de la base no tiene CREATE: no puede crear la extensión «unaccent»');
+  }
+  // CREATE OR REPLACE FUNCTION necesita CREATE en el esquema siempre que la
+  // migración esté pendiente, unaccent esté instalada o no.
+  if (!permisos.crear_funcion) {
+    fallos.push("el rol no tiene CREATE en el esquema «public»: no puede crear la función norm_busqueda()");
+  }
+  if (!permisos.titular_tablas) {
+    fallos.push('el rol no es titular de las 10 tablas que reciben la columna busquedaNorm');
+  }
+  return fallos;
+}
+
 async function main() {
   const original = process.env.DATABASE_URL;
   if (!original) {
@@ -129,8 +172,10 @@ async function main() {
   try {
     cliente = await conectar(candidatas);
   } catch (error) {
+    // Solo el código/nombre del error: `error.message` puede arrastrar la
+    // cadena de conexión con credenciales.
     console.error(
-      `[prerequisitos] No se pudo conectar a la base en ${hostDe(original)}: ${error.message}`,
+      `[prerequisitos] No se pudo conectar a la base en ${hostDe(original)}: ${error.code || error.name}`,
     );
     process.exit(1);
   }
@@ -139,18 +184,8 @@ async function main() {
     const estado = await estadoMigracion(cliente);
 
     if (estado === 'aplicada') {
-      if (await esquemaTieneLaMigracion(cliente)) {
-        console.log(
-          `[prerequisitos] La migración ${MIGRACION} ya está aplicada y el esquema la refleja. ` +
-            'No se requieren comprobaciones de permisos DDL.',
-        );
-        return;
-      }
-      console.error(
-        `[prerequisitos] _prisma_migrations marca ${MIGRACION} como aplicada, pero faltan ` +
-          'columnas busquedaNorm. Hay que revisar el estado real de la base antes de desplegar.',
-      );
-      process.exit(1);
+      await confirmarMigracionAplicada(cliente);
+      return;
     }
 
     if (estado !== 'pendiente') {
@@ -162,29 +197,14 @@ async function main() {
     }
 
     const r = await cliente.query(CONSULTA_PERMISOS);
-    const { disponible, instalada, crear_extension, crear_funcion, titular_tablas } = r.rows[0];
+    const permisos = r.rows[0];
     console.log(
-      `[prerequisitos] ${MIGRACION} pendiente | unaccent ` +
-        `${instalada ? 'instalada' : disponible ? 'disponible' : 'NO disponible'} | ` +
-        `crear_extension=${crear_extension} crear_funcion=${crear_funcion} titular_tablas=${titular_tablas}`,
+      `[prerequisitos] ${MIGRACION} pendiente | unaccent ${textoUnaccent(permisos)} | ` +
+        `crear_extension=${permisos.crear_extension} crear_funcion=${permisos.crear_funcion} ` +
+        `titular_tablas=${permisos.titular_tablas}`,
     );
 
-    const fallos = [];
-    if (!instalada && !disponible) {
-      fallos.push('la extensión «unaccent» no está disponible en este PostgreSQL');
-    }
-    // CREATE EXTENSION solo hace falta si unaccent no está instalada.
-    if (!instalada && !crear_extension) {
-      fallos.push('el rol de la base no tiene CREATE: no puede crear la extensión «unaccent»');
-    }
-    // CREATE OR REPLACE FUNCTION necesita CREATE en el esquema siempre que la
-    // migración esté pendiente, unaccent esté instalada o no.
-    if (!crear_funcion) {
-      fallos.push("el rol no tiene CREATE en el esquema «public»: no puede crear la función norm_busqueda()");
-    }
-    if (!titular_tablas) {
-      fallos.push('el rol no es titular de las 10 tablas que reciben la columna busquedaNorm');
-    }
+    const fallos = fallosDePermisos(permisos);
 
     if (fallos.length > 0) {
       console.error(
