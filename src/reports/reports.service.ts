@@ -71,6 +71,23 @@ import {
 
 @Injectable()
 export class ReportsService {
+  private agregarBusqueda(where: Prisma.PrestamoWhereInput, busqueda?: string) {
+    const tokens = tokensNormalizadosDeBusqueda(busqueda ?? '');
+    if (!tokens.length) return;
+
+    // Mantener los filtros previos, incluido el OR de estados.
+    const previas = where.AND ?? [];
+    where.AND = [
+      ...(Array.isArray(previas) ? previas : [previas]),
+      ...tokens.map((token) => ({
+        OR: [
+          { busquedaNorm: { contains: token } },
+          { cliente: { busquedaNorm: { contains: token } } },
+        ],
+      })),
+    ];
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificacionesService: NotificacionesService,
@@ -315,22 +332,7 @@ export class ReportsService {
     ];
 
     // Aplicar filtros
-    if (filtros.busqueda?.trim()) {
-      // Cada palabra debe aparecer en al menos un campo, tolerante a
-      // tildes. Va en AND para no pisar el OR de estado de arriba.
-      const condiciones = tokensNormalizadosDeBusqueda(filtros.busqueda).map((token) => ({
-        OR: [
-          { busquedaNorm: { contains: token } },
-          { cliente: { busquedaNorm: { contains: token } } },
-        ],
-      }));
-      const previas: Prisma.PrestamoWhereInput[] = Array.isArray(whereConditions.AND)
-        ? whereConditions.AND
-        : whereConditions.AND
-          ? [whereConditions.AND]
-          : [];
-      whereConditions.AND = [...previas, ...condiciones];
-    }
+    this.agregarBusqueda(whereConditions, filtros.busqueda);
 
     if (filtros.nivelRiesgo) {
       // Se anota el objeto: `cliente` es un `XOR` de Prisma (filtro de relacion o filtro de
@@ -721,22 +723,7 @@ export class ReportsService {
       ...this.filtroRutaScopePrestamo(actor),
     };
 
-    if (filtros.busqueda?.trim()) {
-      // Cada palabra debe aparecer en al menos un campo, tolerante a
-      // tildes. Va en AND para combinarse con los demás filtros.
-      const condiciones = tokensNormalizadosDeBusqueda(filtros.busqueda).map((token) => ({
-        OR: [
-          { busquedaNorm: { contains: token } },
-          { cliente: { busquedaNorm: { contains: token } } },
-        ],
-      }));
-      const previas: Prisma.PrestamoWhereInput[] = Array.isArray(whereConditions.AND)
-        ? whereConditions.AND
-        : whereConditions.AND
-          ? [whereConditions.AND]
-          : [];
-      whereConditions.AND = [...previas, ...condiciones];
-    }
+    this.agregarBusqueda(whereConditions, filtros.busqueda);
 
     if (filtros.nivelRiesgo) {
       // Se anota el objeto: `cliente` es un `XOR` de Prisma (filtro de relacion o filtro de

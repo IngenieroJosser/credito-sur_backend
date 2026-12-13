@@ -143,6 +143,13 @@ type TransaccionDelListado = Prisma.TransaccionGetPayload<
   typeof transaccionDelListado
 >;
 
+const relacionesDeGasto = {
+  cobrador: { select: { nombres: true, apellidos: true } },
+  ruta: { select: { nombre: true } },
+  caja: { select: { nombre: true } },
+  categoria: { select: { nombre: true } },
+} satisfies Prisma.GastoInclude;
+
 @Injectable()
 export class AccountingService {
   private readonly logger = new Logger(AccountingService.name);
@@ -4394,6 +4401,30 @@ export class AccountingService {
   // GASTOS
   // =====================
 
+  private presentarGasto(
+    g: Prisma.GastoGetPayload<{ include: typeof relacionesDeGasto }>,
+    registradoPor: { id: string; nombres: string; apellidos: string } | null,
+  ) {
+    return {
+      id: g.id,
+      numero: g.numeroGasto,
+      fecha: formatBogotaOffsetIso(g.fechaGasto),
+      tipo: g.tipoGasto,
+      monto: Number(g.monto),
+      descripcion: g.descripcion,
+      cobradorId: g.cobradorId,
+      cobrador: `${g.cobrador.nombres} ${g.cobrador.apellidos}`,
+      registradoPor,
+      ruta: g.ruta?.nombre || 'Sin ruta',
+      caja: g.caja.nombre,
+      categoriaId: g.categoriaId || null,
+      categoria: g.categoria?.nombre || null,
+      estado: g.estadoAprobacion,
+      esProvisional: g.esProvisional,
+      resultadoRevisionGasto: g.resultadoRevisionGasto,
+    };
+  }
+
   async getGastos(filtros: {
     rutaId?: string;
     estado?: string;
@@ -4414,12 +4445,7 @@ export class AccountingService {
         where,
         skip,
         take: limit,
-        include: {
-          cobrador: { select: { nombres: true, apellidos: true } },
-          ruta: { select: { nombre: true } },
-          caja: { select: { nombre: true } },
-          categoria: { select: { nombre: true } },
-        },
+        include: relacionesDeGasto,
         // Desempate por id: dos gastos con la misma fecha no pueden
         // saltarse ni repetirse entre páginas.
         orderBy: [{ fechaGasto: 'desc' }, { id: 'desc' }],
@@ -4440,24 +4466,7 @@ export class AccountingService {
     const registradosPor = await this.registradosPorDeGastos(gastos);
 
     return {
-      data: gastos.map((g) => ({
-        id: g.id,
-        numero: g.numeroGasto,
-        fecha: formatBogotaOffsetIso(g.fechaGasto),
-        tipo: g.tipoGasto,
-        monto: Number(g.monto),
-        descripcion: g.descripcion,
-        cobradorId: g.cobradorId,
-        cobrador: `${g.cobrador.nombres} ${g.cobrador.apellidos}`,
-        registradoPor: registradosPor.get(g.id) ?? null,
-        ruta: g.ruta?.nombre || 'Sin ruta',
-        caja: g.caja.nombre,
-        categoriaId: g.categoriaId || null,
-        categoria: g.categoria?.nombre || null,
-        estado: g.estadoAprobacion,
-        esProvisional: g.esProvisional,
-        resultadoRevisionGasto: g.resultadoRevisionGasto,
-      })),
+      data: gastos.map((g) => this.presentarGasto(g, registradosPor.get(g.id) ?? null)),
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
       totales: { montoTotal: Number(agregado._sum.monto ?? 0) },
     };
@@ -4518,12 +4527,7 @@ export class AccountingService {
       grupos.map((grupo) =>
         this.prisma.gasto.findMany({
           where: { AND: [where, { cobradorId: grupo.cobradorId }] },
-          include: {
-            cobrador: { select: { nombres: true, apellidos: true } },
-            ruta: { select: { nombre: true } },
-            caja: { select: { nombre: true } },
-            categoria: { select: { nombre: true } },
-          },
+          include: relacionesDeGasto,
           orderBy: [{ fechaGasto: 'desc' }, { id: 'desc' }],
           take: 10,
         }),
@@ -4547,24 +4551,7 @@ export class AccountingService {
         ruta: mezclaRutas ? 'Varias rutas' : primero?.ruta?.nombre || 'Sin ruta',
         total: Number(grupo._sum.monto ?? 0),
         count: grupo._count._all,
-        gastos: gastos.map((g) => ({
-          id: g.id,
-          numero: g.numeroGasto,
-          fecha: formatBogotaOffsetIso(g.fechaGasto),
-          tipo: g.tipoGasto,
-          monto: Number(g.monto),
-          descripcion: g.descripcion,
-          cobradorId: g.cobradorId,
-          cobrador: `${g.cobrador.nombres} ${g.cobrador.apellidos}`,
-          registradoPor: registradosPor.get(g.id) ?? null,
-          ruta: g.ruta?.nombre || 'Sin ruta',
-          caja: g.caja.nombre,
-          categoriaId: g.categoriaId || null,
-          categoria: g.categoria?.nombre || null,
-          estado: g.estadoAprobacion,
-          esProvisional: g.esProvisional,
-          resultadoRevisionGasto: g.resultadoRevisionGasto,
-        })),
+        gastos: gastos.map((g) => this.presentarGasto(g, registradosPor.get(g.id) ?? null)),
       };
     });
 
