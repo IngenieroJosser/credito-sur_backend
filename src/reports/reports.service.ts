@@ -7,6 +7,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
 import { EstadoAprobacion, RolUsuario, Prisma } from '@prisma/client';
+import { tokensNormalizadosDeBusqueda } from '../common/busqueda-por-palabras';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import {
   PrestamosMoraFiltrosDto,
@@ -70,6 +71,23 @@ import {
 
 @Injectable()
 export class ReportsService {
+  private agregarBusqueda(where: Prisma.PrestamoWhereInput, busqueda?: string) {
+    const tokens = tokensNormalizadosDeBusqueda(busqueda ?? '');
+    if (!tokens.length) return;
+
+    // Mantener los filtros previos, incluido el OR de estados.
+    const previas = where.AND ?? [];
+    where.AND = [
+      ...(Array.isArray(previas) ? previas : [previas]),
+      ...tokens.map((token) => ({
+        OR: [
+          { busquedaNorm: { contains: token } },
+          { cliente: { busquedaNorm: { contains: token } } },
+        ],
+      })),
+    ];
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificacionesService: NotificacionesService,
@@ -314,40 +332,7 @@ export class ReportsService {
     ];
 
     // Aplicar filtros
-    if (filtros.busqueda) {
-      whereConditions.OR = [
-        {
-          cliente: {
-            nombres: {
-              contains: filtros.busqueda,
-              mode: 'insensitive',
-            },
-          },
-        },
-        {
-          cliente: {
-            apellidos: {
-              contains: filtros.busqueda,
-              mode: 'insensitive',
-            },
-          },
-        },
-        {
-          cliente: {
-            dni: {
-              contains: filtros.busqueda,
-              mode: 'insensitive',
-            },
-          },
-        },
-        {
-          numeroPrestamo: {
-            contains: filtros.busqueda,
-            mode: 'insensitive',
-          },
-        },
-      ];
-    }
+    this.agregarBusqueda(whereConditions, filtros.busqueda);
 
     if (filtros.nivelRiesgo) {
       // Se anota el objeto: `cliente` es un `XOR` de Prisma (filtro de relacion o filtro de
@@ -738,24 +723,7 @@ export class ReportsService {
       ...this.filtroRutaScopePrestamo(actor),
     };
 
-    if (filtros.busqueda) {
-      whereConditions.OR = [
-        {
-          cliente: {
-            nombres: { contains: filtros.busqueda, mode: 'insensitive' },
-          },
-        },
-        {
-          cliente: {
-            apellidos: { contains: filtros.busqueda, mode: 'insensitive' },
-          },
-        },
-        {
-          cliente: { dni: { contains: filtros.busqueda, mode: 'insensitive' } },
-        },
-        { numeroPrestamo: { contains: filtros.busqueda, mode: 'insensitive' } },
-      ];
-    }
+    this.agregarBusqueda(whereConditions, filtros.busqueda);
 
     if (filtros.nivelRiesgo) {
       // Se anota el objeto: `cliente` es un `XOR` de Prisma (filtro de relacion o filtro de

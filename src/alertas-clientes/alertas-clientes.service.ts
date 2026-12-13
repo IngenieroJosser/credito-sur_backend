@@ -13,6 +13,7 @@ import { PushService } from '../push/push.service';
 import { CrearAlertaClienteDto } from './dto/crear-alerta-cliente.dto';
 import { ResolverAlertaClienteDto } from './dto/resolver-alerta-cliente.dto';
 import { textoRecortado } from '../common/texto.util';
+import { tokensNormalizadosDeBusqueda } from '../common/busqueda-por-palabras';
 
 type ActorAlerta = { id?: string; rol?: RolUsuario };
 
@@ -574,16 +575,19 @@ export class AlertasClientesService {
     if (filters.cobradorId) where.cobradorId = filters.cobradorId;
     if (filters.clienteId) where.clienteId = filters.clienteId;
     if (filters.q?.trim()) {
-      const q = filters.q.trim();
-      where.OR = [
-        { motivo: { contains: q, mode: 'insensitive' } },
-        { descripcion: { contains: q, mode: 'insensitive' } },
-        { observacionesReportante: { contains: q, mode: 'insensitive' } },
-        { cliente: { nombres: { contains: q, mode: 'insensitive' } } },
-        { cliente: { apellidos: { contains: q, mode: 'insensitive' } } },
-        { cliente: { dni: { contains: q, mode: 'insensitive' } } },
-        { cliente: { telefono: { contains: q, mode: 'insensitive' } } },
-      ];
+      // Cada palabra contra `busquedaNorm` de la alerta o del cliente.
+      const condiciones = tokensNormalizadosDeBusqueda(filters.q).map((token) => ({
+        OR: [
+          { busquedaNorm: { contains: token } },
+          { cliente: { busquedaNorm: { contains: token } } },
+        ],
+      }));
+      const previas: Prisma.AlertaClienteWhereInput[] = Array.isArray(where.AND)
+        ? where.AND
+        : where.AND
+          ? [where.AND]
+          : [];
+      where.AND = [...previas, ...condiciones];
     }
 
     return this.prisma.alertaCliente.findMany({

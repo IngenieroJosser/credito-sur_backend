@@ -52,6 +52,7 @@ import {
 import { LedgerService, ReferenceTypeContable } from './ledger.service';
 import { randomUUID } from 'crypto';
 import { unoDeLosPermitidos } from '../common/texto.util';
+import { tokensNormalizadosDeBusqueda } from '../common/busqueda-por-palabras';
 
 /**
  * Una fila del historial de cierres (`GET /accounting/cierres`).
@@ -141,6 +142,13 @@ const transaccionDelListado = Prisma.validator<Prisma.TransaccionDefaultArgs>()(
 type TransaccionDelListado = Prisma.TransaccionGetPayload<
   typeof transaccionDelListado
 >;
+
+const relacionesDeGasto = {
+  cobrador: { select: { nombres: true, apellidos: true } },
+  ruta: { select: { nombre: true } },
+  caja: { select: { nombre: true } },
+  categoria: { select: { nombre: true } },
+} satisfies Prisma.GastoInclude;
 
 @Injectable()
 export class AccountingService {
@@ -4393,6 +4401,30 @@ export class AccountingService {
   // GASTOS
   // =====================
 
+  private presentarGasto(
+    g: Prisma.GastoGetPayload<{ include: typeof relacionesDeGasto }>,
+    registradoPor: { id: string; nombres: string; apellidos: string } | null,
+  ) {
+    return {
+      id: g.id,
+      numero: g.numeroGasto,
+      fecha: formatBogotaOffsetIso(g.fechaGasto),
+      tipo: g.tipoGasto,
+      monto: Number(g.monto),
+      descripcion: g.descripcion,
+      cobradorId: g.cobradorId,
+      cobrador: `${g.cobrador.nombres} ${g.cobrador.apellidos}`,
+      registradoPor,
+      ruta: g.ruta?.nombre || 'Sin ruta',
+      caja: g.caja.nombre,
+      categoriaId: g.categoriaId || null,
+      categoria: g.categoria?.nombre || null,
+      estado: g.estadoAprobacion,
+      esProvisional: g.esProvisional,
+      resultadoRevisionGasto: g.resultadoRevisionGasto,
+    };
+  }
+
   async getGastos(filtros: {
     rutaId?: string;
     estado?: string;
@@ -4401,26 +4433,27 @@ export class AccountingService {
     fechaInicio?: string;
     fechaFin?: string;
     esProvisional?: boolean;
+    search?: string;
   }) {
     const { page = 1, limit = 50 } = filtros;
     const skip = (page - 1) * limit;
 
     const where = this.whereDeGastos(filtros);
 
-    const [gastos, total] = await Promise.all([
+    const [gastos, total, agregado] = await Promise.all([
       this.prisma.gasto.findMany({
         where,
         skip,
         take: limit,
-        include: {
-          cobrador: { select: { nombres: true, apellidos: true } },
-          ruta: { select: { nombre: true } },
-          caja: { select: { nombre: true } },
-          categoria: { select: { nombre: true } },
-        },
-        orderBy: { fechaGasto: 'desc' },
+        include: relacionesDeGasto,
+        // Desempate por id: dos gastos con la misma fecha no pueden
+        // saltarse ni repetirse entre páginas.
+        orderBy: [{ fechaGasto: 'desc' }, { id: 'desc' }],
       }),
       this.prisma.gasto.count({ where }),
+      // Suma del conjunto filtrado completo, para que el total de la
+      // pantalla hable de todos los gastos y no solo de la página.
+      this.prisma.gasto.aggregate({ where, _sum: { monto: true } }),
     ]);
 
     /**
@@ -4433,25 +4466,107 @@ export class AccountingService {
     const registradosPor = await this.registradosPorDeGastos(gastos);
 
     return {
-      data: gastos.map((g) => ({
-        id: g.id,
-        numero: g.numeroGasto,
-        fecha: formatBogotaOffsetIso(g.fechaGasto),
-        tipo: g.tipoGasto,
-        monto: Number(g.monto),
-        descripcion: g.descripcion,
-        cobradorId: g.cobradorId,
-        cobrador: `${g.cobrador.nombres} ${g.cobrador.apellidos}`,
-        registradoPor: registradosPor.get(g.id) ?? null,
-        ruta: g.ruta?.nombre || 'Sin ruta',
-        caja: g.caja.nombre,
-        categoriaId: g.categoriaId || null,
-        categoria: g.categoria?.nombre || null,
-        estado: g.estadoAprobacion,
-        esProvisional: g.esProvisional,
-        resultadoRevisionGasto: g.resultadoRevisionGasto,
-      })),
+      data: gastos.map((g) => this.presentarGasto(g, registradosPor.get(g.id) ?? null)),
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+      totales: { montoTotal: Number(agregado._sum.monto ?? 0) },
+    };
+  }
+
+  /**
+   * Gastos agrupados por cobrador para la pestaña «Gastos» del historial:
+   * la pantalla muestra un bloque por cobrador con su total y sus gastos
+   * más recientes, y pagina por GRUPOS (no por gastos sueltos) para que el
+   * agrupamiento y los subtotales sigan siendo del conjunto filtrado
+   * completo.
+   *
+   * `total` del meta cuenta grupos; `totales` resume TODOS los gastos que
+   * cumplen los filtros (monto y cantidad), no solo los de la página.
+   */
+  async getGastosPorCobrador(filtros: {
+    rutaId?: string;
+    estado?: string;
+    fechaInicio?: string;
+    fechaFin?: string;
+    esProvisional?: boolean;
+    search?: string;
+    page?: number;
+    limit?: number;
+  }) {
+    const page = Math.max(1, Number(filtros.page) || 1);
+    const limit = Math.min(Math.max(1, Number(filtros.limit) || 10), 50);
+    const skip = (page - 1) * limit;
+    const where = this.whereDeGastos(filtros);
+
+    const [todosLosGrupos, agregado] = await Promise.all([
+      this.prisma.gasto.groupBy({
+        by: ['cobradorId'],
+        where,
+        _count: { _all: true, rutaId: true },
+        _min: { rutaId: true },
+        _max: { rutaId: true },
+        _sum: { monto: true },
+        // Orden determinista: mayor total primero, y el id desempata.
+        orderBy: [{ _sum: { monto: 'desc' } }, { cobradorId: 'asc' }],
+      }),
+      this.prisma.gasto.aggregate({
+        where,
+        _sum: { monto: true },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const totalGrupos = todosLosGrupos.length;
+    const grupos = todosLosGrupos.slice(skip, skip + limit);
+
+    /**
+     * Los gastos de cada grupo de la página, acotados a los 10 más
+     * recientes: la pantalla pinta como máximo 5 y el «+N más» usa el
+     * `count` del grupo, que sí es el total real.
+     */
+    const gastosPorGrupo = await Promise.all(
+      grupos.map((grupo) =>
+        this.prisma.gasto.findMany({
+          where: { AND: [where, { cobradorId: grupo.cobradorId }] },
+          include: relacionesDeGasto,
+          orderBy: [{ fechaGasto: 'desc' }, { id: 'desc' }],
+          take: 10,
+        }),
+      ),
+    );
+
+    const todosLosGastos = gastosPorGrupo.flat();
+    const registradosPor = await this.registradosPorDeGastos(todosLosGastos);
+
+    const data = grupos.map((grupo, indice) => {
+      const gastos = gastosPorGrupo[indice];
+      const primero = gastos[0];
+      // El detalle está truncado; la ruta del último gasto no representa al grupo.
+      const mezclaRutas = grupo._min.rutaId !== grupo._max.rutaId ||
+        (grupo._count.rutaId > 0 && grupo._count.rutaId < grupo._count._all);
+      return {
+        cobradorId: grupo.cobradorId,
+        cobrador: primero
+          ? `${primero.cobrador.nombres} ${primero.cobrador.apellidos}`
+          : grupo.cobradorId,
+        ruta: mezclaRutas ? 'Varias rutas' : primero?.ruta?.nombre || 'Sin ruta',
+        total: Number(grupo._sum.monto ?? 0),
+        count: grupo._count._all,
+        gastos: gastos.map((g) => this.presentarGasto(g, registradosPor.get(g.id) ?? null)),
+      };
+    });
+
+    return {
+      data,
+      meta: {
+        total: totalGrupos,
+        page,
+        limit,
+        totalPages: Math.ceil(totalGrupos / limit),
+      },
+      totales: {
+        montoTotal: Number(agregado._sum.monto ?? 0),
+        registros: agregado._count._all,
+      },
     };
   }
 
@@ -4461,8 +4576,9 @@ export class AccountingService {
     fechaInicio?: string;
     fechaFin?: string;
     esProvisional?: boolean;
+    search?: string;
   }): Prisma.GastoWhereInput {
-    const { rutaId, estado, fechaInicio, fechaFin, esProvisional } = filtros;
+    const { rutaId, estado, fechaInicio, fechaFin, esProvisional, search } = filtros;
     const where: Prisma.GastoWhereInput = {};
     if (rutaId) where.rutaId = rutaId;
     if (estado) {
@@ -4475,6 +4591,26 @@ export class AccountingService {
     }
     if (esProvisional !== undefined) where.esProvisional = esProvisional;
     Object.assign(where, this.rangoFechasGasto(fechaInicio, fechaFin));
+
+    // Cada palabra del texto contra `busquedaNorm` (número, descripción,
+    // cobrador, ruta o categoría), ya normalizado en la base.
+    const busqueda = tokensNormalizadosDeBusqueda(String(search || ''));
+    if (busqueda.length > 0) {
+      const condiciones = busqueda.map((token) => ({
+        OR: [
+          { busquedaNorm: { contains: token } },
+          { cobrador: { busquedaNorm: { contains: token } } },
+          { ruta: { busquedaNorm: { contains: token } } },
+          { categoria: { busquedaNorm: { contains: token } } },
+        ],
+      }));
+      const previas: Prisma.GastoWhereInput[] = Array.isArray(where.AND)
+        ? where.AND
+        : where.AND
+          ? [where.AND]
+          : [];
+      where.AND = [...previas, ...condiciones];
+    }
     return where;
   }
 
@@ -4666,37 +4802,49 @@ export class AccountingService {
 
   async exportGastos(
     format: 'excel' | 'pdf',
-    filters: { rutaId?: string; fechaInicio?: string; fechaFin?: string },
+    filters: {
+      rutaId?: string;
+      fechaInicio?: string;
+      fechaFin?: string;
+      search?: string;
+    },
   ): Promise<{ data: Buffer; contentType: string; filename: string }> {
-    const where: Prisma.GastoWhereInput = {};
-    if (filters.rutaId) where.rutaId = filters.rutaId;
-    if (filters.fechaInicio || filters.fechaFin) {
-      where.fechaGasto = {};
-      if (filters.fechaInicio) {
-        const startKey = /^\d{4}-\d{2}-\d{2}$/.test(filters.fechaInicio)
-          ? filters.fechaInicio
-          : getBogotaDayKey(new Date(filters.fechaInicio));
-        where.fechaGasto.gte =
-          getBogotaStartEndOfDayFromKey(startKey).startDate;
-      }
-      if (filters.fechaFin) {
-        const endKey = /^\d{4}-\d{2}-\d{2}$/.test(filters.fechaFin)
-          ? filters.fechaFin
-          : getBogotaDayKey(new Date(filters.fechaFin));
-        where.fechaGasto.lte = getBogotaStartEndOfDayFromKey(endKey).endDate;
-      }
-    }
-
-    const gastos = await this.prisma.gasto.findMany({
-      where,
-      include: {
-        cobrador: { select: { nombres: true, apellidos: true } },
-        ruta: { select: { nombre: true } },
-        categoria: { select: { nombre: true } },
-      },
-      orderBy: { fechaGasto: 'desc' },
-      take: 5000,
+    // Mismo `where` del listado: ruta, período y búsqueda por palabras.
+    const where = this.whereDeGastos({
+      rutaId: filters.rutaId,
+      fechaInicio: filters.fechaInicio,
+      fechaFin: filters.fechaFin,
+      search: filters.search,
     });
+
+    /**
+     * Lotes de 2.000 hasta agotar el conjunto filtrado: antes `take: 5000`
+     * cortaba en silencio cualquier exportación más grande.
+     */
+    type GastoExport = Prisma.GastoGetPayload<{
+      include: {
+        cobrador: { select: { nombres: true; apellidos: true } };
+        ruta: { select: { nombre: true } };
+        categoria: { select: { nombre: true } };
+      };
+    }>;
+    const gastos: GastoExport[] = [];
+    const TAMANO_LOTE = 2000;
+    for (let salto = 0; ; salto += TAMANO_LOTE) {
+      const lote = await this.prisma.gasto.findMany({
+        where,
+        include: {
+          cobrador: { select: { nombres: true, apellidos: true } },
+          ruta: { select: { nombre: true } },
+          categoria: { select: { nombre: true } },
+        },
+        orderBy: [{ fechaGasto: 'desc' }, { id: 'desc' }],
+        skip: salto,
+        take: TAMANO_LOTE,
+      });
+      gastos.push(...lote);
+      if (lote.length < TAMANO_LOTE) break;
+    }
 
     const filasGastos: GastoRow[] = gastos.map((g) => ({
       numero: g.numeroGasto,

@@ -13,6 +13,7 @@ import {
 
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import { codigoDeError } from '../common/error.util';
+import { tokensNormalizadosDeBusqueda } from '../common/busqueda-por-palabras';
 import { computeEficienciaRecaudo } from '../reports/meta-recaudo';
 import { sincronizarAsignacionesCliente } from './sincronizar-asignaciones';
 
@@ -1162,16 +1163,24 @@ export class RoutesService {
       eliminadoEn: null,
     };
 
-    if (search) {
-      where.OR = [
-        { nombre: { contains: search, mode: 'insensitive' } },
-
-        { codigo: { contains: search, mode: 'insensitive' } },
-
-        { zona: { contains: search, mode: 'insensitive' } },
-
-        { descripcion: { contains: search, mode: 'insensitive' } },
-      ];
+    if (search?.trim()) {
+      // Cada palabra contra `busquedaNorm` (nombre, código, zona,
+      // descripción) o el de los responsables (cobrador, supervisor y
+      // coordinador son Usuario).
+      const condiciones = tokensNormalizadosDeBusqueda(search).map((token) => ({
+        OR: [
+          { busquedaNorm: { contains: token } },
+          { cobrador: { busquedaNorm: { contains: token } } },
+          { supervisor: { busquedaNorm: { contains: token } } },
+          { coordinador: { busquedaNorm: { contains: token } } },
+        ],
+      }));
+      const previas: Prisma.RutaWhereInput[] = Array.isArray(where.AND)
+        ? where.AND
+        : where.AND
+          ? [where.AND]
+          : [];
+      where.AND = [...previas, ...condiciones];
     }
 
     if (activa !== undefined) {

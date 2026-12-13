@@ -10,7 +10,7 @@ import {
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import { codigoDeError } from '../common/error.util';
 import { unoDeLosPermitidos } from '../common/texto.util';
-import { tokensDeBusqueda } from '../common/busqueda-por-palabras';
+import { tokensNormalizadosDeBusqueda } from '../common/busqueda-por-palabras';
 import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
 import { cursorDeltaPrestamos } from './cursor-delta-prestamos';
 import { idsParaRecuperacion } from '../common/cursor-delta';
@@ -2020,46 +2020,15 @@ export class LoansService implements OnModuleInit {
       // menos un campo. Antes se comparaba el texto entero, así que
       // "Yenifer Marin Cordoba" no encontraba a "Yenifer / Marin Cordoba".
       if (search && search.trim() !== '') {
-        const busqueda = tokensDeBusqueda(search).map((token) => ({
+        // Cada palabra contra `busquedaNorm` del crédito, del cliente, del
+        // producto y del artículo histórico (los créditos cargados del
+        // Excel no tienen Producto: su nombre vive en ArticuloHistorico).
+        const busqueda = tokensNormalizadosDeBusqueda(search).map((token) => ({
           OR: [
-            {
-              numeroPrestamo: {
-                contains: token,
-                mode: 'insensitive' as const,
-              },
-            },
-            {
-              cliente: {
-                OR: [
-                  {
-                    nombres: {
-                      contains: token,
-                      mode: Prisma.QueryMode.insensitive,
-                    },
-                  },
-                  {
-                    apellidos: {
-                      contains: token,
-                      mode: Prisma.QueryMode.insensitive,
-                    },
-                  },
-                  {
-                    dni: {
-                      contains: token,
-                      mode: Prisma.QueryMode.insensitive,
-                    },
-                  },
-                ],
-              },
-            },
-            {
-              producto: {
-                nombre: {
-                  contains: token,
-                  mode: Prisma.QueryMode.insensitive,
-                },
-              },
-            },
+            { busquedaNorm: { contains: token } },
+            { cliente: { busquedaNorm: { contains: token } } },
+            { producto: { busquedaNorm: { contains: token } } },
+            { articuloHistorico: { busquedaNorm: { contains: token } } },
           ],
         }));
         let condicionesPrevias: Prisma.PrestamoWhereInput[] = [];
@@ -6888,16 +6857,16 @@ export class LoansService implements OnModuleInit {
 
     const search = String(filters.search || '').trim();
     if (search) {
-      // Mismo criterio que el listado: cada palabra en al menos un campo.
-      for (const token of tokensDeBusqueda(search)) {
+      // Mismo criterio que el listado y que el PDF: cada palabra en el
+      // número de crédito, el cliente o el artículo. Antes el Excel no
+      // buscaba por producto y "Televisor" no traía nada.
+      for (const token of tokensNormalizadosDeBusqueda(search)) {
         and.push({
           OR: [
-            { numeroPrestamo: { contains: token, mode: 'insensitive' } },
-            { cliente: { nombres: { contains: token, mode: 'insensitive' } } },
-            {
-              cliente: { apellidos: { contains: token, mode: 'insensitive' } },
-            },
-            { cliente: { dni: { contains: token, mode: 'insensitive' } } },
+            { busquedaNorm: { contains: token } },
+            { cliente: { busquedaNorm: { contains: token } } },
+            { producto: { busquedaNorm: { contains: token } } },
+            { articuloHistorico: { busquedaNorm: { contains: token } } },
           ],
         });
       }

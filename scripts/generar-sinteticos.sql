@@ -80,7 +80,7 @@ INSERT INTO asignaciones_rutas (id, "clienteId", "rutaId", "cobradorId", activa,
 SELECT
   'TEST-AR-' || lpad(n::text, 6, '0'),
   'TEST-CLI-' || lpad(n::text, 6, '0'),
-  'ruta-test-00' || ((n % 5) + 1),
+  '00000000-0000-4000-8000-00000000000' || ((n % 5) + 1),
   'cobrador-test-001',
   true,
   (n % 100) + 1,
@@ -106,7 +106,7 @@ SELECT
   'TEST-' || lpad(n::text, 6, '0'),
   -- round-robin sobre clientes TEST
   'TEST-CLI-' || lpad(((n % :NUM_CLIENTES) + 1)::text, 6, '0'),
-  'ruta-test-00' || ((n % 5) + 1),
+  '00000000-0000-4000-8000-00000000000' || ((n % 5) + 1),
   'EFECTIVO',
   1200000,          -- monto
   240000,           -- interesTotal 20%
@@ -185,7 +185,7 @@ SELECT
   'TEST-PRES-' || lpad(p::text, 6, '0'),
   'cobrador-test-001',
   CASE WHEN fecha.f > NOW() - interval '15 days'
-       THEN 'ruta-test-00' || ((p % 5) + 1) ELSE NULL END,
+       THEN '00000000-0000-4000-8000-00000000000' || ((p % 5) + 1) ELSE NULL END,
   fecha.f,
   57143,
   CASE WHEN p % 7 = 0 THEN 'TRANSFERENCIA'::"MetodoPago" ELSE 'EFECTIVO'::"MetodoPago" END,

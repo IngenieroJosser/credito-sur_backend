@@ -1903,3 +1903,91 @@ describe('AccountingService financial ledger controls', () => {
     });
   });
 });
+
+describe('AccountingService — gastos por cobrador (paginación del historial)', () => {
+  const gastoMock = (over: Record<string, unknown> = {}) => ({
+    findMany: jest.fn().mockResolvedValue([]),
+    count: jest.fn().mockResolvedValue(0),
+    aggregate: jest.fn().mockResolvedValue({ _sum: { monto: 0 }, _count: { _all: 0 } }),
+    groupBy: jest.fn().mockResolvedValue([]),
+    ...over,
+  });
+
+  it('pagina por grupos, ordena por total descendente y resume el conjunto filtrado completo', async () => {
+    const gastoFila = {
+      id: 'gasto-1',
+      numeroGasto: 'G-1',
+      fechaGasto: new Date('2026-12-10T15:00:00Z'),
+      tipoGasto: 'OPERATIVO',
+      monto: 100,
+      descripcion: 'Transporte',
+      cobradorId: 'cob-1',
+      estadoAprobacion: 'APROBADO',
+      esProvisional: false,
+      resultadoRevisionGasto: null,
+      categoriaId: null,
+      cobrador: { nombres: 'Cobra', apellidos: 'Dor' },
+      ruta: { nombre: 'Ruta 1' },
+      caja: { nombre: 'Caja Ruta' },
+      categoria: null,
+    };
+    const prisma = {
+      gasto: gastoMock({
+        groupBy: jest.fn().mockResolvedValue([
+          { cobradorId: 'cob-1', _count: { _all: 3, rutaId: 3 }, _sum: { monto: 300 },
+            _min: { rutaId: 'r1' }, _max: { rutaId: 'r1' } },
+          { cobradorId: 'cob-2', _count: { _all: 1, rutaId: 0 }, _sum: { monto: 50 },
+            _min: { rutaId: null }, _max: { rutaId: null } },
+        ]),
+        aggregate: jest
+          .fn()
+          .mockResolvedValue({ _sum: { monto: 350 }, _count: { _all: 4 } }),
+        // El findMany por grupo devuelve los gastos del cobrador pedido.
+        findMany: jest.fn().mockImplementation(({ where }: { where: { AND?: unknown[] } }) => {
+          const filtro = JSON.stringify(where);
+          return Promise.resolve(filtro.includes('cob-1') ? [gastoFila] : []);
+        }),
+      }),
+      transaccion: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+
+    const resp = await makeService(prisma as never).getGastosPorCobrador({
+      page: 1,
+      limit: 10,
+      search: 'transporte',
+    });
+
+    expect(resp.meta.total).toBe(2);
+    expect(resp.totales).toEqual({ montoTotal: 350, registros: 4 });
+    expect(resp.data).toHaveLength(2);
+    expect(resp.data[0]).toMatchObject({
+      cobradorId: 'cob-1',
+      cobrador: 'Cobra Dor',
+      ruta: 'Ruta 1',
+      total: 300,
+      count: 3,
+    });
+    expect(resp.data[0].gastos[0]).toMatchObject({ numero: 'G-1', monto: 100 });
+    // El groupBy corre sin paginar (los grupos son pocos) y el agregado
+    // resume TODOS los gastos filtrados, no solo la página de grupos.
+    expect(prisma.gasto.aggregate).toHaveBeenCalledWith(
+      expect.objectContaining({ _sum: { monto: true } }),
+    );
+  });
+
+  it('una página vacía no rompe y reporta cero grupos', async () => {
+    const prisma = {
+      gasto: gastoMock(),
+      transaccion: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+
+    const resp = await makeService(prisma as never).getGastosPorCobrador({
+      page: 9,
+      limit: 10,
+    });
+
+    expect(resp.data).toEqual([]);
+    expect(resp.meta.total).toBe(0);
+    expect(resp.totales).toEqual({ montoTotal: 0, registros: 0 });
+  });
+});

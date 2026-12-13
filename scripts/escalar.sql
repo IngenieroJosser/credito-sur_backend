@@ -26,7 +26,7 @@ SELECT
   'TEST-PRES-' || lpad(n::text, 7, '0'),
   'TEST-' || lpad(n::text, 7, '0'),
   'TEST-CLI-' || lpad(((n % :NUM_CLIENTES)+1)::text, 7, '0'),
-  'ruta-test-00' || ((n%5)+1),
+  '00000000-0000-4000-8000-00000000000' || ((n%5)+1),
   'EFECTIVO', 1200000, 240000, 20, 2,
   :CUOTAS_POR_CREDITO, 'MENSUAL'::"FrecuenciaPago", :CUOTAS_POR_CREDITO,
   NOW() - ((200+(n%200)) || ' days')::interval,

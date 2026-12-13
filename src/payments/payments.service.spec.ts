@@ -246,6 +246,8 @@ function buildMockPrisma(overrides: Record<string, unknown> = {}) {
       findFirst: jest.fn().mockResolvedValue(null),
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn().mockResolvedValue(PAGO_CREADO),
+      // findAll suma los totales del conjunto filtrado por método de pago.
+      groupBy: jest.fn().mockResolvedValue([]),
     },
     aprobacion: {
       findFirst: jest.fn().mockResolvedValue(null),
@@ -1189,6 +1191,76 @@ describe('PaymentsService', () => {
       );
 
       expect(whereDeLaConsulta().cobradorId).toBe('cobrador-propio');
+    });
+  });
+
+  describe('findAll — paginación del historial', () => {
+    const whereDeLaConsulta = () => prisma.pago.findMany.mock.calls[0][0].where;
+
+    it('el rango de fechas cuenta el pago normal por fechaPago y el de cierre por fechaOperativaRuta', async () => {
+      // La misma regla que `fechaOperativa` de un día, pero sobre un rango:
+      // es lo que necesita la pestaña de historial con paginación en servidor.
+      await service.findAll({
+        fechaInicio: '2026-12-01',
+        fechaFin: '2026-12-15',
+        limit: 20,
+      });
+
+      const rango = whereDeLaConsulta().AND[0];
+      const normal = rango.OR[0];
+      const cierre = rango.OR[1];
+      expect(normal.fechaPago.gte).toBeInstanceOf(Date);
+      expect(normal.fechaPago.lte).toBeInstanceOf(Date);
+      expect(normal.OR).toEqual([
+        { origenGestion: null },
+        { origenGestion: { not: 'CIERRE_PENDIENTE' } },
+      ]);
+      expect(cierre.fechaOperativaRuta).toEqual({
+        gte: '2026-12-01',
+        lte: '2026-12-15',
+      });
+      expect(cierre.origenGestion).toBe('CIERRE_PENDIENTE');
+    });
+
+    it('un método de pago inválido no filtra nada; uno válido sí', async () => {
+      await service.findAll({ metodoPago: 'TARJETA', limit: 20 });
+      expect(whereDeLaConsulta().metodoPago).toBeUndefined();
+
+      prisma.pago.findMany.mockClear();
+      await service.findAll({ metodoPago: 'TRANSFERENCIA', limit: 20 });
+      expect(whereDeLaConsulta().metodoPago).toBe('TRANSFERENCIA');
+    });
+
+    it('el orden es determinista: fecha y desempate por id', async () => {
+      // Sin el desempate, dos pagos con la misma fechaPago pueden repetirse
+      // o perderse entre páginas.
+      await service.findAll({ limit: 20 });
+      expect(prisma.pago.findMany.mock.calls[0][0].orderBy).toEqual([
+        { fechaPago: 'desc' },
+        { id: 'desc' },
+      ]);
+    });
+
+    it('los totales describen el conjunto filtrado completo, no la página', async () => {
+      prisma.pago.groupBy.mockResolvedValueOnce([
+        { metodoPago: 'EFECTIVO', _sum: { montoTotal: 300 } },
+        { metodoPago: 'TRANSFERENCIA', _sum: { montoTotal: 200 } },
+      ]);
+      prisma.pago.count.mockResolvedValueOnce(4);
+
+      const resp = await service.findAll({ limit: 20 });
+
+      expect(resp.totales).toEqual({
+        cantidad: 4,
+        montoTotal: 500,
+        montoEfectivo: 300,
+        montoTransferencia: 200,
+        promedio: 125,
+      });
+      // El groupBy corre sobre el MISMO where que la página.
+      expect(prisma.pago.groupBy).toHaveBeenCalledWith(
+        expect.objectContaining({ by: ['metodoPago'] }),
+      );
     });
   });
 

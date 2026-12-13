@@ -210,6 +210,10 @@ export class PaymentsController {
     @Query('rutaId') rutaId: string | undefined,
     @Query('cobradorId') cobradorId: string | undefined,
     @Query('fechaOperativa') fechaOperativa: string | undefined,
+    @Query('fechaInicio') fechaInicio: string | undefined,
+    @Query('fechaFin') fechaFin: string | undefined,
+    @Query('metodoPago') metodoPago: string | undefined,
+    @Query('search') search: string | undefined,
     @Query('page') page: string | undefined,
     @Query('limit') limit: string | undefined,
     @Request() req: RequestConUsuario,
@@ -222,9 +226,17 @@ export class PaymentsController {
         rutaId,
         cobradorId,
         ...(soloRevertidos === 'true' ? { soloRevertidos: true } : {}),
+        search: search?.trim() || undefined,
         fechaOperativa: /^\d{4}-\d{2}-\d{2}$/.test(String(fechaOperativa || ''))
           ? fechaOperativa
           : undefined,
+        fechaInicio: /^\d{4}-\d{2}-\d{2}$/.test(String(fechaInicio || ''))
+          ? fechaInicio
+          : undefined,
+        fechaFin: /^\d{4}-\d{2}-\d{2}$/.test(String(fechaFin || ''))
+          ? fechaFin
+          : undefined,
+        metodoPago: metodoPago?.trim() || undefined,
         page: page ? parseInt(page, 10) : undefined,
         limit: limit ? parseInt(limit, 10) : undefined,
       },
@@ -247,6 +259,8 @@ export class PaymentsController {
     @Query('endDate', new DefaultValuePipe('')) endDate: string,
     @Query('rutaId', new DefaultValuePipe('')) rutaId: string,
     @Query('prestamoId', new DefaultValuePipe('')) prestamoId: string,
+    @Query('search', new DefaultValuePipe('')) search: string,
+    @Query('metodoPago', new DefaultValuePipe('')) metodoPago: string,
     @Res() res: Response,
   ) {
     const result = await this.paymentsService.exportPayments(
@@ -255,6 +269,8 @@ export class PaymentsController {
         endDate: endDate || undefined,
         rutaId: rutaId || undefined,
         prestamoId: prestamoId || undefined,
+        search: search || undefined,
+        metodoPago: metodoPago || undefined,
       },
       format,
     );
