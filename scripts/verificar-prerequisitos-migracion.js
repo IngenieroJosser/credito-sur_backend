@@ -62,22 +62,18 @@ function urlDirecta(url) {
   }
 }
 
-function hostDe(url) {
-  try {
-    return new URL(url).hostname;
-  } catch {
-    return '(url invalida)';
-  }
-}
-
-/** Devuelve el cliente conectado al primer destino disponible (directo, luego original). */
-async function conectar(candidatas) {
+/**
+ * Devuelve el cliente conectado al primer destino disponible (directo, luego
+ * original). Las etiquetas son textos fijos: nada derivado de la URL se
+ * escribe en el log, porque la URL lleva credenciales.
+ */
+async function conectar(destinos) {
   let ultimoError = null;
-  for (const candidata of candidatas) {
-    const cliente = new Client({ connectionString: candidata });
+  for (const destino of destinos) {
+    const cliente = new Client({ connectionString: destino.url });
     try {
       await cliente.connect();
-      console.log(`[prerequisitos] Conectado a ${hostDe(candidata)}.`);
+      console.log(`[prerequisitos] Conectado a ${destino.etiqueta}.`);
       return cliente;
     } catch (error) {
       ultimoError = error;
@@ -166,16 +162,21 @@ async function main() {
   }
 
   const directa = urlDirecta(original);
-  const candidatas = [...new Set([directa, original].filter(Boolean))];
+  // Mismos destinos y orden que migrate-deploy.js. Las etiquetas son textos
+  // fijos: la URL nunca se escribe en el log.
+  const destinos = [];
+  if (directa) destinos.push({ url: directa, etiqueta: 'el endpoint directo' });
+  destinos.push({ url: original, etiqueta: 'la URL configurada' });
 
   let cliente;
   try {
-    cliente = await conectar(candidatas);
+    cliente = await conectar(destinos);
   } catch {
-    // Sin detalle del error: los errores de conexión de pg pueden arrastrar
-    // la cadena de conexión con credenciales.
+    // Sin detalle del error ni de la URL: ambos pueden contener credenciales.
     console.error(
-      `[prerequisitos] No se pudo conectar a la base en ${hostDe(original)}.`,
+      `[prerequisitos] No se pudo conectar a la base de datos (${destinos
+        .map((d) => d.etiqueta)
+        .join(' ni ')}).`,
     );
     process.exit(1);
   }
