@@ -9,11 +9,20 @@
  * camino con un error críptico de Prisma. Este script consulta los permisos
  * de solo lectura y aborta el arranque con un mensaje claro en español.
  *
- * Es idempotente y no escribe nada: si la migración ya está aplicada o el rol
- * tiene los permisos, pasa en milisegundos.
+ * Además consulta `_prisma_migrations`: si la migración ya está aplicada
+ * correctamente, las comprobaciones de permisos DDL se omiten — el despliegue
+ * no vuelve a ejecutarlas. Si está pendiente (sin fila, fallida o revertida),
+ * se verificán todos los permisos que el DDL necesita.
+ *
+ * Se conecta contra el mismo destino que `migrate-deploy.js`: si DATABASE_URL
+ * usa el pooler de Neon (`-pooler` en el host) se prefiere el endpoint directo,
+ * igual que hace el migrador; si no, la URL original. Nunca escribe ni expone
+ * credenciales.
  */
 
 const { Client } = require('pg');
+
+const MIGRACION = '20261216000000_busqueda_normalizada';
 
 const TABLAS = [
   'Cliente',
@@ -28,7 +37,7 @@ const TABLAS = [
   'articulos_historicos',
 ];
 
-const CONSULTA = `
+const CONSULTA_PERMISOS = `
 SELECT
   EXISTS (SELECT FROM pg_available_extensions WHERE name = 'unaccent') AS disponible,
   EXISTS (SELECT FROM pg_extension WHERE extname = 'unaccent') AS instalada,
@@ -39,6 +48,20 @@ SELECT
     WHERE schemaname = 'public' AND tablename IN (${TABLAS.map((t) => `'${t}'`).join(',')})) AS titular_tablas
 `;
 
+/** Misma resolución que migrate-deploy.js: endpoint directo si hay pooler. */
+function urlDirecta(url) {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    if (!u.hostname.includes('-pooler')) return null;
+    u.hostname = u.hostname.replace('-pooler', '');
+    u.searchParams.delete('pgbouncer');
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
 function hostDe(url) {
   try {
     return new URL(url).hostname;
@@ -47,59 +70,136 @@ function hostDe(url) {
   }
 }
 
+/** Devuelve el cliente conectado al primer destino disponible (directo, luego original). */
+async function conectar(candidatas) {
+  let ultimoError = null;
+  for (const candidata of candidatas) {
+    const cliente = new Client({ connectionString: candidata });
+    try {
+      await cliente.connect();
+      console.log(`[prerequisitos] Conectado a ${hostDe(candidata)}.`);
+      return cliente;
+    } catch (error) {
+      ultimoError = error;
+      await cliente.end().catch(() => {});
+    }
+  }
+  throw ultimoError || new Error('sin URL de conexión');
+}
+
+async function estadoMigracion(cliente) {
+  let r;
+  try {
+    r = await cliente.query(
+      'SELECT finished_at, rolled_back_at FROM _prisma_migrations WHERE migration_name = $1',
+      [MIGRACION],
+    );
+  } catch (error) {
+    // 42P01: la base nunca migró; _prisma_migrations la crea el primer deploy.
+    if (error.code === '42P01') return 'pendiente';
+    throw error;
+  }
+  if (r.rows.length === 0) return 'pendiente';
+  const fila = r.rows[0];
+  if (fila.rolled_back_at) return 'revertida';
+  if (!fila.finished_at) return 'fallida';
+  return 'aplicada';
+}
+
+/** La migración figura aplicada: confirmar que el esquema realmente la tiene. */
+async function esquemaTieneLaMigracion(cliente) {
+  const r = await cliente.query(
+    `SELECT count(*)::int AS n FROM information_schema.columns
+      WHERE table_schema = 'public' AND column_name = 'busquedaNorm'`,
+  );
+  return r.rows[0].n === TABLAS.length;
+}
+
 async function main() {
-  const url = process.env.DATABASE_URL;
-  if (!url) {
+  const original = process.env.DATABASE_URL;
+  if (!original) {
     console.error('[prerequisitos] Falta DATABASE_URL: no se puede comprobar la migración.');
     process.exit(1);
   }
 
-  const cliente = new Client({ connectionString: url });
-  let fila;
+  const directa = urlDirecta(original);
+  const candidatas = [...new Set([directa, original].filter(Boolean))];
+
+  let cliente;
   try {
-    await cliente.connect();
-    const r = await cliente.query(CONSULTA);
-    fila = r.rows[0];
+    cliente = await conectar(candidatas);
   } catch (error) {
     console.error(
-      `[prerequisitos] No se pudo consultar los permisos en ${hostDe(url)}: ${error.message}`,
+      `[prerequisitos] No se pudo conectar a la base en ${hostDe(original)}: ${error.message}`,
     );
     process.exit(1);
+  }
+
+  try {
+    const estado = await estadoMigracion(cliente);
+
+    if (estado === 'aplicada') {
+      if (await esquemaTieneLaMigracion(cliente)) {
+        console.log(
+          `[prerequisitos] La migración ${MIGRACION} ya está aplicada y el esquema la refleja. ` +
+            'No se requieren comprobaciones de permisos DDL.',
+        );
+        return;
+      }
+      console.error(
+        `[prerequisitos] _prisma_migrations marca ${MIGRACION} como aplicada, pero faltan ` +
+          'columnas busquedaNorm. Hay que revisar el estado real de la base antes de desplegar.',
+      );
+      process.exit(1);
+    }
+
+    if (estado !== 'pendiente') {
+      console.error(
+        `[prerequisitos] La migración ${MIGRACION} está ${estado} en _prisma_migrations. ` +
+          '`migrate deploy` no la aplicará hasta resolverla (prisma migrate resolve).',
+      );
+      process.exit(1);
+    }
+
+    const r = await cliente.query(CONSULTA_PERMISOS);
+    const { disponible, instalada, crear_extension, crear_funcion, titular_tablas } = r.rows[0];
+    console.log(
+      `[prerequisitos] ${MIGRACION} pendiente | unaccent ` +
+        `${instalada ? 'instalada' : disponible ? 'disponible' : 'NO disponible'} | ` +
+        `crear_extension=${crear_extension} crear_funcion=${crear_funcion} titular_tablas=${titular_tablas}`,
+    );
+
+    const fallos = [];
+    if (!instalada && !disponible) {
+      fallos.push('la extensión «unaccent» no está disponible en este PostgreSQL');
+    }
+    // CREATE EXTENSION solo hace falta si unaccent no está instalada.
+    if (!instalada && !crear_extension) {
+      fallos.push('el rol de la base no tiene CREATE: no puede crear la extensión «unaccent»');
+    }
+    // CREATE OR REPLACE FUNCTION necesita CREATE en el esquema siempre que la
+    // migración esté pendiente, unaccent esté instalada o no.
+    if (!crear_funcion) {
+      fallos.push("el rol no tiene CREATE en el esquema «public»: no puede crear la función norm_busqueda()");
+    }
+    if (!titular_tablas) {
+      fallos.push('el rol no es titular de las 10 tablas que reciben la columna busquedaNorm');
+    }
+
+    if (fallos.length > 0) {
+      console.error(
+        `\n[prerequisitos] La migración ${MIGRACION} NO puede aplicarse:\n` +
+          fallos.map((f) => `  - ${f}`).join('\n') +
+          '\n\nAcción requerida: dar al rol de migración los permisos indicados o instalar ' +
+          '«unaccent» con un rol administrador antes del despliegue. No se ejecutó ningún DDL.',
+      );
+      process.exit(1);
+    }
+
+    console.log('[prerequisitos] OK: la migración de búsqueda normalizada puede aplicarse.');
   } finally {
     await cliente.end().catch(() => {});
   }
-
-  const { disponible, instalada, crear_extension, crear_funcion, titular_tablas } = fila;
-  console.log(
-    `[prerequisitos] unaccent ${instalada ? 'instalada' : disponible ? 'disponible' : 'NO disponible'} | ` +
-      `crear_extension=${crear_extension} crear_funcion=${crear_funcion} titular_tablas=${titular_tablas}`,
-  );
-
-  const fallos = [];
-  if (!instalada && !disponible) {
-    fallos.push('la extensión «unaccent» no está disponible en este PostgreSQL');
-  }
-  if (!instalada && !crear_extension) {
-    fallos.push('el rol de la base no tiene CREATE: no puede crear la extensión «unaccent»');
-  }
-  if (!instalada && !crear_funcion) {
-    fallos.push("el rol no tiene CREATE en el esquema «public»: no puede crear la función norm_busqueda()");
-  }
-  if (!titular_tablas) {
-    fallos.push('el rol no es titular de las 10 tablas que reciben la columna busquedaNorm');
-  }
-
-  if (fallos.length > 0) {
-    console.error(
-      '\n[prerequisitos] La migración 20261216000000_busqueda_normalizada NO puede aplicarse:\n' +
-        fallos.map((f) => `  - ${f}`).join('\n') +
-        '\n\nAcción requerida: dar al rol de migración los permisos indicados o instalar ' +
-        '«unaccent» con un rol administrador antes del despliegue. No se ejecutó ningún DDL.',
-    );
-    process.exit(1);
-  }
-
-  console.log('[prerequisitos] OK: la migración de búsqueda normalizada puede aplicarse.');
 }
 
 main().catch((error) => {
