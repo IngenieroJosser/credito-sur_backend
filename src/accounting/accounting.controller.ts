@@ -409,6 +409,7 @@ export class AccountingController {
     @Query('fechaInicio') fechaInicio?: string,
     @Query('fechaFin') fechaFin?: string,
     @Query('esProvisional') esProvisional?: string,
+    @Query('search') search?: string,
   ) {
     return this.accountingService.getGastos({
       rutaId,
@@ -418,6 +419,37 @@ export class AccountingController {
       fechaInicio,
       fechaFin,
       esProvisional: esProvisional ? esProvisional === 'true' : undefined,
+      search: search?.trim() || undefined,
+    });
+  }
+
+  @Get('gastos/por-cobrador')
+  @Roles(
+    RolUsuario.SUPER_ADMINISTRADOR,
+    RolUsuario.ADMIN,
+    RolUsuario.COORDINADOR,
+    RolUsuario.CONTADOR,
+    RolUsuario.SUPERVISOR,
+  )
+  getGastosPorCobrador(
+    @Query('rutaId') rutaId?: string,
+    @Query('estado') estado?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('fechaInicio') fechaInicio?: string,
+    @Query('fechaFin') fechaFin?: string,
+    @Query('esProvisional') esProvisional?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.accountingService.getGastosPorCobrador({
+      rutaId,
+      estado,
+      page: page ? parseInt(page) : 1,
+      limit: limit ? parseInt(limit) : 10,
+      fechaInicio,
+      fechaFin,
+      esProvisional: esProvisional ? esProvisional === 'true' : undefined,
+      search: search?.trim() || undefined,
     });
   }
 
@@ -434,11 +466,13 @@ export class AccountingController {
     @Query('rutaId') rutaId?: string,
     @Query('fechaInicio') fechaInicio?: string,
     @Query('fechaFin') fechaFin?: string,
+    @Query('search') search?: string,
   ) {
     const result = await this.accountingService.exportGastos(format, {
       rutaId,
       fechaInicio,
       fechaFin,
+      search: search?.trim() || undefined,
     });
     res.setHeader('Content-Type', result.contentType);
     res.setHeader(

@@ -30,12 +30,15 @@ export class DailyVisitsBatchDto {
     example: ['550e8400-e29b-41d4-a716-446655440000'],
     type: [String],
   })
-  @IsArray()
-  @ArrayNotEmpty()
+  @IsArray({ message: 'Selecciona las rutas que deseas consultar.' })
+  @ArrayNotEmpty({ message: 'Selecciona al menos una ruta.' })
   @ArrayMaxSize(100, {
-    message: 'No se pueden consultar mas de 100 rutas a la vez.',
+    message: 'No se pueden consultar más de 100 rutas a la vez.',
   })
-  @IsUUID('4', { each: true })
+  @IsUUID('4', {
+    each: true,
+    message: 'No se pudo identificar una de las rutas. Actualiza la lista e inténtalo de nuevo.',
+  })
   rutaIds: string[];
 
   @ApiProperty({

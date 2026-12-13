@@ -16,7 +16,8 @@ import {
 } from '@nestjs/common';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { porQueNoEsDinero } from '../common/dinero.util';
-import { tokensDeBusqueda } from '../common/busqueda-por-palabras';
+import { tokensNormalizadosDeBusqueda } from '../common/busqueda-por-palabras';
+import { unoDeLosPermitidos } from '../common/texto.util';
 import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import {
@@ -1708,7 +1709,16 @@ export class PaymentsService {
       rutaId?: string;
       cobradorId?: string;
       fechaOperativa?: string;
+      /**
+       * Rango de días Bogotá (YYYY-MM-DD) para el historial: el pago normal
+       * cuenta por `fechaPago` y el de cierre pendiente por su
+       * `fechaOperativaRuta`, la misma regla que `fechaOperativa` de un día.
+       */
+      fechaInicio?: string;
+      fechaFin?: string;
+      metodoPago?: string;
       soloRevertidos?: boolean;
+      search?: string;
       page?: number;
       limit?: number;
     },
@@ -1720,6 +1730,10 @@ export class PaymentsService {
       rutaId,
       cobradorId,
       fechaOperativa,
+      fechaInicio,
+      fechaFin,
+      metodoPago,
+      search,
       page = 1,
       limit: limitRaw = 20,
     } = filters || {};
@@ -1800,6 +1814,31 @@ export class PaymentsService {
           ],
         },
       ];
+    } else if (fechaInicio || fechaFin) {
+      const previas: Prisma.PagoWhereInput[] = Array.isArray(where.AND)
+        ? where.AND
+        : where.AND
+          ? [where.AND]
+          : [];
+      where.AND = [...previas, this.rangoFechasPago(fechaInicio, fechaFin)];
+    }
+
+    const metodoPagoValido = metodoPago
+      ? unoDeLosPermitidos(metodoPago, Object.values(MetodoPago))
+      : undefined;
+    if (metodoPagoValido) where.metodoPago = metodoPagoValido;
+
+    // Búsqueda por palabras: cada una debe aparecer en al menos un campo
+    // (recibo, referencia, notas, crédito, cliente, cobrador o ruta). Se
+    // aplica en el `where`, antes de paginar — no sobre la página visible.
+    const condicionesBusqueda = this.condicionesDeBusquedaPago(search);
+    if (condicionesBusqueda.length > 0) {
+      const previas: Prisma.PagoWhereInput[] = Array.isArray(where.AND)
+        ? where.AND
+        : where.AND
+          ? [where.AND]
+          : [];
+      where.AND = [...previas, ...condicionesBusqueda];
     }
 
     if (this.isCollector(actor) && actor?.id) {
@@ -1812,7 +1851,7 @@ export class PaymentsService {
       where.ruta = { supervisorId: actor.id };
     }
 
-    const [pagos, total] = await Promise.all([
+    const [pagos, total, porMetodo] = await Promise.all([
       this.prisma.pago.findMany({
         where,
         include: {
@@ -1874,10 +1913,23 @@ export class PaymentsService {
         skip,
         take: limit,
         orderBy: soloRevertidos
-          ? [{ reversion: { revertidoEn: 'desc' } }, { id: 'desc' }]
-          : { fechaPago: 'desc' },
+          ? [
+              { reversion: { revertidoEn: 'desc' } },
+              { fechaPago: 'desc' },
+              { id: 'desc' },
+            ]
+          : [{ fechaPago: 'desc' }, { id: 'desc' }],
       }),
       this.prisma.pago.count({ where }),
+      // Los totales del conjunto filtrado completo (no de la página) para
+      // los KPIs del historial. En la pestaña de revertidos nadie los usa.
+      soloRevertidos
+        ? Promise.resolve(null)
+        : this.prisma.pago.groupBy({
+            by: ['metodoPago'],
+            where,
+            _sum: { montoTotal: true },
+          }),
     ]);
 
     /**
@@ -1917,6 +1969,37 @@ export class PaymentsService {
       }));
     }
 
+    /**
+     * Totales del conjunto FILTRADO completo, no de la página visible: los
+     * KPIs del historial (total, efectivo, transferencia, promedio) se
+     * calculan sobre todos los pagos que cumplen los filtros.
+     */
+    let totales: {
+      cantidad: number;
+      montoTotal: number;
+      montoEfectivo: number;
+      montoTransferencia: number;
+      promedio: number;
+    } | null = null;
+    if (porMetodo) {
+      let montoTotal = 0;
+      let montoTransferencia = 0;
+      for (const grupo of porMetodo) {
+        const suma = Number(grupo._sum.montoTotal ?? 0);
+        montoTotal += suma;
+        if (grupo.metodoPago === MetodoPago.TRANSFERENCIA) {
+          montoTransferencia += suma;
+        }
+      }
+      totales = {
+        cantidad: total,
+        montoTotal,
+        montoEfectivo: montoTotal - montoTransferencia,
+        montoTransferencia,
+        promedio: total > 0 ? montoTotal / total : 0,
+      };
+    }
+
     return {
       pagos: pagosConRegistradoPor,
       paginacion: {
@@ -1925,6 +2008,85 @@ export class PaymentsService {
         limite: limit,
         totalPaginas: Math.ceil(total / limit),
       },
+      totales,
+    };
+  }
+
+  /**
+   * Las condiciones OR de la búsqueda por palabras de pagos: cada token
+   * debe aparecer en `busquedaNorm` del pago o de alguna de sus relaciones
+   * (cliente, cobrador, crédito, producto, artículo histórico, ruta).
+   * Compartidas por el listado y la exportación para que ambas encuentren
+   * exactamente lo mismo.
+   */
+  private condicionesDeBusquedaPago(
+    search?: string,
+  ): Prisma.PagoWhereInput[] {
+    return tokensNormalizadosDeBusqueda(String(search || '')).map((token) => ({
+      OR: [
+        { busquedaNorm: { contains: token } },
+        { cliente: { busquedaNorm: { contains: token } } },
+        { cobrador: { busquedaNorm: { contains: token } } },
+        { prestamo: { busquedaNorm: { contains: token } } },
+        { prestamo: { producto: { busquedaNorm: { contains: token } } } },
+        {
+          prestamo: {
+            articuloHistorico: { busquedaNorm: { contains: token } },
+          },
+        },
+        { ruta: { busquedaNorm: { contains: token } } },
+        // La pantalla rotula los pagos de cierre como "regularizado":
+        // el valor guardado es CIERRE_PENDIENTE, así que ese token
+        // tiene que encontrarlo por su nombre en pantalla.
+        ...(token === 'regularizado'
+          ? [{ origenGestion: 'CIERRE_PENDIENTE' }]
+          : []),
+      ],
+    }));
+  }
+
+  /**
+   * Rango de días Bogotá para el historial de pagos. El pago normal cuenta
+   * por `fechaPago` y el de cierre pendiente por su `fechaOperativaRuta`
+   * (clave YYYY-MM-DD, comparable como texto), la misma regla que el
+   * filtro `fechaOperativa` de un solo día.
+   */
+  private rangoFechasPago(
+    fechaInicio?: string,
+    fechaFin?: string,
+  ): Prisma.PagoWhereInput {
+    const claveDia = (valor?: string) =>
+      valor && /^\d{4}-\d{2}-\d{2}$/.test(valor)
+        ? valor
+        : valor
+          ? getBogotaDayKey(new Date(valor))
+          : undefined;
+    const inicioKey = claveDia(fechaInicio);
+    const finKey = claveDia(fechaFin);
+
+    const fechaPago: Prisma.DateTimeFilter = {};
+    if (inicioKey) {
+      fechaPago.gte = getBogotaStartEndOfDayFromKey(inicioKey).startDate;
+    }
+    if (finKey) {
+      fechaPago.lte = getBogotaStartEndOfDayFromKey(finKey).endDate;
+    }
+
+    const fechaOperativaRuta: Prisma.StringFilter = {};
+    if (inicioKey) fechaOperativaRuta.gte = inicioKey;
+    if (finKey) fechaOperativaRuta.lte = finKey;
+
+    return {
+      OR: [
+        {
+          fechaPago,
+          OR: [
+            { origenGestion: null },
+            { origenGestion: { not: 'CIERRE_PENDIENTE' } },
+          ],
+        },
+        { fechaOperativaRuta, origenGestion: 'CIERRE_PENDIENTE' },
+      ],
     };
   }
 
@@ -2236,6 +2398,8 @@ export class PaymentsService {
       endDate?: string;
       rutaId?: string;
       prestamoId?: string;
+      search?: string;
+      metodoPago?: string;
     },
     format: 'excel' | 'pdf',
   ): Promise<{ data: Buffer; contentType: string; filename: string }> {
@@ -2247,51 +2411,66 @@ export class PaymentsService {
     if (filters.rutaId) {
       where.rutaId = filters.rutaId;
     }
+    /**
+     * Los filtros de la pantalla viajan al export: mismo rango de fechas
+     * (con la regla del cierre pendiente), misma búsqueda por palabras y
+     * mismo método de pago que el listado — lo que se ve es lo que se
+     * exporta.
+     */
     if (filters.startDate || filters.endDate) {
-      const startKey = filters.startDate || filters.endDate;
-      const endKey = filters.endDate || filters.startDate;
-
-      if (!startKey || !endKey) {
-        throw new BadRequestException(
-          'Debe proporcionar al menos una fecha de inicio o fin',
-        );
-      }
-
-      const { startDate } = getBogotaStartEndOfDayFromKey(startKey);
-      const { endDate } = getBogotaStartEndOfDayFromKey(endKey);
-
-      where.fechaPago = {
-        gte: startDate,
-        lte: endDate,
-      };
+      where.AND = [this.rangoFechasPago(filters.startDate, filters.endDate)];
+    }
+    const metodoPagoValido = filters.metodoPago
+      ? unoDeLosPermitidos(filters.metodoPago, Object.values(MetodoPago))
+      : undefined;
+    if (metodoPagoValido) where.metodoPago = metodoPagoValido;
+    const condicionesBusqueda = this.condicionesDeBusquedaPago(filters.search);
+    if (condicionesBusqueda.length > 0) {
+      const previas: Prisma.PagoWhereInput[] = Array.isArray(where.AND)
+        ? where.AND
+        : where.AND
+          ? [where.AND]
+          : [];
+      where.AND = [...previas, ...condicionesBusqueda];
     }
 
-    const pagos = await this.prisma.pago.findMany({
-      where,
-      include: {
-        cliente: { select: { nombres: true, apellidos: true, dni: true } },
-        prestamo: { select: { numeroPrestamo: true } },
-        cobrador: { select: { nombres: true, apellidos: true, rol: true } },
-        /**
-         * El desglose del pago vive aqui, no en `Pago`.
-         *
-         * Las columnas de capital, interes y mora de este export se leian como
-         * `p.capitalPagado`, `p.interesPagado` y `p.moraPagada`, y ninguna de las tres
-         * es columna de `model Pago`: las dos primeras son de `model Prestamo` y la
-         * tercera no existe en ningun sitio. O sea que el archivo exportado las traia
-         * SIEMPRE en 0. Lo real es la suma de los detalles, una fila por cuota cubierta.
-         */
-        detalles: {
-          select: {
-            montoCapital: true,
-            montoInteres: true,
-            montoInteresMora: true,
+    /**
+     * Lotes de 2.000 hasta agotar el conjunto filtrado: antes `take: 10000`
+     * cortaba en silencio cualquier exportación más grande.
+     */
+    const pagos: PagoConRelacionesExport[] = [];
+    const TAMANO_LOTE = 2000;
+    for (let salto = 0; ; salto += TAMANO_LOTE) {
+      const lote = await this.prisma.pago.findMany({
+        where,
+        include: {
+          cliente: { select: { nombres: true, apellidos: true, dni: true } },
+          prestamo: { select: { numeroPrestamo: true } },
+          cobrador: { select: { nombres: true, apellidos: true, rol: true } },
+          /**
+           * El desglose del pago vive aqui, no en `Pago`.
+           *
+           * Las columnas de capital, interes y mora de este export se leian como
+           * `p.capitalPagado`, `p.interesPagado` y `p.moraPagada`, y ninguna de las tres
+           * es columna de `model Pago`: las dos primeras son de `model Prestamo` y la
+           * tercera no existe en ningun sitio. O sea que el archivo exportado las traia
+           * SIEMPRE en 0. Lo real es la suma de los detalles, una fila por cuota cubierta.
+           */
+          detalles: {
+            select: {
+              montoCapital: true,
+              montoInteres: true,
+              montoInteresMora: true,
+            },
           },
         },
-      },
-      orderBy: { fechaPago: 'desc' },
-      take: 10000,
-    });
+        orderBy: [{ fechaPago: 'desc' }, { id: 'desc' }],
+        skip: salto,
+        take: TAMANO_LOTE,
+      });
+      pagos.push(...lote);
+      if (lote.length < TAMANO_LOTE) break;
+    }
 
     // Obtener transacciones asociadas a los pagos para determinar origenCaja
     const numerosPago = pagos.map((p) => p.numeroPago).filter(Boolean);
@@ -2482,11 +2661,8 @@ export class PaymentsService {
       // texto entero no es subcadena de ninguno cuando se busca "Nombre
       // Apellido" completo.
       where.cliente = {
-        AND: tokensDeBusqueda(filters.cliente).map((token) => ({
-          OR: [
-            { nombres: { contains: token, mode: 'insensitive' as const } },
-            { apellidos: { contains: token, mode: 'insensitive' as const } },
-          ],
+        AND: tokensNormalizadosDeBusqueda(filters.cliente).map((token) => ({
+          busquedaNorm: { contains: token },
         })),
       };
     }

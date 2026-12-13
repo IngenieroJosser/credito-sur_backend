@@ -20,6 +20,10 @@ model Usuario {
   ultimoIngreso         DateTime?
   intentosFallidos      Int                  @default(0)
   debeCambiarContrasena Boolean              @default(false)
+
+  /// Texto normalizado (minúsculas, sin tildes) para el buscador.
+  /// Lo genera Postgres (unaccent+lower); Prisma no lo escribe.
+  busquedaNorm            String?              @default(dbgenerated())
   creadoPorId           String?
   creadoEn              DateTime             @default(now())
   actualizadoEn         DateTime             @updatedAt
@@ -196,6 +200,10 @@ model Cliente {
   /// NULL = cliente anterior a esta columna: se siembra sin notificar.
   nivelMoraNotificado       Int?                 @default(1)
   enListaNegra              Boolean              @default(false)
+
+  /// Texto normalizado (minúsculas, sin tildes) para el buscador.
+  /// Lo genera Postgres (unaccent+lower); Prisma no lo escribe.
+  busquedaNorm            String?              @default(dbgenerated())
   razonListaNegra           String?
   fechaListaNegra           DateTime?
   agregadoListaNegraPorId   String?
@@ -250,6 +258,10 @@ model Producto {
   costo              Decimal          @db.Decimal(10, 2)
   stock              Int              @default(0)
   stockMinimo        Int              @default(0)
+
+  /// Texto normalizado (minúsculas, sin tildes) para el buscador.
+  /// Lo genera Postgres (unaccent+lower); Prisma no lo escribe.
+  busquedaNorm            String?              @default(dbgenerated())
   activo             Boolean          @default(true)
   categoriaId        String?
   creadoEn           DateTime         @default(now())
@@ -356,6 +368,10 @@ model Prestamo {
   cuotaInicial         Decimal              @default(0) @db.Decimal(12, 2)
   notas                String?
   garantia             String?
+
+  /// Texto normalizado (minúsculas, sin tildes) para el buscador.
+  /// Lo genera Postgres (unaccent+lower); Prisma no lo escribe.
+  busquedaNorm            String?              @default(dbgenerated())
 
   /// Cuando se cargo este credito desde el historico, si fue asi.
   ///
@@ -483,6 +499,10 @@ model Pago {
   numeroReferencia     String?              @db.VarChar(100)
   notas                String?
   fechaOperativaRuta   String?              @db.VarChar(10)
+
+  /// Texto normalizado (minúsculas, sin tildes) para el buscador.
+  /// Lo genera Postgres (unaccent+lower); Prisma no lo escribe.
+  busquedaNorm            String?              @default(dbgenerated())
   origenGestion        String?              @db.VarChar(50)
   /// Versión del crédito al aplicar el pago, asignada bajo bloqueo del crédito.
   versionAplicacion    Int?
@@ -581,6 +601,10 @@ model Ruta {
   /// Coordinador que responde por la ruta. Antes solo se deducia por rol
   /// (un coordinador veia todas), sin quedar registrado quien la lleva.
   coordinadorId    String?
+
+  /// Texto normalizado (minúsculas, sin tildes) para el buscador.
+  /// Lo genera Postgres (unaccent+lower); Prisma no lo escribe.
+  busquedaNorm            String?              @default(dbgenerated())
   eliminadoEn      DateTime?
   creadoEn         DateTime         @default(now())
   actualizadoEn    DateTime         @updatedAt
@@ -752,6 +776,10 @@ model Gasto {
   esProvisional          Boolean                 @default(false)
   aplicadoEnCaja         Boolean                 @default(false)
   categoriaId            String?
+
+  /// Texto normalizado (minúsculas, sin tildes) para el buscador.
+  /// Lo genera Postgres (unaccent+lower); Prisma no lo escribe.
+  busquedaNorm            String?              @default(dbgenerated())
   fechaGasto             DateTime                @default(now())
   creadoEn               DateTime                @default(now())
   actualizadoEn          DateTime                @updatedAt
@@ -891,6 +919,10 @@ model AlertaCliente {
   resueltoEn              DateTime?
   motivoResolucion        String?   @db.Text
 
+  /// Texto normalizado (minúsculas, sin tildes) para el buscador.
+  /// Lo genera Postgres (unaccent+lower); Prisma no lo escribe.
+  busquedaNorm            String?              @default(dbgenerated())
+
   cliente      Cliente  @relation(fields: [clienteId], references: [id])
   reportadoPor Usuario  @relation("AlertaClienteReportadoPor", fields: [reportadoPorId], references: [id])
   resueltoPor  Usuario? @relation("AlertaClienteResueltoPor", fields: [resueltoPorId], references: [id])
@@ -966,6 +998,10 @@ model Categoria {
   nombre        String     @db.VarChar(100)
   descripcion   String?
   tipo          String     @db.VarChar(50)
+
+  /// Texto normalizado (minúsculas, sin tildes) para el buscador.
+  /// Lo genera Postgres (unaccent+lower); Prisma no lo escribe.
+  busquedaNorm            String?              @default(dbgenerated())
   color         String?    @db.VarChar(20)
   activa        Boolean    @default(true)
   creadoEn      DateTime   @default(now())
@@ -1500,6 +1536,10 @@ model ArticuloHistorico {
   codigoOrigen String? @db.VarChar(80)
   descripcion  String? @db.VarChar(255)
   evidencia    Json
+
+  /// Texto normalizado (minúsculas, sin tildes) para el buscador.
+  /// Lo genera Postgres (unaccent+lower); Prisma no lo escribe.
+  busquedaNorm            String?              @default(dbgenerated())
   creadoEn     DateTime @default(now())
   actualizadoEn DateTime @updatedAt
 

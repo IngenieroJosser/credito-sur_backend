@@ -7,6 +7,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
 import { EstadoAprobacion, RolUsuario, Prisma } from '@prisma/client';
+import { tokensNormalizadosDeBusqueda } from '../common/busqueda-por-palabras';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import {
   PrestamosMoraFiltrosDto,
@@ -314,39 +315,21 @@ export class ReportsService {
     ];
 
     // Aplicar filtros
-    if (filtros.busqueda) {
-      whereConditions.OR = [
-        {
-          cliente: {
-            nombres: {
-              contains: filtros.busqueda,
-              mode: 'insensitive',
-            },
-          },
-        },
-        {
-          cliente: {
-            apellidos: {
-              contains: filtros.busqueda,
-              mode: 'insensitive',
-            },
-          },
-        },
-        {
-          cliente: {
-            dni: {
-              contains: filtros.busqueda,
-              mode: 'insensitive',
-            },
-          },
-        },
-        {
-          numeroPrestamo: {
-            contains: filtros.busqueda,
-            mode: 'insensitive',
-          },
-        },
-      ];
+    if (filtros.busqueda?.trim()) {
+      // Cada palabra debe aparecer en al menos un campo, tolerante a
+      // tildes. Va en AND para no pisar el OR de estado de arriba.
+      const condiciones = tokensNormalizadosDeBusqueda(filtros.busqueda).map((token) => ({
+        OR: [
+          { busquedaNorm: { contains: token } },
+          { cliente: { busquedaNorm: { contains: token } } },
+        ],
+      }));
+      const previas: Prisma.PrestamoWhereInput[] = Array.isArray(whereConditions.AND)
+        ? whereConditions.AND
+        : whereConditions.AND
+          ? [whereConditions.AND]
+          : [];
+      whereConditions.AND = [...previas, ...condiciones];
     }
 
     if (filtros.nivelRiesgo) {
@@ -738,23 +721,21 @@ export class ReportsService {
       ...this.filtroRutaScopePrestamo(actor),
     };
 
-    if (filtros.busqueda) {
-      whereConditions.OR = [
-        {
-          cliente: {
-            nombres: { contains: filtros.busqueda, mode: 'insensitive' },
-          },
-        },
-        {
-          cliente: {
-            apellidos: { contains: filtros.busqueda, mode: 'insensitive' },
-          },
-        },
-        {
-          cliente: { dni: { contains: filtros.busqueda, mode: 'insensitive' } },
-        },
-        { numeroPrestamo: { contains: filtros.busqueda, mode: 'insensitive' } },
-      ];
+    if (filtros.busqueda?.trim()) {
+      // Cada palabra debe aparecer en al menos un campo, tolerante a
+      // tildes. Va en AND para combinarse con los demás filtros.
+      const condiciones = tokensNormalizadosDeBusqueda(filtros.busqueda).map((token) => ({
+        OR: [
+          { busquedaNorm: { contains: token } },
+          { cliente: { busquedaNorm: { contains: token } } },
+        ],
+      }));
+      const previas: Prisma.PrestamoWhereInput[] = Array.isArray(whereConditions.AND)
+        ? whereConditions.AND
+        : whereConditions.AND
+          ? [whereConditions.AND]
+          : [];
+      whereConditions.AND = [...previas, ...condiciones];
     }
 
     if (filtros.nivelRiesgo) {

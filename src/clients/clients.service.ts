@@ -37,7 +37,7 @@ import { generarPDFClientes } from '../templates/exports/clientes.template';
 import { generarExcelClientesCreditosImportable } from '../templates/exports/importables.template';
 import { unoDeLosPermitidos } from '../common/texto.util';
 import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
-import { tokensDeBusqueda } from '../common/busqueda-por-palabras';
+import { tokensNormalizadosDeBusqueda } from '../common/busqueda-por-palabras';
 import { esReferenciaClienteRegistrado } from '../importaciones/cedula-provisional';
 import {
   cursorDeltaActualizado,
@@ -1014,33 +1014,14 @@ export class ClientsService {
       // menos un campo. Antes se comparaba el texto entero, así que
       // "Yenifer Marin Cordoba" no encontraba a "Yenifer / Marin Cordoba".
       if (search && search.trim() !== '') {
-        const busqueda = tokensDeBusqueda(search).map((token) => ({
+        // Cada palabra contra `busquedaNorm` (texto ya sin tildes), que
+        // incluye código, documento, nombres, apellidos, teléfono y correo.
+        const busqueda = tokensNormalizadosDeBusqueda(search).map((token) => ({
           OR: [
+            { busquedaNorm: { contains: token } },
             {
-              dni: {
-                contains: token,
-                mode: 'insensitive' as const,
-              },
-            },
-            {
-              nombres: {
-                contains: token,
-                mode: 'insensitive' as const,
-              },
-            },
-            {
-              apellidos: {
-                contains: token,
-                mode: 'insensitive' as const,
-              },
-            },
-            {
-              telefono: {
-                contains: token,
-                mode: 'insensitive' as const,
-              },
-            },
-            {
+              // La referencia provisional "REF-…" se escribió sobre el
+              // código: conservar el atajo que le quitaba el prefijo.
               codigo: {
                 contains: esReferenciaClienteRegistrado(token.toUpperCase())
                   ? token.slice(4)
@@ -2932,17 +2913,9 @@ export class ClientsService {
     search: string,
   ) {
     // Mismo criterio que el listado: cada palabra en al menos un campo.
-    for (const token of tokensDeBusqueda(search)) {
+    for (const token of tokensNormalizadosDeBusqueda(search)) {
       agregarAndAlWhere(where, [
-        {
-          OR: [
-            { nombres: { contains: token, mode: 'insensitive' } },
-            { apellidos: { contains: token, mode: 'insensitive' } },
-            { dni: { contains: token, mode: 'insensitive' } },
-            { telefono: { contains: token, mode: 'insensitive' } },
-            { codigo: { contains: token, mode: 'insensitive' } },
-          ],
-        },
+        { busquedaNorm: { contains: token } },
       ]);
     }
   }

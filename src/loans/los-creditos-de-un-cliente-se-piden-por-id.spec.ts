@@ -180,6 +180,9 @@ describe('getAllLoans filtra por cliente', () => {
     // palabras deben aparecer). Lo que esta prueba vigila es que el texto
     // siga buscando DENTRO del filtro del cliente, no que la estructura sea
     // la vieja.
-    expect(JSON.stringify(where.AND ?? [])).toContain('IMP-1032');
+    // La búsqueda normalizada (busquedaNorm) guarda los tokens en minúsculas:
+    // lo que se vigila es que el texto buscado llegue al `where`, sin importar
+    // la caja en que se escribió.
+    expect(JSON.stringify(where.AND ?? []).toLowerCase()).toContain('imp-1032');
   });
 });

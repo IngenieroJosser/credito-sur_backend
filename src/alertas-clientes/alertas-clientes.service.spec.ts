@@ -371,21 +371,19 @@ describe('AlertasClientesService', () => {
       q: 'Ana',
     });
 
+    // La búsqueda es multi-palabra y tolerante a tildes: cada token genera un
+    // AND de ORs sobre las columnas normalizadas busquedaNorm (la base aplica
+    // unaccent + lower), no un OR suelto ni variantes combinatorias.
     expect(prisma.alertaCliente.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          OR: expect.arrayContaining([
-            { motivo: { contains: 'Ana', mode: 'insensitive' } },
-            { descripcion: { contains: 'Ana', mode: 'insensitive' } },
+          AND: expect.arrayContaining([
             {
-              observacionesReportante: { contains: 'Ana', mode: 'insensitive' },
+              OR: expect.arrayContaining([
+                { busquedaNorm: { contains: 'ana' } },
+                { cliente: { busquedaNorm: { contains: 'ana' } } },
+              ]),
             },
-            { cliente: { nombres: { contains: 'Ana', mode: 'insensitive' } } },
-            {
-              cliente: { apellidos: { contains: 'Ana', mode: 'insensitive' } },
-            },
-            { cliente: { dni: { contains: 'Ana', mode: 'insensitive' } } },
-            { cliente: { telefono: { contains: 'Ana', mode: 'insensitive' } } },
           ]),
         }),
       }),
