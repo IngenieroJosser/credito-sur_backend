@@ -171,11 +171,11 @@ async function main() {
   let cliente;
   try {
     cliente = await conectar(candidatas);
-  } catch (error) {
-    // Solo el código/nombre del error: `error.message` puede arrastrar la
-    // cadena de conexión con credenciales.
+  } catch {
+    // Sin detalle del error: los errores de conexión de pg pueden arrastrar
+    // la cadena de conexión con credenciales.
     console.error(
-      `[prerequisitos] No se pudo conectar a la base en ${hostDe(original)}: ${error.code || error.name}`,
+      `[prerequisitos] No se pudo conectar a la base en ${hostDe(original)}.`,
     );
     process.exit(1);
   }
