@@ -27,7 +27,9 @@ describe('ClientsService', () => {
       findFirst: jest.fn(),
       create: jest.fn(),
     },
+    registroAuditoria: { create: jest.fn() },
     multimedia: {
+      findMany: jest.fn().mockResolvedValue([]),
       updateMany: jest.fn(),
       createMany: jest.fn(),
     },
@@ -244,6 +246,55 @@ describe('ClientsService', () => {
   });
 
   describe('updateClient concurrency', () => {
+    const actor = { id: 'admin-2', rol: RolUsuario.ADMIN };
+    const anterior = { id: 'cliente-1', version: 3, nombres: 'Ana', telefono: '123', correo: 'a@example.test' };
+
+    it.each(['update', 'updateClient'] as const)('%s conserva solo los cambios reales', async metodo => {
+      mockPrismaService.cliente.findFirst.mockResolvedValueOnce(anterior);
+      mockPrismaService.cliente.update.mockResolvedValueOnce({ ...anterior, version: 4, telefono: '456', correo: null });
+      await service[metodo](anterior.id, { nombres: 'Ana', telefono: '456', correo: '' }, actor);
+      expect(mockPrismaService.registroAuditoria.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          usuarioId: actor.id, rolUsuario: actor.rol, entidadId: anterior.id,
+          valoresAnteriores: { telefono: '123', correo: anterior.correo },
+          valoresNuevos: { telefono: '456', correo: null },
+        }),
+      });
+    });
+
+    it('identifica reemplazos de soportes sin guardar enlaces ni confiar en el autor enviado', async () => {
+      mockPrismaService.cliente.findFirst.mockResolvedValueOnce(anterior);
+      mockPrismaService.cliente.update.mockResolvedValueOnce({ ...anterior, version: 4 });
+      mockPrismaService.multimedia.findMany.mockResolvedValueOnce([{ id: 'antes' }]).mockResolvedValueOnce([{ id: 'despues' }]);
+      await service.update(anterior.id, { archivos: [{
+        tipoContenido: 'FOTO_PERFIL', nombreOriginal: 'foto.jpg', tipoArchivo: 'image/jpeg',
+        subidoPorId: 'otro', url: 'https://example.test/privado',
+      }] }, actor);
+      expect(mockPrismaService.multimedia.createMany.mock.calls[0][0].data[0].subidoPorId).toBe(actor.id);
+      const registro = mockPrismaService.registroAuditoria.create.mock.calls[0][0].data;
+      expect(registro.valoresAnteriores).toEqual({ archivos: ['antes'] });
+      expect(registro.valoresNuevos).toEqual({ archivos: ['despues'] });
+      expect(JSON.stringify(registro)).not.toContain('privado');
+    });
+
+    it('un fallo de auditoría rechaza la transacción y no anuncia la edición', async () => {
+      mockPrismaService.cliente.findFirst.mockResolvedValueOnce(anterior);
+      mockPrismaService.cliente.update.mockResolvedValueOnce({ ...anterior, telefono: '456' });
+      mockPrismaService.registroAuditoria.create.mockRejectedValueOnce(new Error('falló el registro'));
+      await expect(service.update(anterior.id, { telefono: '456' }, actor)).rejects.toThrow('falló el registro');
+      expect(mockPrismaService.$transaction).toHaveBeenCalledTimes(1);
+      expect(mockNotificacionesGateway.broadcastClientesActualizados).not.toHaveBeenCalled();
+    });
+
+    it('exige identidad autenticada antes de escribir y omite cambios inexistentes', async () => {
+      await expect(service.updateClient(anterior.id, { nombres: 'Ana' })).rejects.toThrow('autenticado');
+      expect(mockPrismaService.cliente.update).not.toHaveBeenCalled();
+      mockPrismaService.cliente.findFirst.mockResolvedValueOnce(anterior);
+      mockPrismaService.cliente.update.mockResolvedValueOnce({ ...anterior, version: 4 });
+      await service.updateClient(anterior.id, { nombres: 'Ana' }, actor);
+      expect(mockPrismaService.registroAuditoria.create).not.toHaveBeenCalled();
+    });
+
     it('guarda los datos del cliente con la versión consultada sin cambiar quién lo creó', async () => {
       mockPrismaService.cliente.findFirst.mockResolvedValue({ id: 'cliente-1', version: 3 });
       mockPrismaService.cliente.update.mockResolvedValue({ id: 'cliente-1', version: 4 });
@@ -256,7 +307,7 @@ describe('ClientsService', () => {
     });
 
     it('rejects stale updates when version does not match', async () => {
-      (prismaService.cliente.findUnique as jest.Mock).mockResolvedValue({
+      mockPrismaService.cliente.findFirst.mockResolvedValueOnce({
         id: 'cliente-1',
         version: 3,
         creadoPorId: 'admin-1',
@@ -267,7 +318,7 @@ describe('ClientsService', () => {
         service.updateClient('cliente-1', {
           nombres: 'Ana Maria',
           version: 2,
-        }),
+        }, actor),
       ).rejects.toBeInstanceOf(ConflictException);
 
       expect(prismaService.cliente.update).not.toHaveBeenCalled();
@@ -284,7 +335,7 @@ describe('ClientsService', () => {
         .mockResolvedValueOnce({ nombres: 'Otro', apellidos: 'Cliente' });
 
       await expect(
-        service.updateClient('cliente-1', { dni: '22222222' }),
+        service.updateClient('cliente-1', { dni: '22222222' }, actor),
       ).rejects.toThrow('Otro Cliente');
       expect(prismaService.cliente.update).not.toHaveBeenCalled();
     });
@@ -302,7 +353,8 @@ describe('ClientsService', () => {
         dni: '22222222',
       });
 
-      await service.updateClient('cliente-1', { dni: '22222222' });
+      await service.updateClient('cliente-1', { dni: '22222222' }, actor);
+      expect(mockPrismaService.registroAuditoria.create.mock.calls[0][0].data.valoresAnteriores.dni).toBe('11111111');
 
       expect(prismaService.cliente.update).toHaveBeenCalledWith(
         expect.objectContaining({

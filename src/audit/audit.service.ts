@@ -4,13 +4,14 @@ import {
   generarPDFAuditoria,
   AuditoriaRow,
 } from '../templates/exports/auditoria.template';
-import { PrismaService } from '../prisma/prisma.service';
+import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import {
   getBogotaDayKey,
   getBogotaStartEndOfDay,
 } from '../utils/date-utils';
 import { Prisma, RolUsuario } from '@prisma/client';
 import { frasePorAccion, tipoPorAccion } from '../users/actividad-legible';
+import { filtrosAuditoria, FiltrosAuditoria } from './filtros-auditoria';
 
 @Injectable()
 export class AuditService {
@@ -41,7 +42,7 @@ export class AuditService {
       userAgent?: string;
       endpoint?: string;
     } & Record<string, unknown>;
-  }) {
+  }, db: Pick<TransaccionPrisma, 'registroAuditoria'> = this.prisma) {
     const { ip, userAgent, endpoint, ...metadataExtra } = data.metadata ?? {};
 
     // Si no hay datos, intentar inferir cambios
@@ -57,7 +58,7 @@ export class AuditService {
       cambios.metadata = metadataExtra as Prisma.InputJsonValue;
     }
 
-    return this.prisma.registroAuditoria.create({
+    return db.registroAuditoria.create({
       data: {
         usuarioId: data.usuarioId ?? null,
         rolUsuario: data.rolUsuario ?? null,
@@ -452,7 +453,8 @@ export class AuditService {
   }
 
   /** Versión paginada con total para el frontend */
-  async findAllPaginated(pagina: number = 1, limite: number = 50) {
+  async findAllPaginated(pagina: number = 1, limite: number = 50, filtros: FiltrosAuditoria = {}) {
+    const where = await filtrosAuditoria(this.prisma, filtros);
     const skip = (pagina - 1) * limite;
     /*
      * "Eventos hoy" no puede salir del listado paginado: la página visible
@@ -464,7 +466,8 @@ export class AuditService {
       getBogotaStartEndOfDay();
     const [registros, total, totalHoy] = await Promise.all([
       this.prisma.registroAuditoria.findMany({
-        orderBy: { creadoEn: 'desc' },
+        where,
+        orderBy: [{ creadoEn: 'desc' }, { id: 'desc' }],
         take: limite,
         skip,
         include: {
@@ -473,7 +476,7 @@ export class AuditService {
           },
         },
       }),
-      this.prisma.registroAuditoria.count(),
+      this.prisma.registroAuditoria.count({ where }),
       this.prisma.registroAuditoria.count({
         where: { creadoEn: { gte: hoyInicio, lte: hoyFin } },
       }),

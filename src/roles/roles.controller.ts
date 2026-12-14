@@ -7,9 +7,11 @@ import {
   Param,
   Delete,
   ParseUUIDPipe,
+  Request,
   UseGuards,
 } from '@nestjs/common';
 import { RolesService } from './roles.service';
+import { RequestConUsuario } from '../common/types';
 import { CreateRoleDto } from './dto/create-role.dto';
 import { UpdateRoleDto } from './dto/update-role.dto';
 import { AssignPermissionsDto } from './dto/assign-permissions.dto';
@@ -30,10 +32,12 @@ export class RolesController {
   asignarPermisos(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() assignPermissionsDto: AssignPermissionsDto,
+    @Request() req: RequestConUsuario,
   ) {
     return this.rolesService.asignarPermisos(
       id,
       assignPermissionsDto.permisosIds,
+      req.user,
     );
   }
 

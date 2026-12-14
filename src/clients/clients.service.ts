@@ -37,6 +37,7 @@ import { generarPDFClientes } from '../templates/exports/clientes.template';
 import { generarExcelClientesCreditosImportable } from '../templates/exports/importables.template';
 import { unoDeLosPermitidos } from '../common/texto.util';
 import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
+import { auditarEdicionCliente } from './auditoria-edicion';
 import { tokensNormalizadosDeBusqueda } from '../common/busqueda-por-palabras';
 import { esReferenciaClienteRegistrado } from '../importaciones/cedula-provisional';
 import {
@@ -334,9 +335,9 @@ export class ClientsService {
     // Un cobrador solo puede modificar clientes de sus rutas. Se comprueba
     // con el mismo scope que las lecturas; si no lo alcanza, 404 (no se revela
     // que el cliente existe).
+    if (!actor?.id) throw new UnauthorizedException('Usuario autenticado requerido');
     const accesible = await this.prisma.cliente.findFirst({
       where: { id, eliminadoEn: null, ...this.collectorClientScope(actor) },
-      select: { id: true, version: true },
     });
     if (!accesible) {
       throw new NotFoundException('Cliente no encontrado');
@@ -356,164 +357,11 @@ export class ClientsService {
       );
     }
 
-    // Actualizar datos básicos del cliente. Se incrementa la versión SOLO en
-    // esta ruta de edición de usuario (las escrituras internas del sistema no
-    // la tocan, para no generar conflictos falsos).
-    const clienteActualizado = await this.prisma.cliente
-      .update({
-        where: { id, version: accesible.version, eliminadoEn: null },
-        data: { ...clientData, version: { increment: 1 } },
-      })
-      .catch((error: unknown) => {
-        if (
-          error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === 'P2025'
-        ) {
-          throw new ConflictException(
-            'El cliente cambió durante la edición. Recargue su expediente.',
-          );
-        }
-        if (
-          error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === 'P2002' &&
-          clientData.dni
-        ) {
-          throw new ConflictException(
-            'Ya existe un cliente con ese documento.',
-          );
-        }
-        throw error;
-      });
-
-    // Si vienen archivos, procesar actualización (incluso si el array está vacío, significa que se eliminaron todos)
-    if (archivos !== undefined) {
-      this.logger.log(
-        `[DEBUG] Actualizando archivos para cliente ${id}. Archivos recibidos: ${archivos.length}`,
-      );
-
-      // ESTRATEGIA SIMPLE: Marcar TODOS los archivos existentes como ELIMINADOS
-      const archivosExistentes = await this.prisma.multimedia.findMany({
-        where: {
-          clienteId: id,
-          estado: 'ACTIVO',
-        },
-        select: { id: true, tipoContenido: true },
-      });
-
-      if (archivosExistentes.length > 0) {
-        this.logger.log(
-          `[DEBUG] Marcando ${archivosExistentes.length} archivos antiguos como ELIMINADOS`,
-        );
-        await this.prisma.multimedia.updateMany({
-          where: {
-            id: { in: archivosExistentes.map((a) => a.id) },
-          },
-          data: {
-            estado: 'ELIMINADO' as const,
-            eliminadoEn: new Date(),
-          },
-        });
-      }
-
-      // Crear nuevos archivos
-      const nuevosArchivos = archivos.map((archivo) => {
-        // Asegurar que la URL sea correcta
-        const url = archivo.url || archivo.path || archivo.ruta;
-        const urlFinal =
-          typeof url === 'string' && url.startsWith('http') ? url : undefined;
-
-        const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
-        const rutaValue = String(
-          archivo.ruta || archivo.path || archivo.nombreAlmacenamiento || '',
-        ).trim();
-        const tipoArchivoValue = String(
-          archivo.tipoArchivo || '',
-        ).toLowerCase();
-        const isVideo = tipoArchivoValue.startsWith('video/');
-
-        const urlDerivada =
-          !urlFinal && cloudName && rutaValue
-            ? `https://res.cloudinary.com/${cloudName}/${isVideo ? 'video' : 'image'}/upload/${rutaValue}`
-            : undefined;
-
-        return {
-          clienteId: id,
-          tipoContenido: archivo.tipoContenido,
-          tipoArchivo: archivo.tipoArchivo,
-          formato:
-            archivo.formato || archivo.tipoArchivo?.split('/')[1] || 'jpg',
-          nombreOriginal: archivo.nombreOriginal,
-          nombreAlmacenamiento:
-            archivo.nombreAlmacenamiento || archivo.nombreOriginal,
-          // Prisma exige texto: si las dos fuentes venian vacias se mandaba
-          // undefined y la insercion fallaba. Los otros dos sitios que crean
-          // multimedia ya ponian '' por defecto.
-          ruta: archivo.ruta || archivo.path || '',
-          url: urlFinal || urlDerivada || '',
-          tamanoBytes: archivo.tamanoBytes || 0,
-          subidoPorId: archivo.subidoPorId || clienteActualizado.creadoPorId,
-          estado: 'ACTIVO' as const,
-        };
-      });
-
-      await this.prisma.multimedia.createMany({
-        data: nuevosArchivos,
-      });
-
-      this.logger.log(`[DEBUG] Archivos actualizados para cliente ${id}:`);
-      this.logger.log(
-        `  - Eliminados: ${archivosExistentes.length} archivos antiguos`,
-      );
-      this.logger.log(`  - Creados: ${nuevosArchivos.length} archivos nuevos`);
-      nuevosArchivos.forEach((a, i) => {
-        this.logger.log(
-          `    [${i}] ${a.tipoContenido} - ${a.tipoArchivo} - ${a.url}`,
-        );
-      });
-    }
-
-    const clienteConArchivos = await this.prisma.cliente.findUnique({
-      where: { id },
-      include: {
-        archivos: {
-          where: { estado: 'ACTIVO' },
-        },
-      },
-    });
-
-    // La edición administrativa queda auditada con el antes/después de los
-    // campos tocados. La operación no es transaccional (datos y archivos son
-    // escrituras separadas), así que el registro va al final: si falla, el
-    // error sube igual que en el resto de auditorías del módulo.
-    const clavesAuditadas = Object.keys(clientData);
-    if (clavesAuditadas.length > 0 && actor?.id) {
-      const valoresAnteriores = (await this.prisma.cliente.findUnique({
-        where: { id },
-        select: Object.fromEntries(
-          clavesAuditadas.map((k) => [k, true]),
-        ) as Prisma.ClienteSelect,
-      })) as Record<string, unknown> | null;
-      const filaNueva = clienteActualizado as unknown as Record<
-        string,
-        unknown
-      >;
-      await this.auditService.create({
-        usuarioId: actor.id,
-        rolUsuario: actor.rol ?? null,
-        accion: 'ACTUALIZAR_CLIENTE',
-        entidad: 'Cliente',
-        entidadId: id,
-        datosAnteriores: valoresAnteriores ?? {},
-        datosNuevos: {
-          ...Object.fromEntries(
-            clavesAuditadas.map((k) => [k, filaNueva[k]]),
-          ),
-          ...(archivos !== undefined
-            ? { archivosActivos: archivos.length }
-            : {}),
-        },
-      });
-    }
+    const clienteConArchivos = await this.guardarEdicion(
+      accesible, clientData,
+      archivos && this.archivosDeEdicionParcial(id, archivos, actor.id),
+      { id: actor.id, rol: actor.rol }, 'PATCH',
+    );
 
     this.notificacionesGateway.broadcastClientesActualizados({
       accion: 'ACTUALIZAR',
@@ -578,6 +426,21 @@ export class ClientsService {
           });
         }
 
+        await this.auditService.create({
+          usuarioId: userId,
+          accion: 'ELIMINAR_CLIENTE',
+          entidad: 'Cliente',
+          entidadId: id,
+          datosAnteriores: {
+            nombres: cliente.nombres,
+            apellidos: cliente.apellidos,
+            dni: cliente.dni,
+          },
+          datosNuevos: {
+            eliminadoEn: clienteActualizado.eliminadoEn,
+            creditosArchivados: ids.length,
+          },
+        }, tx);
         return { clienteEliminado: clienteActualizado, idsCreditos: ids };
       },
     );
@@ -591,23 +454,6 @@ export class ClientsService {
         accion: 'ELIMINAR',
       });
     }
-
-    // Registrar en auditoría
-    await this.auditService.create({
-      usuarioId: userId,
-      accion: 'ELIMINAR_CLIENTE',
-      entidad: 'Cliente',
-      entidadId: id,
-      datosAnteriores: {
-        nombres: cliente.nombres,
-        apellidos: cliente.apellidos,
-        dni: cliente.dni,
-      },
-      datosNuevos: {
-        eliminadoEn: clienteEliminado.eliminadoEn,
-        creditosArchivados: idsCreditos.length,
-      },
-    });
 
     return clienteEliminado;
   }
@@ -651,6 +497,17 @@ export class ClientsService {
           });
         }
 
+        await this.auditService.create({
+          usuarioId: userId,
+          accion: 'RESTAURAR_CLIENTE',
+          entidad: 'Cliente',
+          entidadId: id,
+          datosAnteriores: { eliminadoEn: cliente.eliminadoEn },
+          datosNuevos: {
+            eliminadoEn: null,
+            creditosRestaurados: ids.length,
+          },
+        }, tx);
         return { clienteRestaurado: clienteActualizado, idsCreditos: ids };
       },
     );
@@ -664,19 +521,6 @@ export class ClientsService {
         accion: 'RESTAURAR',
       });
     }
-
-    // Registrar en auditoría
-    await this.auditService.create({
-      usuarioId: userId,
-      accion: 'RESTAURAR_CLIENTE',
-      entidad: 'Cliente',
-      entidadId: id,
-      datosAnteriores: { eliminadoEn: cliente.eliminadoEn },
-      datosNuevos: {
-        eliminadoEn: null,
-        creditosRestaurados: idsCreditos.length,
-      },
-    });
 
     return clienteRestaurado;
   }
@@ -1844,67 +1688,74 @@ export class ClientsService {
             await this.configuracionService.shouldAutoApproveClients();
           const estadoInicial = autoAprobar ? 'APROBADO' : 'PENDIENTE';
 
-          const clienteRestaurado = await this.prisma.cliente.update({
-            where: { id: clienteExistente.id },
-            data: {
-              eliminadoEn: null,
-              estadoAprobacion: estadoInicial,
-              nombres: data.nombres,
-              apellidos: data.apellidos,
-              telefono: data.telefono,
-              correo: data.correo,
-              direccion: data.direccion,
-              referencia: data.referencia,
-              referencia1Nombre: data.referencia1Nombre,
-              referencia1Telefono: data.referencia1Telefono,
-              referencia2Nombre: data.referencia2Nombre,
-              referencia2Telefono: data.referencia2Telefono,
-              creadoPorId: solicitadoPorId,
-              idempotencyKey,
-            },
-          });
-
-          // Si viene multimedia en el reintento, la adjuntamos también
-          if (
-            data.archivos &&
-            Array.isArray(data.archivos) &&
-            data.archivos.length > 0
-          ) {
-            await this.prisma.multimedia.updateMany({
-              where: {
-                clienteId: clienteRestaurado.id,
-                estado: 'ACTIVO',
-              },
+          const { clienteRestaurado, aprobacion } = await this.prisma.$transaction(async (tx) => {
+            const clienteRestaurado = await tx.cliente.update({
+              where: { id: clienteExistente.id, version: clienteExistente.version, eliminadoEn: clienteExistente.eliminadoEn },
               data: {
-                estado: 'ELIMINADO',
+                eliminadoEn: null,
+                version: { increment: 1 },
+                estadoAprobacion: estadoInicial,
+                nombres: data.nombres,
+                apellidos: data.apellidos,
+                telefono: data.telefono,
+                correo: data.correo,
+                direccion: data.direccion,
+                referencia: data.referencia,
+                referencia1Nombre: data.referencia1Nombre,
+                referencia1Telefono: data.referencia1Telefono,
+                referencia2Nombre: data.referencia2Nombre,
+                referencia2Telefono: data.referencia2Telefono,
+                creadoPorId: solicitadoPorId,
+                idempotencyKey,
               },
             });
 
-            await this.prisma.multimedia.createMany({
-              data: data.archivos.map((archivo) => ({
-                clienteId: clienteRestaurado.id,
-                tipoContenido: archivo.tipoContenido,
-                tipoArchivo: archivo.tipoArchivo,
-                formato: archivo.nombreOriginal?.split('.').pop() || 'bin',
-                nombreOriginal: archivo.nombreOriginal,
-                nombreAlmacenamiento:
-                  archivo.nombreAlmacenamiento || archivo.nombreOriginal,
-                ruta: archivo.ruta || archivo.path || '',
-                url:
-                  archivo.url ||
-                  archivo.path ||
-                  (archivo.nombreAlmacenamiento
-                    ? `/uploads/${archivo.nombreAlmacenamiento}`
-                    : null),
-                tamanoBytes: archivo.tamanoBytes,
-                subidoPorId: solicitadoPorId,
-                esPrincipal: archivo.tipoContenido === 'FOTO_PERFIL',
-                estado: 'ACTIVO',
-              })),
-            });
-          }
+            let adjuntos: { anteriores: string[]; nuevos: string[] } | undefined;
+            // Si viene multimedia en el reintento, la adjuntamos también
+            if (
+              data.archivos &&
+              Array.isArray(data.archivos) &&
+              data.archivos.length > 0
+            ) {
+              const ids = async () => (await tx.multimedia.findMany({
+                where: { clienteId: clienteRestaurado.id, estado: 'ACTIVO' }, select: { id: true },
+              })).map(a => a.id);
+              const anteriores = await ids();
+              await tx.multimedia.updateMany({
+                where: {
+                  clienteId: clienteRestaurado.id,
+                  estado: 'ACTIVO',
+                },
+                data: {
+                  estado: 'ELIMINADO',
+                },
+              });
 
-          const aprobacion = await this.prisma.$transaction(async (tx) => {
+              await tx.multimedia.createMany({
+                data: data.archivos.map((archivo) => ({
+                  clienteId: clienteRestaurado.id,
+                  tipoContenido: archivo.tipoContenido,
+                  tipoArchivo: archivo.tipoArchivo,
+                  formato: archivo.nombreOriginal?.split('.').pop() || 'bin',
+                  nombreOriginal: archivo.nombreOriginal,
+                  nombreAlmacenamiento:
+                    archivo.nombreAlmacenamiento || archivo.nombreOriginal,
+                  ruta: archivo.ruta || archivo.path || '',
+                  url:
+                    archivo.url ||
+                    archivo.path ||
+                    (archivo.nombreAlmacenamiento
+                      ? `/uploads/${archivo.nombreAlmacenamiento}`
+                      : null),
+                  tamanoBytes: archivo.tamanoBytes,
+                  subidoPorId: solicitadoPorId,
+                  esPrincipal: archivo.tipoContenido === 'FOTO_PERFIL',
+                  estado: 'ACTIVO',
+                })),
+              });
+              adjuntos = { anteriores, nuevos: await ids() };
+            }
+            await auditarEdicionCliente(tx, solicitante, clienteExistente, clienteRestaurado, 'REENVIO', adjuntos);
             const creada = await tx.aprobacion.create({
               data: {
                 tipoAprobacion: 'NUEVO_CLIENTE',
@@ -1934,7 +1785,7 @@ export class ClientsService {
               },
             });
             await auditarSolicitudAprobacion(tx, creada);
-            return creada;
+            return { clienteRestaurado, aprobacion: creada };
           });
 
           if (!autoAprobar) {
@@ -2290,35 +2141,41 @@ export class ClientsService {
       const datosSolicitud = JSON.parse(aprobacion.datosSolicitud as string);
 
       // El cliente ya fue creado con estado PENDIENTE, ahora lo activamos
-      const cliente = await this.prisma.cliente.update({
-        where: { id: aprobacion.referenciaId },
-        data: {
-          estadoAprobacion: 'APROBADO',
-          aprobadoPorId: aprobadoPorId,
-          // Actualizar datos si cambiaron durante la aprobación
-          dni: datosAprobados?.dni || datosSolicitud.dni,
-          nombres: datosAprobados?.nombres || datosSolicitud.nombres,
-          apellidos: datosAprobados?.apellidos || datosSolicitud.apellidos,
-          telefono: datosAprobados?.telefono || datosSolicitud.telefono,
-          correo: datosAprobados?.correo || datosSolicitud.correo,
-          direccion: datosAprobados?.direccion || datosSolicitud.direccion,
-          referencia: datosAprobados?.referencia || datosSolicitud.referencia,
-        },
-      });
+      const cliente = await this.prisma.$transaction(async (tx) => {
+        const anterior = await tx.cliente.findUniqueOrThrow({ where: { id: aprobacion.referenciaId } });
+        const actualizado = await tx.cliente.update({
+          where: { id: anterior.id, version: anterior.version },
+          data: {
+            estadoAprobacion: 'APROBADO',
+            version: { increment: 1 },
+            aprobadoPorId: aprobadoPorId,
+            // Actualizar datos si cambiaron durante la aprobación
+            dni: datosAprobados?.dni || datosSolicitud.dni,
+            nombres: datosAprobados?.nombres || datosSolicitud.nombres,
+            apellidos: datosAprobados?.apellidos || datosSolicitud.apellidos,
+            telefono: datosAprobados?.telefono || datosSolicitud.telefono,
+            correo: datosAprobados?.correo || datosSolicitud.correo,
+            direccion: datosAprobados?.direccion || datosSolicitud.direccion,
+            referencia: datosAprobados?.referencia || datosSolicitud.referencia,
+          },
+        });
 
-      // Los archivos ya fueron creados en createClient, no es necesario volver a crearlos aquí
+        // Los archivos ya fueron creados en createClient, no es necesario volver a crearlos aquí
 
-      // Actualizar la aprobación
-      await this.prisma.aprobacion.update({
-        where: { id },
-        data: {
-          aprobadoPorId,
-          estado: 'APROBADO',
-          datosAprobados: datosAprobados
-            ? JSON.stringify(datosAprobados)
-            : undefined,
-          revisadoEn: new Date(),
-        },
+        // Actualizar la aprobación
+        await tx.aprobacion.update({
+          where: { id },
+          data: {
+            aprobadoPorId,
+            estado: 'APROBADO',
+            datosAprobados: datosAprobados
+              ? JSON.stringify(datosAprobados)
+              : undefined,
+            revisadoEn: new Date(),
+          },
+        });
+        await auditarEdicionCliente(tx, { id: aprobadoPorId }, anterior, actualizado, 'APROBACION');
+        return actualizado;
       });
 
       // Notificar al solicitante que su cliente fue aprobado
@@ -2367,41 +2224,44 @@ export class ClientsService {
       // Parsear datos de solicitud
       const datosSolicitud = JSON.parse(aprobacion.datosSolicitud as string);
 
-      // Actualizar la aprobación como rechazada
-      await this.prisma.aprobacion.update({
-        where: { id },
-        data: {
-          aprobadoPorId: rechazadoPorId,
-          estado: 'RECHAZADO',
-          datosAprobados: razon ? JSON.stringify({ razon }) : undefined,
-          revisadoEn: new Date(),
-        },
-      });
+      const clienteRechazado = await this.prisma.$transaction(async (tx) => {
+        // Actualizar la aprobación como rechazada
+        await tx.aprobacion.update({
+          where: { id },
+          data: {
+            aprobadoPorId: rechazadoPorId,
+            estado: 'RECHAZADO',
+            datosAprobados: razon ? JSON.stringify({ razon }) : undefined,
+            revisadoEn: new Date(),
+          },
+        });
 
-      // También actualizamos el estado del cliente a RECHAZADO
-      const clienteRechazado = await this.prisma.cliente.update({
-        where: { id: aprobacion.referenciaId },
-        data: {
-          estadoAprobacion: 'RECHAZADO',
-          eliminadoEn: new Date(), // Lo ocultamos de la lista normal
-        },
-      });
+        // También actualizamos el estado del cliente a RECHAZADO
+        const actualizado = await tx.cliente.update({
+          where: { id: aprobacion.referenciaId },
+          data: {
+            estadoAprobacion: 'RECHAZADO',
+            eliminadoEn: new Date(), // Lo ocultamos de la lista normal
+          },
+        });
 
-      // Registrar en auditoría
-      await this.auditService.create({
-        usuarioId: rechazadoPorId,
-        accion: 'RECHAZAR_CLIENTE',
-        entidad: 'Cliente',
-        entidadId: clienteRechazado.id,
-        datosAnteriores: {
-          nombres: clienteRechazado.nombres,
-          apellidos: clienteRechazado.apellidos,
-          dni: clienteRechazado.dni,
-        },
-        datosNuevos: {
-          estadoAprobacion: 'RECHAZADO',
-          razon,
-        },
+        // Registrar en auditoría
+        await this.auditService.create({
+          usuarioId: rechazadoPorId,
+          accion: 'RECHAZAR_CLIENTE',
+          entidad: 'Cliente',
+          entidadId: actualizado.id,
+          datosAnteriores: {
+            nombres: actualizado.nombres,
+            apellidos: actualizado.apellidos,
+            dni: actualizado.dni,
+          },
+          datosNuevos: {
+            estadoAprobacion: 'RECHAZADO',
+            razon,
+          },
+        }, tx);
+        return actualizado;
       });
 
       // Notificar al solicitante que su cliente fue rechazado
@@ -2457,6 +2317,7 @@ export class ClientsService {
     },
     actor?: { id?: string; rol?: RolUsuario } | null,
   ) {
+    if (!actor?.id) throw new UnauthorizedException('Usuario autenticado requerido');
     try {
       const cliente = await this.prisma.cliente.findFirst({
         where: {
@@ -2496,46 +2357,16 @@ export class ClientsService {
         );
       }
 
-      // Actualizar datos básicos del cliente
-      const clienteActualizado = await this.prisma.cliente.update({
-        where: { id },
-        data: {
+      return await this.guardarEdicion(
+        cliente,
+        {
           ...clientData,
-          version: { increment: 1 },
           ultimaActualizacionRiesgo:
-            clientData.nivelRiesgo || clientData.puntaje
-              ? new Date()
-              : undefined,
+            clientData.nivelRiesgo || clientData.puntaje != null ? new Date() : undefined,
         },
-      });
-
-      // Procesar archivos si se enviaron
-      if (archivos && Array.isArray(archivos)) {
-        await this.reemplazarArchivosCliente(id, archivos, cliente.creadoPorId);
-      }
-
-      // La edición administrativa (PUT) también queda auditada: es la vía
-      // que usa la pantalla de edición integral de clientes.
-      if (actor?.id) {
-        await this.auditarActualizacionCliente(
-          { id: actor.id, rol: actor.rol },
-          cliente,
-          clienteActualizado,
-          clientData,
-          archivos,
-          id,
-        );
-      }
-
-      // Devolver cliente con archivos actualizados
-      return this.prisma.cliente.findUnique({
-        where: { id },
-        include: {
-          archivos: {
-            where: { estado: 'ACTIVO' },
-          },
-        },
-      });
+        archivos && this.archivosDeEdicion(id, archivos, actor.id),
+        { id: actor.id, rol: actor.rol }, 'PUT',
+      );
     } catch (error) {
       this.logger.error(`Error updating client ${id}:`, error);
       throw error;
@@ -2562,81 +2393,115 @@ export class ClientsService {
     return dniLimpio || null;
   }
 
-  private async reemplazarArchivosCliente(
-    clienteId: string,
-    archivos: ArchivoDeCliente[],
-    subidoPorId: string,
+  private async guardarEdicion(
+    anterior: import('@prisma/client').Cliente,
+    datos: Prisma.ClienteUncheckedUpdateInput,
+    adjuntos: Prisma.MultimediaCreateManyInput[] | undefined,
+    actor: { id: string; rol?: RolUsuario },
+    origen: 'PATCH' | 'PUT',
   ) {
-    this.logger.log(
-      `[UPDATE] Procesando ${archivos.length} archivos para cliente ${clienteId}`,
-    );
-
-    // 1. Marcar TODOS los archivos ACTIVOS como ELIMINADOS
-    const eliminados = await this.prisma.multimedia.updateMany({
-      where: {
-        clienteId,
-        estado: 'ACTIVO',
-      },
-      data: {
-        estado: 'ELIMINADO' as const,
-        eliminadoEn: new Date(),
-      },
+    const { id, version } = anterior;
+    // La versión leída protege también el antes/después de la auditoría.
+    return this.prisma.$transaction(async (tx) => {
+      const nuevo = await tx.cliente.update({
+        where: { id, version, eliminadoEn: null },
+        data: { ...datos, version: { increment: 1 } },
+      });
+      const activos = { clienteId: id, estado: 'ACTIVO' as const };
+      const anteriores = adjuntos && await tx.multimedia.findMany({
+        where: activos, select: { id: true },
+      });
+      if (adjuntos) {
+        await tx.multimedia.updateMany({
+          where: activos, data: { estado: 'ELIMINADO', eliminadoEn: new Date() },
+        });
+        if (adjuntos.length) await tx.multimedia.createMany({ data: adjuntos });
+      }
+      const archivos = await tx.multimedia.findMany({ where: activos });
+      await auditarEdicionCliente(tx, actor, anterior, nuevo, origen,
+        anteriores && {
+          anteriores: anteriores.map(a => a.id),
+          nuevos: archivos.map(a => a.id),
+        },
+      );
+      return { ...nuevo, archivos };
+    }).catch((error: unknown) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError) {
+        if (error.code === 'P2025') {
+          throw new ConflictException('El cliente cambió durante la edición. Recargue su expediente.');
+        }
+        if (error.code === 'P2002' && datos.dni) {
+          throw new ConflictException('Ya existe un cliente con ese documento.');
+        }
+      }
+      throw error;
     });
-    this.logger.log(
-      `[UPDATE] ${eliminados.count} archivos antiguos marcados como ELIMINADOS`,
-    );
+  }
 
-    // 2. Crear los archivos nuevos
-    if (archivos.length === 0) return;
-    await this.prisma.multimedia.createMany({
-      data: archivos.map((archivo) => ({
-        clienteId,
+  private archivosDeEdicion(
+    clienteId: string, archivos: ArchivoDeCliente[], subidoPorId: string,
+  ) {
+    return archivos.map((archivo) => ({
+      clienteId,
+      tipoContenido: archivo.tipoContenido,
+      tipoArchivo: archivo.tipoArchivo || 'image/jpeg',
+      formato:
+        archivo.formato ||
+        archivo.tipoArchivo?.split('/')[1] ||
+        archivo.nombreOriginal?.split('.').pop() ||
+        'jpg',
+      nombreOriginal: archivo.nombreOriginal,
+      nombreAlmacenamiento:
+        archivo.nombreAlmacenamiento || archivo.nombreOriginal,
+      ruta: archivo.ruta || archivo.path || '',
+      url: archivo.url || archivo.ruta || archivo.path || '',
+      tamanoBytes: archivo.tamanoBytes || 0,
+      subidoPorId,
+      estado: 'ACTIVO' as const,
+    }));
+  }
+
+  private archivosDeEdicionParcial(
+    id: string, archivos: ArchivoDeCliente[], subidoPorId: string,
+  ) {
+    return archivos.map((archivo) => {
+      // Asegurar que la URL sea correcta
+      const url = archivo.url || archivo.path || archivo.ruta;
+      const urlFinal =
+        typeof url === 'string' && url.startsWith('http') ? url : undefined;
+
+      const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
+      const rutaValue = String(
+        archivo.ruta || archivo.path || archivo.nombreAlmacenamiento || '',
+      ).trim();
+      const tipoArchivoValue = String(
+        archivo.tipoArchivo || '',
+      ).toLowerCase();
+      const isVideo = tipoArchivoValue.startsWith('video/');
+
+      const urlDerivada =
+        !urlFinal && cloudName && rutaValue
+          ? `https://res.cloudinary.com/${cloudName}/${isVideo ? 'video' : 'image'}/upload/${rutaValue}`
+          : undefined;
+
+      return {
+        clienteId: id,
         tipoContenido: archivo.tipoContenido,
-        tipoArchivo: archivo.tipoArchivo || 'image/jpeg',
+        tipoArchivo: archivo.tipoArchivo,
         formato:
-          archivo.formato ||
-          archivo.tipoArchivo?.split('/')[1] ||
-          archivo.nombreOriginal?.split('.').pop() ||
-          'jpg',
+          archivo.formato || archivo.tipoArchivo?.split('/')[1] || 'jpg',
         nombreOriginal: archivo.nombreOriginal,
         nombreAlmacenamiento:
           archivo.nombreAlmacenamiento || archivo.nombreOriginal,
+        // Prisma exige texto: si las dos fuentes venian vacias se mandaba
+        // undefined y la insercion fallaba. Los otros dos sitios que crean
+        // multimedia ya ponian '' por defecto.
         ruta: archivo.ruta || archivo.path || '',
-        url: archivo.url || archivo.ruta || archivo.path || '',
+        url: urlFinal || urlDerivada || '',
         tamanoBytes: archivo.tamanoBytes || 0,
-        subidoPorId,
+        subidoPorId: subidoPorId,
         estado: 'ACTIVO' as const,
-      })),
-    });
-    this.logger.log(`[UPDATE] ${archivos.length} archivos nuevos creados`);
-  }
-
-  private async auditarActualizacionCliente(
-    actor: { id: string; rol?: RolUsuario },
-    cliente: object,
-    clienteActualizado: object,
-    clientData: Record<string, unknown>,
-    archivos: ArchivoDeCliente[] | undefined,
-    id: string,
-  ) {
-    const claves = Object.keys(clientData);
-    const filaNueva = clienteActualizado as Record<string, unknown>;
-    await this.auditService.create({
-      usuarioId: actor.id,
-      rolUsuario: actor.rol ?? null,
-      accion: 'ACTUALIZAR_CLIENTE',
-      entidad: 'Cliente',
-      entidadId: id,
-      datosAnteriores: Object.fromEntries(
-        claves.map((k) => [
-          k,
-          (cliente as Record<string, unknown>)[k],
-        ]),
-      ),
-      datosNuevos: {
-        ...Object.fromEntries(claves.map((k) => [k, filaNueva[k]])),
-        ...(archivos !== undefined ? { archivosActivos: archivos.length } : {}),
-      },
+      };
     });
   }
 
@@ -2653,34 +2518,38 @@ export class ClientsService {
         throw new NotFoundException('Cliente no encontrado');
       }
 
-      const clienteActualizado = await this.prisma.cliente.update({
-        where: { id },
-        data: {
-          enListaNegra: true,
-          razonListaNegra: razon,
-          fechaListaNegra: new Date(),
-          agregadoListaNegraPorId: agregadoPorId,
-          nivelRiesgo: 'LISTA_NEGRA',
-          puntaje: 0,
-        },
-      });
+      const clienteActualizado = await this.prisma.$transaction(async (tx) => {
+        const actualizado = await tx.cliente.update({
+          where: { id, version: cliente.version },
+          data: {
+            enListaNegra: true,
+            version: { increment: 1 },
+            razonListaNegra: razon,
+            fechaListaNegra: new Date(),
+            agregadoListaNegraPorId: agregadoPorId,
+            nivelRiesgo: 'LISTA_NEGRA',
+            puntaje: 0,
+          },
+        });
 
-      // Registrar en auditoría
-      await this.auditService.create({
-        usuarioId: agregadoPorId,
-        accion: 'AGREGAR_LISTA_NEGRA',
-        entidad: 'Cliente',
-        entidadId: id,
-        datosAnteriores: {
-          nombres: cliente.nombres,
-          apellidos: cliente.apellidos,
-          dni: cliente.dni,
-          enListaNegra: cliente.enListaNegra,
-        },
-        datosNuevos: {
-          enListaNegra: true,
-          razon,
-        },
+        // Registrar en auditoría
+        await this.auditService.create({
+          usuarioId: agregadoPorId,
+          accion: 'AGREGAR_LISTA_NEGRA',
+          entidad: 'Cliente',
+          entidadId: id,
+          datosAnteriores: {
+            nombres: cliente.nombres,
+            apellidos: cliente.apellidos,
+            dni: cliente.dni,
+            enListaNegra: cliente.enListaNegra,
+          },
+          datosNuevos: {
+            enListaNegra: true,
+            razon,
+          },
+        }, tx);
+        return actualizado;
       });
 
       return clienteActualizado;

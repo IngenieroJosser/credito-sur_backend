@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Post,
+  Request,
   Body,
   Param,
   UseGuards,
@@ -13,6 +14,7 @@ import {
   Res,
 } from '@nestjs/common';
 import { AuditService } from './audit.service';
+import { RequestConUsuario } from '../common/types';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -36,6 +38,7 @@ export class AuditController {
   @Post()
   @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.ADMIN)
   create(
+    @Request() req: RequestConUsuario,
     @Body()
     data: {
       usuarioId: string;
@@ -51,7 +54,11 @@ export class AuditController {
       } & Record<string, unknown>;
     },
   ) {
-    return this.auditService.create(data);
+    return this.auditService.create({
+      ...data,
+      usuarioId: req.user.id,
+      rolUsuario: req.user.rol,
+    });
   }
 
   /**
@@ -63,11 +70,17 @@ export class AuditController {
     RolUsuario.ADMIN,
     RolUsuario.SUPERVISOR,
   )
-  findAll(@Query('pagina') pagina?: string, @Query('limite') limite?: string) {
-    if (pagina || limite) {
+  findAll(
+    @Query('pagina') pagina?: string,
+    @Query('limite') limite?: string,
+    @Query('search') search?: string,
+    @Query('nivel') nivel?: string,
+    @Query('rutaId') rutaId?: string,
+  ) {
+    if (pagina || limite || search || nivel || rutaId) {
       const p = pagina ? parseInt(pagina) : 1;
       const l = limite ? parseInt(limite) : 50;
-      return this.auditService.findAllPaginated(p, l);
+      return this.auditService.findAllPaginated(p, l, { search, nivel, rutaId });
     }
     return this.auditService.findAll();
   }

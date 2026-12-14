@@ -175,7 +175,8 @@ export class UsersController {
   asignarPermisos(
     @Param('id', ParseUUIDPipe) id: string,
     @Body('permisos') permisos: string[],
+    @Request() req: RequestConUsuario,
   ) {
-    return this.usersService.asignarPermisos(id, permisos);
+    return this.usersService.asignarPermisos(id, permisos, req.user);
   }
 }

@@ -1,5 +1,6 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { RolesService } from './roles.service';
+import { RolUsuario } from '@prisma/client';
 import {
   comoPrisma,
   type DobleDePrisma,
@@ -95,10 +96,11 @@ describe('RolesService', () => {
   });
 
   describe('asignarPermisos', () => {
+    const actor = { id: 'super-1', rol: RolUsuario.SUPER_ADMINISTRADOR };
     it('falla si el rol no existe', async () => {
       const service = new RolesService(comoPrisma(hacerPrisma()));
       await expect(
-        service.asignarPermisos('nope', ['p1']),
+        service.asignarPermisos('nope', ['p1'], actor),
       ).rejects.toBeInstanceOf(NotFoundException);
     });
 
@@ -110,7 +112,7 @@ describe('RolesService', () => {
       });
       const service = new RolesService(comoPrisma(prisma));
       await expect(
-        service.asignarPermisos('r1', ['p1', 'inventado']),
+        service.asignarPermisos('r1', ['p1', 'inventado'], actor),
       ).rejects.toBeInstanceOf(NotFoundException);
       // Y no debe haber tocado las relaciones existentes
       expect(prisma.rolPermiso.deleteMany).not.toHaveBeenCalled();
@@ -121,11 +123,21 @@ describe('RolesService', () => {
       const prisma = hacerPrisma({
         rol: { findUnique: jest.fn().mockResolvedValue({ id: 'r1' }) },
         permiso: {
-          findMany: jest.fn().mockResolvedValue([{ id: 'p1' }, { id: 'p2' }]),
+          findMany: jest.fn().mockResolvedValue([{ id: 'p1', accion: 'LEER' }, { id: 'p2', accion: 'EDITAR' }]),
         },
       });
-      const service = new RolesService(comoPrisma(prisma));
-      await service.asignarPermisos('r1', ['p1', 'p2']);
+      const registroAuditoria = { create: jest.fn() };
+      const service = new RolesService(comoPrisma({
+        ...prisma,
+        $transaction: jest.fn(cb => cb({
+          ...prisma, registroAuditoria,
+          rolPermiso: { ...prisma.rolPermiso, findMany: jest.fn().mockResolvedValue([]) },
+        })),
+      }));
+      await service.asignarPermisos('r1', ['p1', 'p2'], actor);
+      expect(registroAuditoria.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ usuarioId: actor.id, entidadId: 'r1', valoresNuevos: { permisos: ['EDITAR', 'LEER'] } }),
+      });
       expect(prisma.rolPermiso.deleteMany).toHaveBeenCalledWith({
         where: { rolId: 'r1' },
       });
