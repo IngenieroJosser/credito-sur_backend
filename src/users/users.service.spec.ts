@@ -694,6 +694,7 @@ describe('UsersService operational detail', () => {
    * rutas con los 7 roles.
    */
   describe('asignarPermisos distingue la lista vacia del hueco', () => {
+    const actor = { id: 'super-1', rol: RolUsuario.SUPER_ADMINISTRADOR };
     const conUsuario = () => ({
       usuario: {
         findUnique: jest
@@ -705,7 +706,9 @@ describe('UsersService operational detail', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
       permiso: { findMany: jest.fn().mockResolvedValue([]) },
+      registroAuditoria: { create: jest.fn() },
       asignacionPermisoUsuario: {
+        findMany: jest.fn().mockResolvedValue([{ permiso: { accion: 'LEER' } }]),
         deleteMany: jest.fn().mockResolvedValue({ count: 3 }),
         createMany: jest.fn(),
       },
@@ -728,7 +731,7 @@ describe('UsersService operational detail', () => {
       const { service } = buildService(conTransaccion(prisma));
 
       await expect(
-        service.asignarPermisos('u-1', undefined as unknown as string[]),
+        service.asignarPermisos('u-1', undefined as unknown as string[], actor),
       ).rejects.toBeInstanceOf(BadRequestException);
 
       // Lo que importa: no se llego a tocar la tabla de permisos.
@@ -739,7 +742,7 @@ describe('UsersService operational detail', () => {
       const { service } = buildService(conTransaccion(conUsuario()));
 
       await expect(
-        service.asignarPermisos('u-1', undefined as unknown as string[]),
+        service.asignarPermisos('u-1', undefined as unknown as string[], actor),
       ).rejects.toThrow(/lista vac/i);
     });
 
@@ -747,7 +750,13 @@ describe('UsersService operational detail', () => {
       const prisma = conUsuario();
       const { service } = buildService(conTransaccion(prisma));
 
-      const resultado = await service.asignarPermisos('u-1', []);
+      const resultado = await service.asignarPermisos('u-1', [], actor);
+      expect(prisma.registroAuditoria.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          usuarioId: actor.id, entidadId: 'u-1',
+          valoresAnteriores: { permisos: ['LEER'] }, valoresNuevos: { permisos: [] },
+        }),
+      });
 
       expect(prisma.asignacionPermisoUsuario.deleteMany).toHaveBeenCalled();
       expect(prisma.asignacionPermisoUsuario.createMany).not.toHaveBeenCalled();

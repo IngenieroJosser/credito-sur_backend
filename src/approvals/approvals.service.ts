@@ -6,6 +6,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
+import { auditarEdicionCliente } from '../clients/auditoria-edicion';
 import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
 import {
   objetoDeJson,
@@ -1818,7 +1819,7 @@ export class ApprovalsService {
     try {
       switch (approval.tipoAprobacion) {
         case TipoAprobacion.NUEVO_CLIENTE:
-          await this.approveNewClient(approval, auditarAprobacion);
+          await this.approveNewClient(approval, aprobadoPorId, auditarAprobacion);
           break;
         case TipoAprobacion.NUEVO_PRESTAMO:
           await this.approveNewLoan(
@@ -3209,8 +3210,10 @@ export class ApprovalsService {
 
   private async approveNewClient(
     approval: Aprobacion,
+    aprobadoPorId: string | undefined,
     auditoria?: (tx: TransaccionPrisma) => Promise<void>,
   ) {
+    if (!aprobadoPorId) throw new BadRequestException('Falta el responsable de la aprobación');
     const data =
       typeof approval.datosSolicitud === 'string'
         ? JSON.parse(approval.datosSolicitud)
@@ -3220,9 +3223,11 @@ export class ApprovalsService {
     // El cliente ya existe con estado PENDIENTE, lo actualizamos a APROBADO.
     // La actualización y la auditoría de la decisión comparten transacción.
     await this.prisma.$transaction(async (tx) => {
+      const anterior = await tx.cliente.findUniqueOrThrow({ where: { id: approval.referenciaId } });
       const cliente = await tx.cliente.update({
-        where: { id: approval.referenciaId },
+        where: { id: anterior.id, version: anterior.version },
         data: {
+          version: { increment: 1 },
           estadoAprobacion: EstadoAprobacion.APROBADO,
           // Sincronizar otros campos por si hubo ediciones en la aprobación
           dni: data.dni,
@@ -3239,6 +3244,7 @@ export class ApprovalsService {
         },
       });
       clienteId = cliente.id;
+      await auditarEdicionCliente(tx, { id: aprobadoPorId }, anterior, cliente, 'APROBACION');
       await auditoria?.(tx);
     });
 

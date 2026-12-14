@@ -15,6 +15,7 @@ import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { registrarPermisos, ActorPermisos } from '../audit/permisos';
 import { randomBytes } from 'node:crypto';
 import {
   EstadoAprobacion,
@@ -391,7 +392,7 @@ export class UsersService {
     });
   }
 
-  async asignarPermisos(usuarioId: string, permisos: string[]) {
+  async asignarPermisos(usuarioId: string, permisos: string[], actor: ActorPermisos) {
     // Que falte la lista NO es lo mismo que mandarla vacía.
     //
     // Una lista vacía significa «quítale todos los permisos personalizados», y
@@ -448,6 +449,9 @@ export class UsersService {
     return this.prisma
       .$transaction(async (tx: TransaccionPrisma) => {
         // 3. Limpiar permisos personalizados existentes
+        const anteriores = await tx.asignacionPermisoUsuario.findMany({
+          where: { usuarioId }, select: { permiso: { select: { accion: true } } },
+        });
         await tx.asignacionPermisoUsuario.deleteMany({
           where: { usuarioId },
         });
@@ -462,6 +466,8 @@ export class UsersService {
           });
         }
 
+        await registrarPermisos(tx, actor, 'Usuario', usuarioId,
+          anteriores.map(a => a.permiso.accion), permisosDb.map(p => p.accion));
         this.logger.log(
           // `requested.length` y no `permisos.length`: es la cifra honesta
           // —lo pedido después de limpiar blancos— y además la que no revienta

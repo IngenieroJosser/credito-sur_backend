@@ -6,6 +6,7 @@ import {
 import { CreateRoleDto } from './dto/create-role.dto';
 import { UpdateRoleDto } from './dto/update-role.dto';
 import { PrismaService } from '../prisma/prisma.service';
+import { registrarPermisos, ActorPermisos } from '../audit/permisos';
 
 @Injectable()
 export class RolesService {
@@ -83,7 +84,7 @@ export class RolesService {
     });
   }
 
-  async asignarPermisos(id: string, permisosIds: string[]) {
+  async asignarPermisos(id: string, permisosIds: string[], actor: ActorPermisos) {
     const rol = await this.prisma.rol.findUnique({ where: { id } });
     if (!rol) {
       throw new NotFoundException(`Rol con ID ${id} no encontrado`);
@@ -98,25 +99,22 @@ export class RolesService {
       throw new NotFoundException('Uno o más permisos no existen');
     }
 
-    // Actualizar permisos usando transacción implícita de Prisma
-    // Primero eliminamos las relaciones existentes
-    await this.prisma.rolPermiso.deleteMany({
-      where: { rolId: id },
-    });
-
-    // Luego creamos las nuevas relaciones
-    const nuevasRelaciones = permisosIds.map((permisoId) => ({
-      rolId: id,
-      permisoId: permisoId,
-    }));
-
-    await this.prisma.rolPermiso.createMany({
-      data: nuevasRelaciones,
-    });
-
-    return this.prisma.rol.findUnique({
-      where: { id },
-      include: { permisos: { include: { permiso: true } } },
+    return this.prisma.$transaction(async tx => {
+      const anteriores = await tx.rolPermiso.findMany({
+        where: { rolId: id }, select: { permiso: { select: { accion: true } } },
+      });
+      await tx.rolPermiso.deleteMany({ where: { rolId: id } });
+      if (permisosIds.length) {
+        await tx.rolPermiso.createMany({
+          data: permisosIds.map(permisoId => ({ rolId: id, permisoId })),
+        });
+      }
+      await registrarPermisos(tx, actor, 'Rol', id,
+        anteriores.map(a => a.permiso.accion), permisosExistentes.map(p => p.accion));
+      return tx.rol.findUnique({
+        where: { id },
+        include: { permisos: { include: { permiso: true } } },
+      });
     });
   }
 }
