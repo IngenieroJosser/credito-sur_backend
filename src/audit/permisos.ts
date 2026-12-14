@@ -7,8 +7,8 @@ export async function registrarPermisos(
   tx: TransaccionPrisma, actor: ActorPermisos, entidad: 'Rol' | 'Usuario',
   entidadId: string, antes: string[], despues: string[],
 ) {
-  const anteriores = [...antes].sort();
-  const nuevos = [...despues].sort();
+  const anteriores = [...antes].sort((a, b) => a.localeCompare(b));
+  const nuevos = [...despues].sort((a, b) => a.localeCompare(b));
   if (anteriores.length === nuevos.length && anteriores.every((v, i) => v === nuevos[i])) return;
   await tx.registroAuditoria.create({
     data: {
