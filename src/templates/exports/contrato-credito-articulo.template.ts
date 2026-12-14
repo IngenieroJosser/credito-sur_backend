@@ -220,31 +220,27 @@ export async function generarContratoPDF(
   // ════════════════════════════════════════════════════════════════════════════
   drawWatermark();
 
-  // ── Logo corporativo, pequeño, arriba a la izquierda ────────────────────────
-  const rutaLogo = rutaDelLogoCorporativo();
-  if (rutaLogo) {
-    try {
-      doc.image(rutaLogo, ML, y, { width: 44 });
-      y += 50;
-    } catch {
-      // El logo es decorativo: si no se puede dibujar, el contrato sale igual.
-    }
-  }
-
   // ── Checkbox + Título ────────────────────────────────────────────────────────
   const titulo =
     data.tipo === 'CONTADO'
       ? 'FACTURA DE VENTA DE CONTADO – CRÉDITOS DEL SUR'
       : 'CONTRATO DE CRÉDITO A PLAZO – CRÉDITOS DEL SUR';
 
-  // Cuadro checkbox
-  doc.rect(ML, y + 1, 9, 9).stroke(C.NEGRO);
+  // Logo corporativo pequeño, a la izquierda del título
+  const rutaLogo = rutaDelLogoCorporativo();
+  if (rutaLogo) {
+    try {
+      doc.image(rutaLogo, ML, y - 2, { width: 26 });
+    } catch {
+      // El logo es decorativo: si no se puede dibujar, el contrato sale igual.
+    }
+  }
 
   doc
     .font('Helvetica-Bold')
     .fontSize(12)
     .fillColor(C.NEGRO)
-    .text(titulo, ML + 16, y, { width: TW - 16, align: 'center' });
+    .text(titulo, ML, y, { width: TW, align: 'center' });
   y = doc.y + 14;
 
   // ── Párrafo introductorio ────────────────────────────────────────────────────
