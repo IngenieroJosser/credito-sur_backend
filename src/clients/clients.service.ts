@@ -268,12 +268,19 @@ export class ClientsService {
           include: {
             cuotas: {
               select: {
+                id: true,
                 numeroCuota: true,
                 estado: true,
                 fechaVencimiento: true,
                 fechaVencimientoProrroga: true,
                 // La suma de mora acumulada del portal sale de aqui.
                 montoInteresMora: true,
+                // Los abonos de cartera historica viven en la cuota (no hay
+                // Pago detras), y el historial del portal los muestra como
+                // pagos importados. `monto` es el valor de la cuota.
+                monto: true,
+                montoPagado: true,
+                fechaPago: true,
               },
               orderBy: { numeroCuota: 'asc' },
             },
@@ -286,13 +293,36 @@ export class ClientsService {
          */
         pagos: {
           where: { reversion: null },
+          orderBy: { fechaPago: 'desc' },
           include: {
             detalles: {
               select: {
-                cuota: { select: { numeroCuota: true } },
+                // `id` de la cuota sirve para no duplicar en el historial los
+                // abonos que SI tienen Pago: la cuota tambien guarda
+                // fechaPago/montoPagado y sin esta clave saldrian dos veces.
+                cuota: { select: { id: true, numeroCuota: true } },
               },
             },
           },
+        },
+        /**
+         * Las notas de las visitas de ruta del cliente: son comentarios sobre
+         * el credito que la pestana de seguimiento del portal agrupa por
+         * prestamo. Solo las que tienen texto; las demas son gestion sin nota.
+         */
+        registrosVisitas: {
+          where: { notas: { not: null } },
+          select: {
+            id: true,
+            prestamoId: true,
+            estadoVisita: true,
+            notas: true,
+            fechaVisita: true,
+            creadoEn: true,
+            cobrador: { select: { nombres: true, apellidos: true } },
+          },
+          orderBy: { creadoEn: 'desc' },
+          take: 100,
         },
         archivos: {
           where: { estado: 'ACTIVO' },
