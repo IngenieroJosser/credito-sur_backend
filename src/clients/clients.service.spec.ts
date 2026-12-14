@@ -704,11 +704,17 @@ describe('ClientsService', () => {
       const [argumento] =
         mockPrismaService.cliente.findUnique.mock.calls.at(-1);
       expect(argumento.include.prestamos.include.cuotas.select).toEqual({
+        id: true,
         numeroCuota: true,
         estado: true,
         fechaVencimiento: true,
         fechaVencimientoProrroga: true,
         montoInteresMora: true,
+        // Los abonos de la importacion viven en la cuota (fechaPago +
+        // montoPagado, sin Pago detras) y el historial del portal los muestra.
+        monto: true,
+        montoPagado: true,
+        fechaPago: true,
       });
     });
 
@@ -727,7 +733,9 @@ describe('ClientsService', () => {
       const [argumento] =
         mockPrismaService.cliente.findUnique.mock.calls.at(-1);
       expect(argumento.include.pagos.include.detalles.select).toEqual({
-        cuota: { select: { numeroCuota: true } },
+        // `id` de la cuota evita duplicar en el historial los abonos que SI
+        // tienen Pago: la cuota tambien guarda fechaPago/montoPagado.
+        cuota: { select: { id: true, numeroCuota: true } },
       });
     });
   });

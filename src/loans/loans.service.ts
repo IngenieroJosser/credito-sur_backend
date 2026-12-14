@@ -1209,8 +1209,6 @@ export class LoansService implements OnModuleInit {
 
     const clienteNombre =
       `${prestamo.cliente?.nombres || ''} ${prestamo.cliente?.apellidos || ''}`.trim();
-    const vendedorNombre =
-      `${prestamo.creadoPor?.nombres || ''} ${prestamo.creadoPor?.apellidos || ''}`.trim();
 
     const ref1 = [
       prestamo.cliente?.referencia1Nombre,
@@ -1322,8 +1320,6 @@ export class LoansService implements OnModuleInit {
         ? fmtFecha(prestamo.cuotas[prestamo.cuotas.length - 1].fechaVencimiento)
         : undefined,
       cuotas,
-
-      vendedorNombre: vendedorNombre || undefined,
     };
 
     return generarContratoPDF(data);

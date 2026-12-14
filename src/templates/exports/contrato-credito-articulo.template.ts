@@ -24,6 +24,7 @@ import {
 import {
   PALETA_PDF,
   dibujarMarcaDeAgua,
+  rutaDelLogoCorporativo,
 } from './maquinaria-export';
 
 // ─── Constantes de empresa ────────────────────────────────────────────────────
@@ -33,6 +34,12 @@ export const CONTRATO_EMPRESA = {
   nit: '1077475327-2',
   ciudad: 'Quibdó, Chocó',
 };
+
+/**
+ * Quien firma por el acreedor en TODOS los contratos, sin importar quien
+ * creo el credito en el sistema: el papel lo firma siempre la misma persona.
+ */
+const REPRESENTANTE_ACREEDOR = 'Juan Diego Ramírez Ortiz';
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -90,9 +97,6 @@ export interface ContratoData {
 
   // Tabla de amortización (viene del backend)
   cuotas?: CuotaContrato[];
-
-  // Firmante acreedor
-  vendedorNombre?: string;
 }
 
 // ─── Paleta ───────────────────────────────────────────────────────────────────
@@ -222,14 +226,21 @@ export async function generarContratoPDF(
       ? 'FACTURA DE VENTA DE CONTADO – CRÉDITOS DEL SUR'
       : 'CONTRATO DE CRÉDITO A PLAZO – CRÉDITOS DEL SUR';
 
-  // Cuadro checkbox
-  doc.rect(ML, y + 1, 9, 9).stroke(C.NEGRO);
+  // Logo corporativo pequeño, a la izquierda del título
+  const rutaLogo = rutaDelLogoCorporativo();
+  if (rutaLogo) {
+    try {
+      doc.image(rutaLogo, ML, y - 2, { width: 26 });
+    } catch {
+      // El logo es decorativo: si no se puede dibujar, el contrato sale igual.
+    }
+  }
 
   doc
     .font('Helvetica-Bold')
     .fontSize(12)
     .fillColor(C.NEGRO)
-    .text(titulo, ML + 16, y, { width: TW - 16, align: 'center' });
+    .text(titulo, ML, y, { width: TW, align: 'center' });
   y = doc.y + 14;
 
   // ── Párrafo introductorio ────────────────────────────────────────────────────
@@ -536,7 +547,7 @@ export async function generarContratoPDF(
   doc.text(`Nombre:  ${data.clienteNombre || '_'.repeat(30)}`, COL1, yF);
   yF = doc.y + 4;
   doc.text(`C.C. No.:  ${data.clienteCedula || '_'.repeat(28)}`, COL1, yF);
-  yF = doc.y + 4;
+  yF = doc.y + 14;
   doc.text(`Firma:  ${'_'.repeat(30)}`, COL1, yF);
 
   // FIRMA DEL ACREEDOR
@@ -550,13 +561,10 @@ export async function generarContratoPDF(
     });
   doc.font('Helvetica').fontSize(10.5).fillColor(C.NEGRO);
   let yF2 = doc.y + 4;
-  doc.text(
-    `Representante:  ${data.vendedorNombre || '_'.repeat(22)}`,
-    COL2,
-    yF2,
-    { width: CW },
-  );
-  yF2 = doc.y + 4;
+  doc.text(`Representante:  ${REPRESENTANTE_ACREEDOR}`, COL2, yF2, {
+    width: CW,
+  });
+  yF2 = doc.y + 14;
   doc.text(`Firma:  ${'_'.repeat(30)}`, COL2, yF2, { width: CW });
 
   // ── Footer ───────────────────────────────────────────────────────────────────
