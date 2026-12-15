@@ -27,9 +27,18 @@ export const tokensDeBusqueda = (termino: string): string[] =>
     .filter(Boolean);
 
 /**
- * La misma normalización que aplica Postgres a `busquedaNorm`:
- * `unaccent(lower(...))` equivale a quitar las marcas diacríticas NFD,
- * bajar a minúsculas y colapsar espacios.
+ * La normalización con la que se compara contra `busquedaNorm`.
+ *
+ * Postgres aplica `unaccent(lower(...))`: minúsculas y sin marcas
+ * diacríticas. Aquí se hace lo mismo quitando las marcas NFD, y ADEMÁS se
+ * colapsan los espacios, que `norm_busqueda()` no toca.
+ *
+ * Esa diferencia no cambia ninguna comparación: el término se parte por
+ * `\s+` antes de llegar aquí, así que ningún token lleva espacios dentro y
+ * el colapso nunca se aplica a lo que de verdad se compara. Queda escrito
+ * para que nadie use esta función como prueba de que las dos cadenas
+ * completas quedan idénticas: dos espacios seguidos dentro de un campo
+ * sobreviven en la columna y no en el texto normalizado aquí.
  */
 export function normalizarParaBusqueda(texto: string): string {
   return texto
