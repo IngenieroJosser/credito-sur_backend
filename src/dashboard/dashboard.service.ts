@@ -831,7 +831,10 @@ export class DashboardService {
           getBogotaStartEndOfDay(currentDate);
         const dayKey = dayStartBogota.toISOString();
         const cutoffTime = dayEndBogota.getTime();
-        const hoyBogotaKey = getBogotaDayKey(currentDate);
+        // La clave del dia que se esta pintando, no la de hoy: el bucle
+        // recorre el periodo entero y cada vuelta compara los vencimientos
+        // contra ESE dia. Se llamaba `hoyBogotaKey` y se leia como un bug.
+        const diaKeyBogota = getBogotaDayKey(currentDate);
 
         const pagos = pagosPorDiaKey.get(dayKey) || 0;
         const total = pagos;
@@ -840,7 +843,7 @@ export class DashboardService {
           timeZone: 'America/Bogota',
           month: 'short',
         });
-        const label = `${daysOfWeek[dia]} ${Number(hoyBogotaKey.slice(-2))}/${mes}`;
+        const label = `${daysOfWeek[dia]} ${Number(diaKeyBogota.slice(-2))}/${mes}`;
         // El libro conserva el cobro aunque no haya jornada de ruta.
         if (dia === 0) {
           result.push({ label, value: total, target: 0, diaNoLaboral: true });
@@ -851,7 +854,7 @@ export class DashboardService {
         const cuotaObjetivoPorPrestamo = new Map<string, number>();
 
         for (const c of cuotasPreparadas) {
-          if (c.vtoKey > hoyBogotaKey) continue; // Not yet due as of this day
+          if (c.vtoKey > diaKeyBogota) continue; // Not yet due as of this day
 
           // Was it paid on or before this day?
           if (c.estado === EstadoCuota.PAGADA && c.pagoTime !== null) {
@@ -907,8 +910,8 @@ export class DashboardService {
           getBogotaStartEndOfDay(cursor);
         const dayKey = dayStartBogota.toISOString();
         const cutoffTime = dayEndBogota.getTime();
-        const hoyBogotaKey = getBogotaDayKey(cursor);
-        const monthKey = hoyBogotaKey.slice(0, 7);
+        const diaKeyBogota = getBogotaDayKey(cursor);
+        const monthKey = diaKeyBogota.slice(0, 7);
 
         const pagos = pagosPorDiaKey.get(dayKey) || 0;
         monthMapValue.set(monthKey, (monthMapValue.get(monthKey) || 0) + pagos);
@@ -929,7 +932,7 @@ export class DashboardService {
          * aplicado a la rama de días.
          */
         for (const c of cuotasPreparadas) {
-          if (c.vtoKey > hoyBogotaKey) continue;
+          if (c.vtoKey > diaKeyBogota) continue;
 
           if (c.estado === EstadoCuota.PAGADA && c.pagoTime !== null) {
             if (c.pagoTime <= cutoffTime) continue;
