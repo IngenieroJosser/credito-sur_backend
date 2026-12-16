@@ -557,5 +557,214 @@ describeConBaseAislada(
       });
       expect(Number(intacto.cuotaInicial)).toBe(0);
     });
+
+    it('dos envíos idénticos del mismo pago en carrera dejan un solo pago', async () => {
+      const clave = randomUUID().slice(0, 8);
+      const base = await sembrarBase(clave);
+      const prestamo = await crearCreditoVencido(base, `${clave}-D`);
+
+      // Mismo cuerpo, sin llave: el servidor deriva una y el índice único +
+      // el FOR UPDATE del préstamo tienen que dejar UN solo pago aunque las
+      // dos peticiones entren en paralelo.
+      const cuerpo = {
+        prestamoId: prestamo.id,
+        clienteId: base.cliente.id,
+        cobradorId: base.cobrador.id,
+        montoTotal: 100000,
+        metodoPago: MetodoPago.EFECTIVO,
+        rutaId: base.ruta.id,
+      };
+      const actor = { id: base.cobrador.id, rol: RolUsuario.COBRADOR };
+      const resultados = await Promise.allSettled([
+        pagos.create(cuerpo, undefined, actor),
+        pagos.create(cuerpo, undefined, actor),
+      ]);
+
+      // Al menos uno entró; el otro rebotó o devolvió el replay idempotente.
+      expect(
+        resultados.filter((r) => r.status === 'fulfilled').length,
+      ).toBeGreaterThanOrEqual(1);
+
+      const [pagosCreados, cuota, actualizado] = await Promise.all([
+        db.pago.count({ where: { prestamoId: prestamo.id } }),
+        db.cuota.findFirstOrThrow({ where: { prestamoId: prestamo.id } }),
+        db.prestamo.findUniqueOrThrow({
+          where: { id: prestamo.id },
+          select: { saldoPendiente: true, estado: true },
+        }),
+      ]);
+      expect(pagosCreados).toBe(1);
+      // Lo importante: la cuota no quedó cobrada dos veces.
+      expect(Number(cuota.montoPagado)).toBe(100000);
+      expect(Number(actualizado.saldoPendiente)).toBe(0);
+      expect(actualizado.estado).toBe(EstadoPrestamo.PAGADO);
+    });
+
+    it('revertir un pago mientras entra otro pago deja la deuda correcta', async () => {
+      const clave = randomUUID().slice(0, 8);
+      const base = await sembrarBase(clave);
+      const vencida = new Date('2020-01-06T17:00:00.000Z');
+      // Dos cuotas de 100.000: hay con qué pagar después de revertir la primera.
+      const prestamo = await db.prestamo.create({
+        data: {
+          numeroPrestamo: `IA-${clave}-RV`,
+          clienteId: base.cliente.id,
+          rutaId: base.ruta.id,
+          creadoPorId: base.admin.id,
+          tipoPrestamo: 'EFECTIVO',
+          monto: 200000,
+          saldoPendiente: 200000,
+          tasaInteres: 0,
+          tasaInteresMora: 0,
+          plazoMeses: 2,
+          frecuenciaPago: 'SEMANAL',
+          cantidadCuotas: 2,
+          estado: EstadoPrestamo.EN_MORA,
+          estadoAprobacion: 'APROBADO',
+          fechaInicio: new Date('2020-01-01T17:00:00.000Z'),
+          fechaFin: new Date('2099-01-01T17:00:00.000Z'),
+          cuotas: {
+            create: [1, 2].map((n) => ({
+              numeroCuota: n,
+              fechaVencimiento: vencida,
+              estado: EstadoCuota.VENCIDA,
+              monto: 100000,
+              montoCapital: 100000,
+              montoInteres: 0,
+              montoInteresMora: 0,
+            })),
+          },
+        },
+        include: { cuotas: { orderBy: { numeroCuota: 'asc' } } },
+      });
+
+      // Pago de la primera cuota (llave propia: dos pagos idénticos sin llave
+      // derivarían la misma y el segundo sería un replay, no un pago nuevo).
+      const primero = await pagos.create(
+        {
+          prestamoId: prestamo.id,
+          clienteId: base.cliente.id,
+          cobradorId: base.cobrador.id,
+          montoTotal: 100000,
+          metodoPago: MetodoPago.EFECTIVO,
+          rutaId: base.ruta.id,
+          idempotencyKey: randomUUID(),
+        },
+        undefined,
+        { id: base.cobrador.id, rol: RolUsuario.COBRADOR },
+      );
+      if (!('pago' in primero)) {
+        throw new Error('El pago en efectivo debió registrarse directo');
+      }
+      const pagoId = primero.pago.id;
+
+      // En carrera: reversar ese pago y registrar el pago de la otra cuota.
+      // Gane quien gane, la deuda final tiene que ser exactamente una cuota.
+      const actorAdmin = { id: base.admin.id, rol: RolUsuario.SUPER_ADMINISTRADOR };
+      const carrera = await Promise.allSettled([
+        pagos.revertPaymentForRepair({
+          pagoId,
+          confirmPagoId: pagoId,
+          motivo: 'Pago registrado por error en la prueba de interferencia',
+          actor: actorAdmin,
+        }),
+        pagos.create(
+          {
+            prestamoId: prestamo.id,
+            clienteId: base.cliente.id,
+            cobradorId: base.cobrador.id,
+            montoTotal: 100000,
+            metodoPago: MetodoPago.EFECTIVO,
+            rutaId: base.ruta.id,
+            idempotencyKey: randomUUID(),
+          },
+          undefined,
+          { id: base.cobrador.id, rol: RolUsuario.COBRADOR },
+        ),
+      ]);
+      // Los dos tienen que resolverse: si alguno rebota, la deuda final no es
+      // determinística y hay que saber por qué.
+      for (const r of carrera) {
+        expect(r.status).toBe('fulfilled');
+      }
+
+      const cuotas = await db.cuota.findMany({
+        where: { prestamoId: prestamo.id },
+        orderBy: { numeroCuota: 'asc' },
+      });
+      const actualizado = await db.prestamo.findUniqueOrThrow({
+        where: { id: prestamo.id },
+        select: { saldoPendiente: true, estado: true },
+      });
+      const reversion = await db.reversionPago.findFirst({
+        where: { pagoId: primero.pago.id },
+      });
+
+      expect(reversion).not.toBeNull();
+      // Ni el pago ni la reversa se pisan: queda UNA cuota cobrada y UNA
+      // pendiente, sin importar el orden en que se resolvió la carrera.
+      expect(cuotas.filter((c) => c.estado === EstadoCuota.PAGADA)).toHaveLength(1);
+      expect(cuotas.filter((c) => c.estado === EstadoCuota.VENCIDA)).toHaveLength(1);
+      expect(Number(actualizado.saldoPendiente)).toBe(100000);
+      expect(actualizado.estado).toBe(EstadoPrestamo.EN_MORA);
+    });
+
+    it('dos pagos de créditos distintos del mismo cliente en carrera dejan un solo estado final', async () => {
+      const clave = randomUUID().slice(0, 8);
+      const base = await sembrarBase(clave);
+      await db.cliente.update({
+        where: { id: base.cliente.id },
+        data: { nivelRiesgo: 'ROJO' },
+      });
+      const p1 = await crearCreditoVencido(base, `${clave}-X`);
+      const p2 = await crearCreditoVencido(base, `${clave}-Y`);
+
+      const actor = { id: base.cobrador.id, rol: RolUsuario.COBRADOR };
+      const resultados = await Promise.allSettled([
+        pagos.create(
+          {
+            prestamoId: p1.id,
+            clienteId: base.cliente.id,
+            cobradorId: base.cobrador.id,
+            montoTotal: 100000,
+            metodoPago: MetodoPago.EFECTIVO,
+            rutaId: base.ruta.id,
+          },
+          undefined,
+          actor,
+        ),
+        pagos.create(
+          {
+            prestamoId: p2.id,
+            clienteId: base.cliente.id,
+            cobradorId: base.cobrador.id,
+            montoTotal: 100000,
+            metodoPago: MetodoPago.EFECTIVO,
+            rutaId: base.ruta.id,
+          },
+          undefined,
+          actor,
+        ),
+      ]);
+      // Los dos pagos son de créditos distintos: los dos tienen que entrar.
+      expect(resultados.every((r) => r.status === 'fulfilled')).toBe(true);
+
+      const [cuotas, estados, riesgo] = await Promise.all([
+        db.cuota.findMany({
+          where: { prestamoId: { in: [p1.id, p2.id] } },
+        }),
+        db.prestamo.findMany({
+          where: { id: { in: [p1.id, p2.id] } },
+          select: { estado: true, saldoPendiente: true },
+        }),
+        nivelRiesgoDe(base.cliente.id),
+      ]);
+      expect(cuotas.every((c) => c.estado === EstadoCuota.PAGADA)).toBe(true);
+      expect(estados.every((e) => e.estado === EstadoPrestamo.PAGADO)).toBe(true);
+      expect(estados.every((e) => Number(e.saldoPendiente) === 0)).toBe(true);
+      // El riesgo se recalcula dos veces (una por pago) y el resultado final
+      // es el mismo: VERDE.
+      expect(riesgo).toBe('VERDE');
+    });
   },
 );
