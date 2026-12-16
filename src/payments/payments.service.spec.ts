@@ -1282,7 +1282,26 @@ describe('PaymentsService', () => {
         expect.objectContaining({
           where: {
             id: 'pago-1',
-            cobradorId: 'cobrador-propio',
+            // El alcance ya no es solo `cobradorId`: también cuenta la ruta
+            // del pago y la asignación activa del cliente (un cliente que
+            // cambió de cobrador dejaba sus pagos viejos en 404).
+            OR: [
+              { cobradorId: 'cobrador-propio' },
+              { ruta: { cobradorId: 'cobrador-propio' } },
+              {
+                cliente: {
+                  asignacionesRuta: {
+                    some: {
+                      activa: true,
+                      OR: [
+                        { cobradorId: 'cobrador-propio' },
+                        { ruta: { cobradorId: 'cobrador-propio' } },
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
           },
         }),
       );
