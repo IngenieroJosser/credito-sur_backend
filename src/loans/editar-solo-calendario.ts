@@ -23,6 +23,7 @@ import type {
 } from './dto/editar-plan-administrativo.dto';
 import { leerFechaDeEdicion } from './edicion-plan-con-historial';
 import { estadoEfectivoCredito } from './loans.service';
+import { recalcularResumenMoraCliente } from './mora.service';
 import { calcularFechaVencimiento } from './utils/amortizacion.utils';
 
 /*
@@ -477,6 +478,9 @@ async function persistirCorreccionCalendario(
       estadoSincronizacion: EstadoSincronizacion.PENDIENTE,
     },
   });
+  // El calendario corregido cambia qué cuotas están vencidas: el resumen de
+  // mora del cliente se recalcula aquí, no en la corrida de las 6 a. m.
+  await recalcularResumenMoraCliente(tx, credito.clienteId);
   await tx.registroAuditoria.create({
     data: {
       usuarioId: actor.id,

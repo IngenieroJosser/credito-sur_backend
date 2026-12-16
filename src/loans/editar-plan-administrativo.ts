@@ -13,6 +13,7 @@ import { getBogotaDayKey } from '../utils/date-utils';
 import type { ConfirmarPlanAdministrativoDto, EditarPlanAdministrativoDto } from './dto/editar-plan-administrativo.dto';
 import { estadoDePlanEditado, guardarCuotasFuturas, leerFechaDeEdicion, proyectarCuotasRestantes } from './edicion-plan-con-historial';
 import { editarSoloCalendario } from './editar-solo-calendario';
+import { recalcularResumenMoraCliente } from './mora.service';
 import {
   aplicarCorreccionesCuotas, distribuirExcedente,
   type CuotaCorreccion, type CuotaCorregida, type ExcedenteOrigen, type ResultadoExcedente,
@@ -1141,6 +1142,9 @@ async function confirmarEdicionPlan(
 ): Promise<ResultadoEdicionPlan> {
   const { id, actor, confirmar, plan } = c;
   await persistirCuotasYPrestamo(tx, c);
+  // El plan nuevo puede mover vencimientos a uno y otro lado de hoy: el
+  // resumen de mora del cliente se recalcula en la misma transacción.
+  await recalcularResumenMoraCliente(tx, c.credito.clienteId);
   const asientos = await registrarAjustesContables(tx, c);
   const ajustesCuotaIds = await registrarAjustesCuota(tx, c, asientos, asientos.esDevolucion);
   const json = (data: unknown) => structuredClone(data) as Prisma.InputJsonValue;
