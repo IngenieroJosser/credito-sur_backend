@@ -2093,9 +2093,49 @@ export class PaymentsService {
 
   async findOne(id: string, actor?: PaymentActor) {
     const where: Prisma.PagoWhereInput = { id };
-    if (this.isCollector(actor) && actor?.id) where.cobradorId = actor.id;
-    if (actor?.rol === RolUsuario.SUPERVISOR && actor.id)
-      where.ruta = { supervisorId: actor.id };
+    /*
+     * El alcance por rol no puede ser solo `cobradorId`/`ruta.supervisorId`
+     * del pago: un cliente que cambió de cobrador o de ruta dejaba todos sus
+     * pagos viejos invisibles para el cobrador nuevo (y el modal de detalle
+     * caía a "Datos parciales" con 404). Se acepta el pago si el cobrador lo
+     * registró, si es de una ruta suya, o si el CLIENTE tiene hoy una
+     * asignación activa con él — el mismo criterio con el que
+     * `clients.service` decide qué clientes ve cada cobrador.
+     */
+    if (this.isCollector(actor) && actor?.id) {
+      where.OR = [
+        { cobradorId: actor.id },
+        { ruta: { cobradorId: actor.id } },
+        {
+          cliente: {
+            asignacionesRuta: {
+              some: {
+                activa: true,
+                OR: [
+                  { cobradorId: actor.id },
+                  { ruta: { cobradorId: actor.id } },
+                ],
+              },
+            },
+          },
+        },
+      ];
+    }
+    if (actor?.rol === RolUsuario.SUPERVISOR && actor.id) {
+      where.OR = [
+        { ruta: { supervisorId: actor.id } },
+        {
+          cliente: {
+            asignacionesRuta: {
+              some: {
+                activa: true,
+                ruta: { supervisorId: actor.id },
+              },
+            },
+          },
+        },
+      ];
+    }
 
     const pago = await this.prisma.pago.findFirst({
       where,
