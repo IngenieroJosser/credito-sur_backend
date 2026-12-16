@@ -346,7 +346,9 @@ export class ClientsController {
   }
 
   @Post(':id/blacklist')
-  @Roles(RolUsuario.COORDINADOR)
+  // Los mismos roles que pueden editar al cliente: la restricción se
+  // cambia desde el formulario de edición, no solo desde coordinador.
+  @Roles(RolUsuario.COORDINADOR, RolUsuario.ADMIN)
   async addToBlacklist(
     @Param('id') id: string,
     @Request() req: RequestConUsuario,
@@ -358,7 +360,7 @@ export class ClientsController {
   }
 
   @Delete(':id/blacklist')
-  @Roles(RolUsuario.COORDINADOR)
+  @Roles(RolUsuario.COORDINADOR, RolUsuario.ADMIN)
   async removeFromBlacklist(
     @Param('id') id: string,
     @Request() req: RequestConUsuario,

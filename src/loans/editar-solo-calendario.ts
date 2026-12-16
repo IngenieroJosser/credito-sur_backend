@@ -24,6 +24,7 @@ import type {
 import { leerFechaDeEdicion } from './edicion-plan-con-historial';
 import { estadoEfectivoCredito } from './loans.service';
 import { recalcularResumenMoraCliente } from './mora.service';
+import { anexarSeguimientoPrestamo } from '../common/anexar-seguimiento';
 import { calcularFechaVencimiento } from './utils/amortizacion.utils';
 
 /*
@@ -481,6 +482,11 @@ async function persistirCorreccionCalendario(
   // El calendario corregido cambia qué cuotas están vencidas: el resumen de
   // mora del cliente se recalcula aquí, no en la corrida de las 6 a. m.
   await recalcularResumenMoraCliente(tx, credito.clienteId);
+  await anexarSeguimientoPrestamo(tx, id, {
+    autorId: actor.id,
+    accion: 'Calendario del crédito corregido',
+    detalle: confirmar.motivo,
+  });
   await tx.registroAuditoria.create({
     data: {
       usuarioId: actor.id,

@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { Prisma, RolUsuario, TipoTransaccion } from '@prisma/client';
 import { codigoDeError } from '../common/error.util';
+import { anexarSeguimientoPago } from '../common/anexar-seguimiento';
 import { getBogotaDayKey } from '../utils/date-utils';
 import type { PrismaService } from '../prisma/prisma.service';
 import { leerFechaDeEdicion } from '../loans/edicion-plan-con-historial';
@@ -181,6 +182,13 @@ export async function corregirFechaPago(
             valoresNuevos,
             cambios: { motivo: explicacion },
           },
+        });
+
+        // El motivo queda citado en el seguimiento del cliente bajo este pago.
+        await anexarSeguimientoPago(tx, pagoId, {
+          autorId: actor.id,
+          accion: 'Fecha del pago corregida',
+          detalle: explicacion,
         });
 
         return {

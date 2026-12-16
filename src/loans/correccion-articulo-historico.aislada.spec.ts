@@ -456,8 +456,11 @@ describeConBaseAislada(
           estado: 'EN_MORA',
           frecuenciaPago: 'QUINCENAL',
           cantidadCuotas: 5,
-          notas: cambios.notas,
+          // Las notas originales se conservan y el motivo de la edición
+          // queda anexado como línea de seguimiento.
+          notas: expect.stringContaining(cambios.notas),
         });
+        expect(actualizado.notas).toContain('Plan del crédito editado');
         expect(Number(actualizado.saldoPendiente)).toBe(305000);
         expect(
           await prisma.journalEntry.findUniqueOrThrow({
