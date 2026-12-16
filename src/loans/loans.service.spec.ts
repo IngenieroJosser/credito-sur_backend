@@ -4082,6 +4082,60 @@ describe('Corrección administrativa de la fecha de una cuota', () => {
     ).rejects.toThrow(/pago real/);
     expect(tx.cuota.update).not.toHaveBeenCalled();
   });
+
+  it('recalcula el resumen de mora del cliente en la misma transacción', async () => {
+    // La corrección mueve el vencimiento: si la mora del cliente solo se
+    // actualizara en el cron de las 6 a. m., el detalle quedaría viejo todo
+    // el día. Este doble trae el delegado `cliente` para comprobar que el
+    // recálculo sí corre dentro del tx de la corrección.
+    const { prisma, tx } = prismaDeCuota([cuotaBase], { clienteId: 'cli-1' });
+    const clienteFindUnique = jest.fn().mockResolvedValue({
+      id: 'cli-1',
+      nivelRiesgo: 'VERDE',
+      nivelMoraNotificado: 1,
+      enListaNegra: false,
+      prestamos: [
+        {
+          frecuenciaPago: 'MENSUAL',
+          cuotas: [
+            {
+              fechaVencimiento: hace10,
+              fechaVencimientoProrroga: null,
+            },
+          ],
+        },
+      ],
+    });
+    const clienteUpdate = jest.fn().mockResolvedValue({});
+    const auditoriaCreate = jest.fn().mockResolvedValue({});
+    (tx as Record<string, unknown>).cliente = {
+      findUnique: clienteFindUnique,
+      update: clienteUpdate,
+    };
+    (tx as Record<string, unknown>).registroAuditoria = {
+      create: auditoriaCreate,
+    };
+
+    await makeService(prisma).corregirFechaCuota('prestamo-1', 'cuota-1', 'admin-1', {
+      nuevaFechaVencimiento: hace10.toISOString(),
+      motivo: 'La cuota se digitó con la fecha equivocada.',
+    });
+
+    expect(clienteFindUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'cli-1' } }),
+    );
+    // 10 días de atraso → nivel ROJO, y el cambio queda auditado.
+    expect(clienteUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ nivelRiesgo: 'ROJO' }),
+      }),
+    );
+    expect(auditoriaCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ accion: 'NIVEL_RIESGO_ACTUALIZADO' }),
+      }),
+    );
+  });
 });
 
 describe('Reapertura autorizada de un crédito cerrado', () => {

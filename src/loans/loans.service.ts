@@ -51,6 +51,7 @@ import { etiquetaTipoAmortizacion } from '../importaciones/interes-credito';
 import { calcularFechaVencimiento } from './utils/amortizacion.utils';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
 import { estadoDePlanEditado } from './edicion-plan-con-historial';
+import { recalcularResumenMoraCliente } from './mora.service';
 import type {
   ConfirmarPlanAdministrativoDto,
   EditarPlanAdministrativoDto,
@@ -3524,6 +3525,10 @@ export class LoansService implements OnModuleInit {
           }
         }
 
+        // La reapertura devuelve el crédito al cálculo de mora: el resumen
+        // del cliente se recalcula en la misma transacción.
+        await recalcularResumenMoraCliente(tx, prestamo.clienteId);
+
         return restaurado;
       });
 
@@ -3869,6 +3874,11 @@ export class LoansService implements OnModuleInit {
         },
       });
     }
+
+    // La corrección mueve el vencimiento: el resumen de mora del cliente
+    // (nivelRiesgo/diasEnMora) se recalcula aquí mismo, dentro de la misma
+    // transacción, en vez de esperar a la corrida diaria de las 6 a. m.
+    await recalcularResumenMoraCliente(tx, prestamo.clienteId);
 
     return {
       cuota: cuotaActualizada,
@@ -5699,6 +5709,10 @@ export class LoansService implements OnModuleInit {
           eliminadoEn: new Date(),
         },
       });
+
+      // La baja saca el crédito del cálculo de mora: el resumen del cliente
+      // se recalcula en la misma transacción, no en la corrida de las 6 a. m.
+      await recalcularResumenMoraCliente(tx, prestamo.clienteId);
 
       await this.reversarImpactoContableArticuloArchivado(
         tx,
