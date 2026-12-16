@@ -316,6 +316,7 @@ export class UsersService {
         creadoEn: true,
         ultimoIngreso: true,
         asignacionesRoles: {
+          where: { rol: { eliminadoEn: null } },
           include: {
             rol: {
               include: {
@@ -629,28 +630,29 @@ export class UsersService {
       hashContrasena = await calcularHash(updateUserDto.password);
     }
 
-    // Si cambia el rol, actualizar también la tabla relacional
+    // Si cambia el rol, actualizar también la tabla relacional.
+    // La asignación vieja se borra SIEMPRE que el rol cambia: antes solo se
+    // tocaba cuando existía un rol dinámico con el nombre del enum nuevo, así
+    // que un rol sin equivalente dinámico (renombrado o eliminado) dejaba al
+    // usuario con los permisos del rol anterior.
     if (updateUserDto.rol && updateUserDto.rol !== usuario.rol) {
-      // Buscar el nuevo rol dinámico
       const nuevoRol = await this.prisma.rol.findUnique({
         where: { nombre: updateUserDto.rol },
       });
 
-      if (nuevoRol) {
-        await this.prisma.$transaction(async (tx: TransaccionPrisma) => {
-          // Eliminar asignación anterior
-          await tx.asignacionRolUsuario.deleteMany({
-            where: { usuarioId: id },
-          });
-          // Crear nueva
+      await this.prisma.$transaction(async (tx: TransaccionPrisma) => {
+        await tx.asignacionRolUsuario.deleteMany({
+          where: { usuarioId: id },
+        });
+        if (nuevoRol) {
           await tx.asignacionRolUsuario.create({
             data: {
               usuarioId: id,
               rolId: nuevoRol.id,
             },
           });
-        });
-      }
+        }
+      });
     }
 
     let nombreUsuario: string | undefined;

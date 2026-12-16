@@ -207,6 +207,7 @@ function buildPrismaMock(): PrismaDeAprobaciones {
     },
     registroVisita: {
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      upsert: jest.fn().mockResolvedValue({}),
     },
     efectoProvisional: {
       findFirst: jest.fn().mockResolvedValue(null),
@@ -1014,18 +1015,23 @@ describe('ApprovalsService financial ledger controls', () => {
         where: { id: 'cuota-2' },
       }),
     );
-    expect(prisma._tx.registroVisita.updateMany).toHaveBeenCalledWith({
-      where: {
-        clienteId: 'cliente-1',
-        fechaVisita: '2026-06-05',
-        rutaId: 'ruta-1',
-        estadoVisita: 'ausente',
-      },
-      data: {
-        estadoVisita: 'pagado',
-        notas: 'Ausencia anulada automáticamente por registro de pago.',
-      },
-    });
+    // La visita del día se marca con el mismo upsert que el pago en
+    // efectivo: 'pagado' y la ausencia anulada, exista o no la fila.
+    expect(prisma._tx.registroVisita.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          rutaId_clienteId_fechaVisita: {
+            rutaId: 'ruta-1',
+            clienteId: 'cliente-1',
+            fechaVisita: '2026-06-05',
+          },
+        },
+        update: expect.objectContaining({
+          estadoVisita: 'pagado',
+          notas: 'Ausencia anulada automáticamente por registro de pago.',
+        }),
+      }),
+    );
   });
 
   it('aprueba transferencia usando el cobrador activo de la ruta aunque la solicitud traiga otro usuario', async () => {

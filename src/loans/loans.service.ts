@@ -52,6 +52,10 @@ import { calcularFechaVencimiento } from './utils/amortizacion.utils';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
 import { estadoDePlanEditado } from './edicion-plan-con-historial';
 import { recalcularResumenMoraCliente } from './mora.service';
+import {
+  aplicarEfectosBajaPorPerdida,
+  reversarImpactoContableArticuloArchivado,
+} from './baja-por-perdida';
 import { anexarSeguimientoPrestamo } from '../common/anexar-seguimiento';
 import type {
   ConfirmarPlanAdministrativoDto,
@@ -97,7 +101,7 @@ const ESTADOS_CUOTA_POR_COBRAR: EstadoCuota[] = [
   EstadoCuota.VENCIDA,
 ];
 
-function cuotaVencidaEn(
+export function cuotaVencidaEn(
   cuota: {
     estado: EstadoCuota;
     fechaVencimiento: Date;
@@ -203,6 +207,8 @@ interface RollbackReprogramacion {
   rutaIdOriginal: string | null;
   fechaVencimientoOriginal: string;
   fechaVencimientoNueva: string;
+  /** Estado de la cuota antes de reprogramar; ausente en solicitudes viejas. */
+  estadoOriginal?: string | null;
   fechaOperativaOriginal: string | null;
   origenGestion: string | null;
   registroVisitaAnterior: VisitaParaRestaurar | null;
@@ -2763,6 +2769,17 @@ export class LoansService implements OnModuleInit {
           },
         });
 
+        // PERDIDA es la misma baja que archiveLoan: reversa del artículo,
+        // castigo de cartera y recálculo del riesgo, en la misma transacción.
+        // Antes este camino solo cambiaba el estado y dejaba la contabilidad
+        // y el riesgo del cliente como si el crédito siguiera vivo.
+        await aplicarEfectosBajaPorPerdida(
+          tx,
+          prestamo,
+          userId,
+          this.ledgerService,
+        );
+
         return archivado;
       });
 
@@ -2787,133 +2804,6 @@ export class LoansService implements OnModuleInit {
     } catch (error) {
       this.logger.error(`Error deleting loan ${id}:`, error);
       throw error;
-    }
-  }
-
-  private async reversarImpactoContableArticuloArchivado(
-    tx: TransaccionPrisma,
-    // Tres campos, no la entidad: lo dijo una sonda `never`, que saco exactamente
-    // `id`, `numeroPrestamo` y `tipoPrestamo` de este parametro.
-    prestamo: { id: string; numeroPrestamo: string; tipoPrestamo: string },
-    userId: string,
-  ) {
-    if (String(prestamo.tipoPrestamo || '').toUpperCase() !== 'ARTICULO')
-      return;
-
-    const asientoVenta = await tx.journalEntry.findFirst({
-      where: {
-        referenceType: 'VENTA_ARTICULO',
-        referenceId: prestamo.id,
-      },
-      include: { lines: true },
-    });
-
-    if (!asientoVenta?.id) return;
-
-    const asientoReverso = await tx.journalEntry.findFirst({
-      where: {
-        referenceType: 'AJUSTE',
-        referenceId: `ARCHIVO:${prestamo.id}`,
-      },
-      select: { id: true },
-    });
-
-    if (asientoReverso?.id) return;
-
-    const linesOriginales = asientoVenta.lines || [];
-    const cajaLine = linesOriginales.find((line) => line.cajaId);
-    const cuotaInicial = linesOriginales
-      .filter((line) => line.cajaId)
-      .reduce((sum: number, line) => {
-        return (
-          sum + Number(line.debitAmount || 0) - Number(line.creditAmount || 0)
-        );
-      }, 0);
-    const precioVenta = linesOriginales
-      .filter((line) => String(line.accountCode || '').startsWith('3.'))
-      .reduce((sum: number, line) => {
-        return (
-          sum + Number(line.creditAmount || 0) - Number(line.debitAmount || 0)
-        );
-      }, 0);
-    const montoFinanciado = linesOriginales
-      .filter((line) => String(line.accountCode || '') === '1.3.1')
-      .reduce((sum: number, line) => {
-        return (
-          sum + Number(line.debitAmount || 0) - Number(line.creditAmount || 0)
-        );
-      }, 0);
-    const costoArticulo = linesOriginales
-      .filter((line) => String(line.accountCode || '') === '5.1')
-      .reduce((sum: number, line) => {
-        return (
-          sum + Number(line.debitAmount || 0) - Number(line.creditAmount || 0)
-        );
-      }, 0);
-
-    const trxCuotaInicial =
-      cuotaInicial > 0
-        ? await tx.transaccion.findFirst({
-            where: {
-              tipo: TipoTransaccion.INGRESO,
-              tipoReferencia: 'CUOTA_INICIAL',
-              referenciaId: prestamo.id,
-            },
-            select: { id: true, cajaId: true },
-          })
-        : null;
-    const cajaId = cajaLine?.cajaId || trxCuotaInicial?.cajaId;
-
-    if (cuotaInicial > 0 && cajaId) {
-      await tx.transaccion.create({
-        data: {
-          numeroTransaccion: this.generarNumeroTransaccion('REV'),
-          cajaId,
-          tipo: TipoTransaccion.EGRESO,
-          monto: cuotaInicial,
-          descripcion: `Reverso cuota inicial por archivo crédito artículo #${prestamo.numeroPrestamo}`,
-          creadoPorId: userId,
-          tipoReferencia: 'REVERSO_CUOTA_INICIAL',
-          referenciaId: prestamo.id,
-        },
-      });
-    }
-
-    // `JournalLineDto` ya existe en ledger.service.ts y es justo lo que
-    // `registrarAsiento` recibe: se reutiliza en vez de declarar un tipo nuevo.
-    const lines: JournalLineDto[] = [];
-    if (precioVenta > 0) {
-      lines.push({ accountCode: '3.4', debitAmount: precioVenta });
-    }
-    if (cuotaInicial > 0 && cajaId) {
-      lines.push({
-        accountCode: cajaLine?.accountCode || '1.1.1',
-        creditAmount: cuotaInicial,
-        cajaId,
-        cajaDelta: -cuotaInicial,
-      });
-    }
-    if (montoFinanciado > 0) {
-      lines.push({ accountCode: '1.3.1', creditAmount: montoFinanciado });
-    }
-    if (costoArticulo > 0) {
-      lines.push(
-        { accountCode: '1.5', debitAmount: costoArticulo },
-        { accountCode: '5.1', creditAmount: costoArticulo },
-      );
-    }
-
-    if (lines.length >= 2) {
-      await this.ledgerService.registrarAsiento(
-        {
-          referenceType: 'AJUSTE',
-          referenceId: `ARCHIVO:${prestamo.id}`,
-          description: `Reverso venta de artículo por archivo de crédito #${prestamo.numeroPrestamo}`,
-          createdBy: userId,
-          lines,
-        },
-        tx,
-      );
     }
   }
 
@@ -3137,6 +3027,18 @@ export class LoansService implements OnModuleInit {
         );
       }
       this.validarVersionEdicion(prestamo, updateData);
+      // La cuota inicial es dinero ya cobrado y asentado en la venta del
+      // artículo: corregirla exige el flujo administrativo (simulación +
+      // autorización + asiento de ajuste). Este endpoint la rechaza para
+      // que ningún rol la cambie sin descuadrar el libro.
+      if (
+        updateData.cuotaInicial !== undefined &&
+        Number(updateData.cuotaInicial) !== Number(prestamo.cuotaInicial ?? 0)
+      ) {
+        throw new BadRequestException(
+          'La cuota inicial se corrige desde la edición administrativa del plan, que genera el ajuste contable correspondiente.',
+        );
+      }
       const bloqueoPlan = motivoBloqueoPlan(prestamo, prestamo.cuotas);
       if (
         bloqueoPlan &&
@@ -3184,6 +3086,7 @@ export class LoansService implements OnModuleInit {
 
       let rehacerCalendario = false;
       let cuotasARehacer: Prisma.CuotaCreateManyInput[] = [];
+      let montoPlanNuevo: number | null = null;
 
       if (cambiaPlan) {
         rehacerCalendario = true;
@@ -3192,6 +3095,7 @@ export class LoansService implements OnModuleInit {
           ...cuota,
           prestamoId: id,
         }));
+        montoPlanNuevo = plan.monto;
         data.fechaFin = plan.cuotas.at(-1)?.fechaVencimiento;
         data.cantidadCuotas = plan.cantidad;
         data.interesTotal = plan.interesTotal;
@@ -3224,9 +3128,33 @@ export class LoansService implements OnModuleInit {
             if (cuotasARehacer.length > 0) {
               await tx.cuota.createMany({ data: cuotasARehacer });
             }
+
+            // El calendario nuevo puede cambiar el estado del crédito
+            // (p. ej. una cuota ya vencida en el plan viejo). Se recalcula
+            // con la misma regla que la reapertura de créditos cerrados.
+            const estadoPlan = estadoDePlanEditado(
+              prestamo.estado,
+              cuotasARehacer.map((c) => ({
+                id: '',
+                numeroCuota: Number(c.numeroCuota ?? 0),
+                fechaVencimiento: c.fechaVencimiento as Date,
+                fechaVencimientoProrroga: null,
+                extensionId: null,
+                monto: Number(c.monto ?? 0),
+                montoCapital: Number(c.montoCapital ?? 0),
+                montoInteres: Number(c.montoInteres ?? 0),
+                montoPagado: Number(c.montoPagado ?? 0),
+                montoInteresMora: 0,
+                estado: (c.estado as EstadoCuota) ?? EstadoCuota.PENDIENTE,
+                fechaPago: null,
+                detalles: 0,
+              })),
+              getBogotaDayKey(),
+            );
+            if (estadoPlan !== prestamo.estado) data.estado = estadoPlan;
           }
 
-          return tx.prestamo.update({
+          const prestamoActualizado = await tx.prestamo.update({
             where: { id, version: prestamo.version, eliminadoEn: null },
             data,
             include: {
@@ -3235,6 +3163,54 @@ export class LoansService implements OnModuleInit {
               cuotas: true,
             },
           });
+
+          if (rehacerCalendario) {
+            // La edición del plan cambia la obligación de capital: se
+            // contabiliza como ajuste de cartera (1.3.1 contra 2.3) en un
+            // crédito de dinero, o de venta de artículo en uno de artículo —
+            // el mismo criterio que la edición administrativa. El interés no
+            // se reconoce hasta cobrarse, así que solo entra el capital. Y
+            // solo si la operación ya está contabilizada o desembolsada.
+            const capitalNuevo = montoPlanNuevo ?? Number(prestamo.monto);
+            const deltaCapital = capitalNuevo - Number(prestamo.monto);
+            const inicialAnterior = Number(prestamo.cuotaInicial ?? 0);
+            const inicialNueva = Number(
+              data.cuotaInicial ?? prestamo.cuotaInicial ?? 0,
+            );
+            if (
+              (deltaCapital !== 0 || inicialNueva !== inicialAnterior) &&
+              (await this.creditoYaContabilizado(tx, prestamo))
+            ) {
+              if (prestamo.tipoPrestamo === 'ARTICULO') {
+                await this.ledgerService.registrarAjusteVentaArticulo(
+                  {
+                    prestamoId: id,
+                    precioAnterior:
+                      Number(prestamo.monto) + inicialAnterior,
+                    precioNuevo: capitalNuevo + inicialNueva,
+                    inicialAnterior,
+                    inicialNueva,
+                    createdBy: userId,
+                  },
+                  tx,
+                );
+              } else if (deltaCapital !== 0) {
+                await this.ledgerService.registrarAjusteCartera(
+                  {
+                    prestamoId: id,
+                    montoDiferencia: deltaCapital,
+                    createdBy: userId,
+                  },
+                  tx,
+                );
+              }
+            }
+            // El calendario nuevo cambia el conjunto de cuotas vencidas:
+            // el riesgo del cliente se recalcula en la misma transacción.
+            await recalcularResumenMoraCliente(tx, prestamo.clienteId);
+          }
+
+          return prestamoActualizado;
         },
         // Un credito de 45 cuotas no cabe en los 5 s que Prisma da por defecto
         // cuando la base esta cargada.
@@ -3275,6 +3251,37 @@ export class LoansService implements OnModuleInit {
   }
 
   /**
+   * ¿La operación ya movió dinero o quedó asentada? Misma regla que
+   * `desembolsadoVivo` + asiento/movimiento de la edición administrativa:
+   * un crédito en borrador o pendiente de aprobación todavía no tiene nada
+   * que ajustar en el libro.
+   */
+  private async creditoYaContabilizado(
+    tx: TransaccionPrisma,
+    prestamo: Pick<
+      Prestamo,
+      'id' | 'estado' | 'cargaHistoricaEn'
+    >,
+  ): Promise<boolean> {
+    const desembolsado =
+      !prestamo.cargaHistoricaEn &&
+      (prestamo.estado === EstadoPrestamo.ACTIVO ||
+        prestamo.estado === EstadoPrestamo.EN_MORA);
+    if (desembolsado) return true;
+    const [asiento, movimiento] = await Promise.all([
+      tx.journalEntry.findFirst({
+        where: { referenceId: prestamo.id },
+        select: { id: true },
+      }),
+      tx.transaccion.findFirst({
+        where: { referenciaId: prestamo.id },
+        select: { id: true },
+      }),
+    ]);
+    return Boolean(asiento || movimiento);
+  }
+
+  /**
    * Payload de `prestamo.update` para la edición administrativa: solo los
    * campos seguros del schema, y `cambiaPlan` cuando la petición toca el
    * calendario (monto, tasa, plazo, frecuencia, amortización, cuotas o
@@ -3311,8 +3318,9 @@ export class LoansService implements OnModuleInit {
       data.garantia = updateData.garantia;
     if (updateData.tasaInteresMora !== undefined)
       data.tasaInteresMora = updateData.tasaInteresMora;
-    if (updateData.cuotaInicial !== undefined)
+    if (updateData.cuotaInicial !== undefined) {
       data.cuotaInicial = updateData.cuotaInicial;
+    }
     if (updateData.tipoAmortizacion !== undefined)
       data.tipoAmortizacion = updateData.tipoAmortizacion;
     if (updateData.fechaInicio !== undefined)
@@ -3663,6 +3671,11 @@ export class LoansService implements OnModuleInit {
             version: { increment: 1 },
           },
         });
+
+        // El crédito reabierto vuelve a contar para el riesgo del cliente:
+        // sin este recálculo el nivel quedaba viejo hasta la corrida de las
+        // 6 a. m., igual que pasaba con archive/restore/corrección de cuota.
+        await recalcularResumenMoraCliente(tx, prestamo.clienteId);
 
         await anexarSeguimientoPrestamo(tx, id, {
           autorId: userId,
@@ -5705,10 +5718,11 @@ export class LoansService implements OnModuleInit {
       }
 
       await this.prisma.$transaction(async (tx) => {
-        await this.reversarImpactoContableArticuloArchivado(
+        await reversarImpactoContableArticuloArchivado(
           tx,
           prestamo,
           data.archivarPorId,
+          this.ledgerService,
         );
       });
 
@@ -5738,32 +5752,15 @@ export class LoansService implements OnModuleInit {
         detalle: data.motivo,
       });
 
-      // La baja saca el crédito del cálculo de mora: el resumen del cliente
-      // se recalcula en la misma transacción, no en la corrida de las 6 a. m.
-      await recalcularResumenMoraCliente(tx, prestamo.clienteId);
-
-      await this.reversarImpactoContableArticuloArchivado(
+      // La baja por pérdida tiene un solo conjunto de efectos, compartido
+      // con deleteLoan y la aprobación BAJA_POR_PERDIDA: reversa del artículo
+      // (si aplica), castigo de cartera y recálculo del riesgo del cliente.
+      await aplicarEfectosBajaPorPerdida(
         tx,
         prestamo,
         data.archivarPorId,
+        this.ledgerService,
       );
-
-      // La baja por pérdida castiga la cartera. El artículo ya sale de 1.3.1
-      // con la reversa de la venta; el crédito de dinero necesita el castigo
-      // explícito, igual que en la aprobación manual de la baja.
-      if (String(prestamo.tipoPrestamo || '').toUpperCase() !== 'ARTICULO') {
-        const castigoPrevio = await tx.journalEntry.findFirst({
-          where: { referenceType: 'CASTIGO_CARTERA', referenceId: prestamoId },
-          select: { id: true },
-        });
-        const saldo = Number(prestamo.saldoPendiente);
-        if (!castigoPrevio?.id && saldo > 0) {
-          await this.ledgerService.registrarBajaCartera(
-            { prestamoId, monto: saldo, createdBy: data.archivarPorId },
-            tx,
-          );
-        }
-      }
 
       // 2. Marcar aprobaciones pendientes como RECHAZADAS (específicamente las de este préstamo)
       await tx.aprobacion.updateMany({
@@ -6164,13 +6161,28 @@ export class LoansService implements OnModuleInit {
         });
       }
 
-      // 2. Actualizar cuota inmediatamente
+      // 2. Actualizar cuota inmediatamente. Si estaba VENCIDA y la nueva fecha
+      // no ha pasado, deja de estar vencida: sin el cambio de estado quedaba
+      // 'VENCIDA' para siempre y los listados que filtran por estado (cuentas
+      // vencidas, intereses de mora, alertas) la seguían contando como mora
+      // aunque la mora y el riesgo —que son por fecha— ya no la vieran.
       const cuotaActualizada = await tx.cuota.update({
         where: { id: cuota.id },
         data: {
           fechaVencimiento: nuevaFechaObj,
+          ...(cuota.estado === 'VENCIDA' ? { estado: 'PENDIENTE' } : {}),
         },
       });
+
+      // La cuota pudo ser la única vencida del crédito: el estado del préstamo
+      // y el riesgo del cliente se resincronizan aquí, no en la corrida de
+      // las 6 a. m.
+      await this.resincronizarEstadoTrasReprogramacion(
+        tx,
+        prestamo.id,
+        prestamo.clienteId,
+        prestamo.estado,
+      );
 
       // 2. Manejar registro de visita si es cierre pendiente
       if (data.origenGestion === 'CIERRE_PENDIENTE') {
@@ -6285,6 +6297,7 @@ export class LoansService implements OnModuleInit {
             cuota: {
               id: cuota.id,
               fechaVencimiento: cuota.fechaVencimiento.toISOString(),
+              estado: cuota.estado,
             },
             registroVisita: registroVisitaAnterior,
           },
@@ -6292,6 +6305,7 @@ export class LoansService implements OnModuleInit {
             cuota: {
               id: cuotaActualizada.id,
               fechaVencimiento: cuotaActualizada.fechaVencimiento.toISOString(),
+              estado: cuotaActualizada.estado,
             },
           },
           rollbackData: {
@@ -6301,6 +6315,7 @@ export class LoansService implements OnModuleInit {
             rutaIdOriginal,
             fechaVencimientoOriginal: cuota.fechaVencimiento.toISOString(),
             fechaVencimientoNueva: nuevaFechaObj.toISOString(),
+            estadoOriginal: cuota.estado,
             fechaOperativaOriginal: fechaGestionOriginal,
             origenGestion: data.origenGestion,
             registroVisitaAnterior,
@@ -6480,6 +6495,39 @@ export class LoansService implements OnModuleInit {
       ...s,
       datosSolicitud: objetoDeJson(s.datosSolicitud),
     }));
+  }
+
+  /**
+   * Tras mover la fecha de una cuota (reprogramación aplicada o revertida),
+   * el estado del crédito y el riesgo del cliente se recalculan con las
+   * cuotas reales — no se espera a la corrida de las 6 a. m.
+   */
+  private async resincronizarEstadoTrasReprogramacion(
+    tx: TransaccionPrisma,
+    prestamoId: string,
+    clienteId: string,
+    estadoActual: EstadoPrestamo,
+  ) {
+    const cuotas = await tx.cuota.findMany({
+      where: { prestamoId },
+      select: {
+        estado: true,
+        fechaVencimiento: true,
+        fechaVencimientoProrroga: true,
+      },
+    });
+    const hoyKey = getBogotaDayKey(new Date());
+    const cuotasVencidas = cuotas.filter((c) =>
+      cuotaVencidaEn(c, hoyKey),
+    ).length;
+    const estadoEfectivo = estadoEfectivoCredito(estadoActual, cuotasVencidas);
+    if (estadoEfectivo !== estadoActual) {
+      await tx.prestamo.update({
+        where: { id: prestamoId },
+        data: { estado: estadoEfectivo },
+      });
+    }
+    await recalcularResumenMoraCliente(tx, clienteId);
   }
 
   /**
@@ -6679,13 +6727,40 @@ export class LoansService implements OnModuleInit {
         );
       }
 
-      // 3. Revertir la cuota a su fecha original
+      // 3. Revertir la cuota a su fecha y estado originales. El estado solo se
+      // restaura si la cuota sigue en el estado que dejó la reprogramación:
+      // si alguien la movió después (pago parcial, por ejemplo), no se pisa.
+      const estadoQueDejoLaReprogramacion =
+        rollbackData.estadoOriginal === 'VENCIDA'
+          ? 'PENDIENTE'
+          : rollbackData.estadoOriginal;
+      const restaurarEstado =
+        rollbackData.estadoOriginal &&
+        cuotaActual.estado === estadoQueDejoLaReprogramacion
+          ? { estado: rollbackData.estadoOriginal as EstadoCuota }
+          : {};
       await tx.cuota.update({
         where: { id: rollbackData.cuotaId },
         data: {
           fechaVencimiento: fechaVencimientoOriginal,
+          ...restaurarEstado,
         },
       });
+
+      // La cuota vuelve a estar vencida (o no) según su fecha original: el
+      // estado del crédito y el riesgo del cliente se recalculan aquí.
+      const prestamoActual = await tx.prestamo.findUnique({
+        where: { id: rollbackData.prestamoId },
+        select: { estado: true },
+      });
+      if (prestamoActual) {
+        await this.resincronizarEstadoTrasReprogramacion(
+          tx,
+          rollbackData.prestamoId,
+          rollbackData.clienteId,
+          prestamoActual.estado,
+        );
+      }
 
       // 4. Revertir RegistroVisita si aplica
       if (debeRevertirRegistroVisita && rollbackData.rutaIdOriginal) {

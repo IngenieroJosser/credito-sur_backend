@@ -56,7 +56,10 @@ import {
   diasDeVentanaOffline,
   type ClaseDeFechaEfectiva,
 } from './ventana-de-sincronizacion';
-import { MoraService } from '../loans/mora.service';
+import {
+  MoraService,
+  recalcularResumenMoraCliente,
+} from '../loans/mora.service';
 import { createHash, randomUUID } from 'crypto';
 
 /**
@@ -2301,7 +2304,7 @@ export class PaymentsService {
 
     const prestamo = await this.prisma.prestamo.findUnique({
       where: { id: pago.prestamoId },
-      select: { id: true, estado: true },
+      select: { id: true, estado: true, clienteId: true },
     });
 
     if (!prestamo) {
@@ -2415,6 +2418,13 @@ export class PaymentsService {
           });
           prestamoEstadoDespues = EstadoPrestamo.ACTIVO;
         }
+      }
+
+      // La reconciliación puede cerrar cuotas vencidas y sacar el crédito de
+      // EN_MORA: el riesgo del cliente se recalcula en la misma transacción,
+      // no en la corrida de las 6 a. m. — la misma regla que el pago.
+      if (cuotasActualizadas.length > 0 && prestamo.clienteId) {
+        await recalcularResumenMoraCliente(tx, prestamo.clienteId);
       }
     });
 

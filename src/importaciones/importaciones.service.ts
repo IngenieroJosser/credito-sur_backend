@@ -18,6 +18,7 @@ import { loadWorkbookFromBuffer } from './parsers/xlsx-workbook.loader';
 import type { Workbook } from 'exceljs';
 import { ResultadoValidacion } from './dto/validacion-resultado.dto';
 import { LedgerService } from '../accounting/ledger.service';
+import { recalcularResumenMoraCliente } from '../loans/mora.service';
 import { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
 import { generarPlantillaInventario } from './plantillas/plantilla-inventario';
 import {
@@ -1167,6 +1168,20 @@ export class ImportacionesService {
         stockDevuelto++;
       }
 
+      // Los clientes dueños de los créditos que se borran: su conjunto de
+      // cuotas vencidas cambia aunque el cliente sobreviva (reversión
+      // parcial u otros créditos de otras importaciones), así que su riesgo
+      // se recalcula aquí y no en la corrida de las 6 a. m.
+      const clientesDePrestamosBorrados = new Set(
+        (
+          await tx.prestamo.findMany({
+            where: { id: { in: idsPrestamos } },
+            select: { clienteId: true },
+            distinct: ['clienteId'],
+          })
+        ).map((p) => p.clienteId),
+      );
+
       const cuotas = await tx.cuota.deleteMany({
         where: { prestamoId: { in: idsPrestamos } },
       });
@@ -1206,6 +1221,12 @@ export class ImportacionesService {
         where: { id: { in: eliminables } },
       });
       clientesEliminados = clientes.count;
+
+      // Riesgo al día para quien quedó en el sistema: el cliente borrado no
+      // tiene fila que recalcular (la función lo tolera y sale en null).
+      for (const clienteId of clientesDePrestamosBorrados) {
+        await recalcularResumenMoraCliente(tx, clienteId);
+      }
 
       // Un lote deshecho a medias sigue confirmado: lo que no se revirtió
       // sigue vivo. Se anota qué créditos quedaron fuera para que un segundo

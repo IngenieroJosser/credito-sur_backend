@@ -59,6 +59,12 @@ const mockLedger = {
   registrarAsiento: jest
     .fn()
     .mockResolvedValue({ id: 'journal-reverso-articulo' }),
+  registrarAjusteCartera: jest
+    .fn()
+    .mockResolvedValue({ id: 'journal-ajuste-cartera' }),
+  registrarAjusteVentaArticulo: jest
+    .fn()
+    .mockResolvedValue({ id: 'journal-ajuste-venta' }),
 };
 
 /**
@@ -128,6 +134,11 @@ function makeService(prisma: DobleDePrisma) {
             }),
           ),
       };
+    }
+    // La resincronización tras reprogramar lista las cuotas del crédito; un
+    // doble sin `findMany` devuelve lista vacía (sin vencidas).
+    if (prisma.cuota && !prisma.cuota.findMany) {
+      prisma.cuota.findMany = jest.fn().mockResolvedValue([]);
     }
     if (!prisma.transaccion) {
       prisma.transaccion = {
@@ -2156,8 +2167,12 @@ describe('LoansService accounting impact for approved loans', () => {
           }),
         }),
       );
-      expect(prisma.prestamo.update.mock.calls[0][0].data).not.toHaveProperty(
-        'estado',
+      // El calendario nuevo se recalcula completo: con las cuotas futuras
+      // (el tiempo de la prueba está en junio y el plan arranca en agosto)
+      // el crédito ya no tiene vencidas y el estado se resincroniza a
+      // ACTIVO, igual que en la edición administrativa.
+      expect(prisma.prestamo.update.mock.calls[0][0].data.estado).toBe(
+        EstadoPrestamo.ACTIVO,
       );
     });
 
@@ -4584,6 +4599,7 @@ describe('La reprogramacion del modal deja el rastro para revertir', () => {
           fechaVencimiento: FECHA_ORIGINAL,
           estado: 'PENDIENTE',
         }),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       aprobacion: {
         create: jest.fn().mockResolvedValue({ id: 'aprobacion-1' }),

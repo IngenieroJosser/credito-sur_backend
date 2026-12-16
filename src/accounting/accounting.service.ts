@@ -5293,6 +5293,10 @@ export class AccountingService {
 
     const montoClean = Number(monto || 0);
     if (!(montoClean > 0)) throw new BadRequestException('Monto inválido');
+    const motivoMonto = porQueNoEsDinero(montoClean);
+    if (motivoMonto) {
+      throw new BadRequestException(`El monto del abono ${motivoMonto}.`);
+    }
 
     // Idempotencia: si este abono ya se registró (mismo idempotencyKey, p. ej.
     // un reintento tras sincronizar offline), devolvemos el existente sin

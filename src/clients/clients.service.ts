@@ -457,6 +457,10 @@ export class ClientsService {
           });
         }
 
+        // Los créditos archivados dejan de contar para la mora: el riesgo se
+        // recalcula en la misma transacción, no en la corrida de las 6 a. m.
+        await recalcularResumenMoraCliente(tx, id);
+
         await this.auditService.create({
           usuarioId: userId,
           accion: 'ELIMINAR_CLIENTE',
@@ -527,6 +531,11 @@ export class ClientsService {
             },
           });
         }
+
+        // Los créditos vuelven a contar para la mora: el riesgo se recalcula
+        // aquí —las cuotas pudieron vencer mientras el cliente estaba
+        // archivado— y no en la corrida de las 6 a. m.
+        await recalcularResumenMoraCliente(tx, id);
 
         await this.auditService.create({
           usuarioId: userId,

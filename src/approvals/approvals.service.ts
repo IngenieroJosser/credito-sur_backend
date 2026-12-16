@@ -42,6 +42,12 @@ import {
 import { LedgerService } from '../accounting/ledger.service';
 import { resolverFechaEfectivaOperativa } from '../common/fecha-efectiva-operacion';
 import { aplicarCobro, aplicacionVigente } from '../payments/aplicacion-de-cobro';
+import { aplicarEfectosBajaPorPerdida } from '../loans/baja-por-perdida';
+import {
+  cuotaVencidaEn,
+  estadoEfectivoCredito,
+} from '../loans/loans.service';
+import { recalcularResumenMoraCliente } from '../loans/mora.service';
 import { randomUUID } from 'crypto';
 import {
   calcularAmortizacionFrancesa,
@@ -1450,12 +1456,56 @@ export class ApprovalsService {
         );
       }
 
+      // La reprogramación devuelve la fecha Y el estado originales (una cuota
+      // VENCIDA reprogramada quedó PENDIENTE). El estado solo se restaura si
+      // la cuota sigue en el estado que dejó la reprogramación.
+      const estadoOriginal = textoDeJson(rollbackData.estadoOriginal);
+      const estadoQueDejoLaReprogramacion =
+        estadoOriginal === 'VENCIDA' ? 'PENDIENTE' : estadoOriginal;
+      const restaurarEstado =
+        estadoOriginal && cuotaActual.estado === estadoQueDejoLaReprogramacion
+          ? { estado: estadoOriginal as EstadoCuota }
+          : {};
       await tx.cuota.update({
         where: { id: cuotaId },
         data: {
           fechaVencimiento: fechaVencimientoOriginal,
+          ...restaurarEstado,
         },
       });
+
+      // La cuota vuelve a contar (o no) como vencida según su fecha original:
+      // el estado del crédito y el riesgo del cliente se recalculan aquí, no
+      // en la corrida de las 6 a. m.
+      const prestamo = await tx.prestamo.findUnique({
+        where: { id: cuotaActual.prestamoId },
+        select: { estado: true, clienteId: true },
+      });
+      if (prestamo) {
+        const cuotas = await tx.cuota.findMany({
+          where: { prestamoId: cuotaActual.prestamoId },
+          select: {
+            estado: true,
+            fechaVencimiento: true,
+            fechaVencimientoProrroga: true,
+          },
+        });
+        const hoyKey = getBogotaDayKey(new Date());
+        const cuotasVencidas = cuotas.filter((c) =>
+          cuotaVencidaEn(c, hoyKey),
+        ).length;
+        const estadoEfectivo = estadoEfectivoCredito(
+          prestamo.estado,
+          cuotasVencidas,
+        );
+        if (estadoEfectivo !== prestamo.estado) {
+          await tx.prestamo.update({
+            where: { id: cuotaActual.prestamoId },
+            data: { estado: estadoEfectivo },
+          });
+        }
+        await recalcularResumenMoraCliente(tx, prestamo.clienteId);
+      }
 
       if (debeRevertirRegistroVisita && rollbackData.rutaIdOriginal) {
         const rutaIdOriginal = textoDeJson(rollbackData.rutaIdOriginal);
@@ -2071,17 +2121,54 @@ export class ApprovalsService {
         select: { id: true },
       });
 
-      if (esCierrePendiente && fechaOperativaRuta) {
-        await tx.registroVisita.updateMany({
+      // La visita del día se marca igual que en un pago en efectivo:
+      // 'pagado' para PAGO, 'gestionado' para ABONO, y la ausencia queda
+      // anulada. Antes solo se corregía el caso CIERRE_PENDIENTE y un cobro
+      // por transferencia dejaba la jornada como si el cliente no hubiera
+      // pagado.
+      const rutaVisitaId =
+        rutaId ||
+        (
+          await tx.asignacionRuta.findFirst({
+            where: { clienteId: prestamoActual.clienteId, activa: true },
+            select: { rutaId: true },
+          })
+        )?.rutaId;
+      if (rutaVisitaId) {
+        const fechaVisitaKey = /^\d{4}-\d{2}-\d{2}$/.test(fechaOperativaRuta)
+          ? fechaOperativaRuta
+          : getBogotaDayKey(fechaPagoBogota);
+        const estadoVisitaPostPago =
+          tipoRegistro === 'ABONO' ? 'gestionado' : 'pagado';
+        await tx.registroVisita.upsert({
           where: {
-            clienteId: prestamoActual.clienteId,
-            fechaVisita: fechaOperativaRuta,
-            ...(rutaId ? { rutaId } : {}),
-            estadoVisita: 'ausente',
+            rutaId_clienteId_fechaVisita: {
+              rutaId: rutaVisitaId,
+              clienteId: prestamoActual.clienteId,
+              fechaVisita: fechaVisitaKey,
+            },
           },
-          data: {
-            estadoVisita: 'pagado',
-            notas: 'Ausencia anulada automáticamente por registro de pago.',
+          create: {
+            rutaId: rutaVisitaId,
+            clienteId: prestamoActual.clienteId,
+            prestamoId: prestamoActual.id,
+            cobradorId,
+            registradoPorId: aprobadoPorId || approval.solicitadoPorId || null,
+            fechaVisita: fechaVisitaKey,
+            estadoVisita: estadoVisitaPostPago,
+            notas:
+              tipoRegistro === 'ABONO'
+                ? 'Gestión operativa completada por registro de abono.'
+                : 'Gestión operativa completada por registro de pago.',
+          },
+          update: {
+            prestamoId: prestamoActual.id,
+            estadoVisita: estadoVisitaPostPago,
+            notas:
+              tipoRegistro === 'ABONO'
+                ? 'Ausencia anulada automáticamente por registro de abono.'
+                : 'Ausencia anulada automáticamente por registro de pago.',
+            registradoPorId: aprobadoPorId || approval.solicitadoPorId || null,
           },
         });
       }
@@ -2135,6 +2222,10 @@ export class ApprovalsService {
           estadoSincronizacion: 'PENDIENTE',
         },
       });
+
+      // El pago ya se aplicó: el riesgo del cliente se recalcula aquí, no en
+      // la corrida de las 6 a. m. — la misma regla que el pago en efectivo.
+      await recalcularResumenMoraCliente(tx, prestamoActual.clienteId);
 
       // Registrar transacción en CAJA-BANCO
       const cajaBanco = await this.ensureCajaBanco(tx);
@@ -4379,6 +4470,12 @@ export class ApprovalsService {
           }),
         },
       });
+
+      // La prórroga saca las cuotas del estado VENCIDA: el riesgo del
+      // cliente se recalcula en la misma transacción, no en la corrida de
+      // las 6 a. m.
+      await recalcularResumenMoraCliente(tx, credito.clienteId);
+
       await tx.registroAuditoria.create({
         data: {
           usuarioId: responsable,
@@ -4516,18 +4613,17 @@ export class ApprovalsService {
         })),
       });
 
-      // 3. Registrar castigo de cartera en el Ledger (Bug Gap 2 Fix)
-      const saldoCapital = Number(prestamo.saldoPendiente);
-      if (saldoCapital > 0) {
-        await this.ledgerService.registrarBajaCartera(
-          {
-            prestamoId: prestamo.id,
-            monto: saldoCapital,
-            createdBy: aprobadoPorId || approval.solicitadoPorId,
-          },
-          tx,
-        );
-      }
+      // 3. Efectos de la baja por pérdida, los mismos que archiveLoan y
+      // deleteLoan: reversa de la venta del artículo (antes este camino
+      // castigaba cartera también en créditos de artículo, duplicando el
+      // efecto), castigo de cartera para créditos de dinero y recálculo del
+      // riesgo del cliente.
+      await aplicarEfectosBajaPorPerdida(
+        tx,
+        prestamo,
+        aprobadoPorId || approval.solicitadoPorId || '',
+        this.ledgerService,
+      );
 
       await auditoria?.(tx);
     });
