@@ -14,6 +14,7 @@ import type { ConfirmarPlanAdministrativoDto, EditarPlanAdministrativoDto } from
 import { estadoDePlanEditado, guardarCuotasFuturas, leerFechaDeEdicion, proyectarCuotasRestantes } from './edicion-plan-con-historial';
 import { editarSoloCalendario } from './editar-solo-calendario';
 import { recalcularResumenMoraCliente } from './mora.service';
+import { anexarSeguimientoPrestamo } from '../common/anexar-seguimiento';
 import {
   aplicarCorreccionesCuotas, distribuirExcedente,
   type CuotaCorreccion, type CuotaCorregida, type ExcedenteOrigen, type ResultadoExcedente,
@@ -1145,6 +1146,13 @@ async function confirmarEdicionPlan(
   // El plan nuevo puede mover vencimientos a uno y otro lado de hoy: el
   // resumen de mora del cliente se recalcula en la misma transacción.
   await recalcularResumenMoraCliente(tx, c.credito.clienteId);
+  // El motivo de la edición administrativa queda en el seguimiento del
+  // cliente, no solo en auditoría.
+  await anexarSeguimientoPrestamo(tx, id, {
+    autorId: actor.id,
+    accion: 'Plan del crédito editado (administrativo)',
+    detalle: confirmar.motivo,
+  });
   const asientos = await registrarAjustesContables(tx, c);
   const ajustesCuotaIds = await registrarAjustesCuota(tx, c, asientos, asientos.esDevolucion);
   const json = (data: unknown) => structuredClone(data) as Prisma.InputJsonValue;

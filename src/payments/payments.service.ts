@@ -19,6 +19,7 @@ import { porQueNoEsDinero } from '../common/dinero.util';
 import { tokensNormalizadosDeBusqueda } from '../common/busqueda-por-palabras';
 import { unoDeLosPermitidos } from '../common/texto.util';
 import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
+import { anexarSeguimientoPago } from '../common/anexar-seguimiento';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import {
   EstadoPrestamo,
@@ -3290,6 +3291,12 @@ export class PaymentsService {
           transaccionReversaId,
           asientoReversaId,
         },
+      });
+      // El motivo de la reversión queda citado en el seguimiento del cliente.
+      await anexarSeguimientoPago(tx, pagoId, {
+        autorId: actorId,
+        accion: 'Pago revertido',
+        detalle: motivo,
       });
       await this.revertirVisitaRutaDelPago(tx, pago);
       await this.moraService.recalcularNivelRiesgoCliente(pago.clienteId, tx);

@@ -52,6 +52,7 @@ import { calcularFechaVencimiento } from './utils/amortizacion.utils';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
 import { estadoDePlanEditado } from './edicion-plan-con-historial';
 import { recalcularResumenMoraCliente } from './mora.service';
+import { anexarSeguimientoPrestamo } from '../common/anexar-seguimiento';
 import type {
   ConfirmarPlanAdministrativoDto,
   EditarPlanAdministrativoDto,
@@ -3529,6 +3530,14 @@ export class LoansService implements OnModuleInit {
         // del cliente se recalcula en la misma transacción.
         await recalcularResumenMoraCliente(tx, prestamo.clienteId);
 
+        // El motivo de la reapertura queda en el seguimiento del cliente,
+        // no solo en auditoría.
+        await anexarSeguimientoPrestamo(tx, id, {
+          autorId: userId,
+          accion: 'Crédito reabierto tras baja por pérdida',
+          detalle: motivoLimpio,
+        });
+
         return restaurado;
       });
 
@@ -3655,6 +3664,12 @@ export class LoansService implements OnModuleInit {
           },
         });
 
+        await anexarSeguimientoPrestamo(tx, id, {
+          autorId: userId,
+          accion: 'Crédito cerrado reabierto para corrección',
+          detalle: motivoLimpio,
+        });
+
         await tx.registroAuditoria.create({
           data: {
             usuarioId: userId,
@@ -3748,15 +3763,21 @@ export class LoansService implements OnModuleInit {
         throw new BadRequestException('La fecha del abono no puede ser futura.');
       }
 
-      const resultado = await this.prisma.$transaction((tx) =>
-        this.aplicarCorreccionFechaCuota(
+      const resultado = await this.prisma.$transaction(async (tx) => {
+        const r = await this.aplicarCorreccionFechaCuota(
           tx,
           id,
           cuotaId,
           nuevaFecha,
           nuevaFechaAbono,
-        ),
-      );
+        );
+        await anexarSeguimientoPrestamo(tx, id, {
+          autorId: userId,
+          accion: 'Fecha de cuota corregida',
+          detalle: motivoLimpio,
+        });
+        return r;
+      });
 
       await this.auditService.create({
         usuarioId: userId,
@@ -5708,6 +5729,13 @@ export class LoansService implements OnModuleInit {
           estado: 'PERDIDA',
           eliminadoEn: new Date(),
         },
+      });
+
+      // El motivo de la baja queda en el seguimiento del cliente.
+      await anexarSeguimientoPrestamo(tx, prestamoId, {
+        autorId: data.archivarPorId,
+        accion: 'Crédito archivado como pérdida',
+        detalle: data.motivo,
       });
 
       // La baja saca el crédito del cálculo de mora: el resumen del cliente

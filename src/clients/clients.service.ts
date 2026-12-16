@@ -38,6 +38,7 @@ import { generarExcelClientesCreditosImportable } from '../templates/exports/imp
 import { unoDeLosPermitidos } from '../common/texto.util';
 import { auditarSolicitudAprobacion } from '../common/auditoria-solicitud';
 import { auditarEdicionCliente } from './auditoria-edicion';
+import { recalcularResumenMoraCliente } from '../loans/mora.service';
 import { tokensNormalizadosDeBusqueda } from '../common/busqueda-por-palabras';
 import { esReferenciaClienteRegistrado } from '../importaciones/cedula-provisional';
 import {
@@ -2536,6 +2537,12 @@ export class ClientsService {
   }
 
   async addToBlacklist(id: string, razon: string, agregadoPorId: string) {
+    const razonLimpia = razon?.trim();
+    if (!razonLimpia || razonLimpia.length < 10 || razonLimpia.length > 500) {
+      throw new BadRequestException(
+        'Indique el motivo de la restricción (entre 10 y 500 caracteres).',
+      );
+    }
     try {
       const cliente = await this.prisma.cliente.findFirst({
         where: {
@@ -2554,7 +2561,7 @@ export class ClientsService {
           data: {
             enListaNegra: true,
             version: { increment: 1 },
-            razonListaNegra: razon,
+            razonListaNegra: razonLimpia,
             fechaListaNegra: new Date(),
             agregadoListaNegraPorId: agregadoPorId,
             nivelRiesgo: 'LISTA_NEGRA',
@@ -2576,7 +2583,7 @@ export class ClientsService {
           },
           datosNuevos: {
             enListaNegra: true,
-            razon,
+            razon: razonLimpia,
           },
         }, tx);
         return actualizado;
@@ -2613,10 +2620,19 @@ export class ClientsService {
             razonListaNegra: null,
             fechaListaNegra: null,
             agregadoListaNegraPorId: null,
+            // VERDE es solo el piso: abajo se recalcula con las cuotas
+            // vencidas reales, porque un cliente puede salir de la lista
+            // negra debiendo plata y no puede quedar como si nada.
             nivelRiesgo: 'VERDE',
             puntaje: 80, // Puntaje base después de salir de lista negra
           },
         });
+
+        // El nivel de riesgo real sale de las cuotas vencidas, no de un
+        // valor fijo: quien tenía mora al salir de la lista negra debe
+        // seguir viéndose AMARILLO/ROJO de inmediato, no en la próxima
+        // corrida del proceso de las 6 a. m.
+        await recalcularResumenMoraCliente(tx, id);
 
         if (actor?.id) {
           await tx.registroAuditoria.create({
