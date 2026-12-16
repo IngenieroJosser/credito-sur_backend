@@ -541,11 +541,21 @@ describeConBaseAislada(
             creadoPorId: usuario.id,
             motivo: pedido.motivo,
           });
+          const pagoTrasReversion = await db.pago.findUnique({
+            where: { id: pago.id },
+            include: { detalles: true, recibo: true, archivos: true },
+          });
+          // La reversión no reescribe el pago: solo le anexa el motivo al
+          // seguimiento (`notas`), que es lo que se ve en el detalle del
+          // cliente. Todo lo demás debe quedar idéntico.
+          expect(pagoTrasReversion?.notas).toContain('Pago revertido');
           expect(
-            await db.pago.findUnique({
-              where: { id: pago.id },
-              include: { detalles: true, recibo: true, archivos: true },
-            }),
+            pagoTrasReversion && {
+              ...pagoTrasReversion,
+              notas: pago.notas,
+              busquedaNorm: pago.busquedaNorm,
+              actualizadoEn: pago.actualizadoEn,
+            },
           ).toEqual(pago);
           expect(
             await db.transaccion.findUnique({ where: { id: origen.id } }),
