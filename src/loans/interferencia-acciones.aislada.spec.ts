@@ -766,5 +766,85 @@ describeConBaseAislada(
       // es el mismo: VERDE.
       expect(riesgo).toBe('VERDE');
     });
+
+    it('pagar una cuota mientras se reprograma no la deja pagada y pendiente a la vez', async () => {
+      const clave = randomUUID().slice(0, 8);
+      const base = await sembrarBase(clave);
+      await db.cliente.update({
+        where: { id: base.cliente.id },
+        data: { nivelRiesgo: 'ROJO' },
+      });
+
+      const hoyKey = new Date().toLocaleDateString('en-CA', {
+        timeZone: 'America/Bogota',
+      });
+      const destino = new Date(`${hoyKey}T00:00:00.000-05:00`);
+      destino.setUTCDate(destino.getUTCDate() + 3);
+      const nuevaFecha = destino.toISOString().slice(0, 10);
+
+      // Varias vueltas con la reprogramación arrancando primero: su lectura
+      // de la cuota es previa a la transacción y el pago tiene que entrar en
+      // la ventana entre esa lectura y el UPDATE de la cuota.
+      const pausa = (ms: number) =>
+        new Promise((resolve) => setTimeout(resolve, ms));
+      for (let vuelta = 0; vuelta < 10; vuelta++) {
+        const prestamo = await crearCreditoVencido(base, `${clave}-C${vuelta}`);
+        const cuotaId = prestamo.cuotas[0].id;
+
+        const reprogramaPromesa = prestamos.solicitarReprogramacion({
+          prestamoId: prestamo.id,
+          cuotaId,
+          nuevaFecha,
+          motivo: 'El cliente no puede pagar hoy',
+          solicitadoPorId: base.cobrador.id,
+          idempotencyKey: randomUUID(),
+        });
+        await pausa(30);
+        const [reprograma, pago] = await Promise.allSettled([
+          reprogramaPromesa,
+          pagos.create(
+            {
+              prestamoId: prestamo.id,
+              clienteId: base.cliente.id,
+              cobradorId: base.cobrador.id,
+              montoTotal: 100000,
+              metodoPago: MetodoPago.EFECTIVO,
+              rutaId: base.ruta.id,
+              idempotencyKey: randomUUID(),
+            },
+            undefined,
+            { id: base.cobrador.id, rol: RolUsuario.COBRADOR },
+          ),
+        ]);
+
+        // Gane quien gane, el pago no se pierde: la cuota quedó cobrada una
+        // sola vez y el crédito no debe seguir debiendo.
+        expect(pago.status).toBe('fulfilled');
+
+        const [cuota, actualizado] = await Promise.all([
+          db.cuota.findUniqueOrThrow({ where: { id: cuotaId } }),
+          db.prestamo.findUniqueOrThrow({
+            where: { id: prestamo.id },
+            select: { saldoPendiente: true, estado: true },
+          }),
+        ]);
+
+        // La reprogramación puede rebotar si el pago ganó primero (correcto),
+        // pero si aplicó, no puede resucitar una cuota ya cobrada.
+        expect(cuota.estado).toBe(EstadoCuota.PAGADA);
+        expect(Number(cuota.montoPagado)).toBe(100000);
+        expect(Number(actualizado.saldoPendiente)).toBe(0);
+        expect(actualizado.estado).toBe(EstadoPrestamo.PAGADO);
+
+        // Y si la reprogramación sí entró, su rastro de reversión tiene que
+        // existir — no un cambio a medias.
+        if (reprograma.status === 'fulfilled') {
+          const aprobacion = await db.aprobacion.findFirst({
+            where: { referenciaId: cuotaId },
+          });
+          expect(aprobacion).not.toBeNull();
+        }
+      }
+    });
   },
 );

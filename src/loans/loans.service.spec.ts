@@ -140,6 +140,20 @@ function makeService(prisma: DobleDePrisma) {
     if (prisma.cuota && !prisma.cuota.findMany) {
       prisma.cuota.findMany = jest.fn().mockResolvedValue([]);
     }
+    // Los bloqueos FOR UPDATE de la reprogramación son no-op en el doble, y la
+    // relectura de la cuota dentro de la transacción devuelve el mismo estado
+    // que el mock de `findUnique` (o PENDIENTE si no hay).
+    if (!prisma.$queryRaw) {
+      prisma.$queryRaw = jest.fn().mockResolvedValue([]);
+    }
+    if (prisma.cuota && !prisma.cuota.findUniqueOrThrow) {
+      const cuotaDoble = prisma.cuota;
+      cuotaDoble.findUniqueOrThrow = jest.fn().mockImplementation((args) =>
+        cuotaDoble.findUnique
+          ? cuotaDoble.findUnique(args)
+          : Promise.resolve({ estado: 'PENDIENTE' }),
+      );
+    }
     if (!prisma.transaccion) {
       prisma.transaccion = {
         create: jest.fn().mockResolvedValue({
@@ -4599,8 +4613,14 @@ describe('La reprogramacion del modal deja el rastro para revertir', () => {
           fechaVencimiento: FECHA_ORIGINAL,
           estado: 'PENDIENTE',
         }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'cuota-1',
+          fechaVencimiento: FECHA_ORIGINAL,
+          estado: 'PENDIENTE',
+        }),
         findMany: jest.fn().mockResolvedValue([]),
       },
+      $queryRaw: jest.fn().mockResolvedValue([]),
       aprobacion: {
         create: jest.fn().mockResolvedValue({ id: 'aprobacion-1' }),
         findFirst: jest.fn().mockResolvedValue(null),

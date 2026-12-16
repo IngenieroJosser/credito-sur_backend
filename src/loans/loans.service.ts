@@ -6166,11 +6166,29 @@ export class LoansService implements OnModuleInit {
       // 'VENCIDA' para siempre y los listados que filtran por estado (cuentas
       // vencidas, intereses de mora, alertas) la seguían contando como mora
       // aunque la mora y el riesgo —que son por fecha— ya no la vieran.
+      //
+      // La lectura de `cuota` es previa a la transacción: un pago que confirme
+      // en medio dejaría la cuota cobrada resucitada como PENDIENTE (lost
+      // update). Se bloquea primero el préstamo —mismo orden que el pago, que
+      // lo bloquea FOR UPDATE— y luego la cuota, y se relee el estado real.
+      await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${prestamo.id} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM "cuotas" WHERE id = ${cuota.id} FOR UPDATE`;
+      const cuotaBloqueada = await tx.cuota.findUniqueOrThrow({
+        where: { id: cuota.id },
+        select: { estado: true },
+      });
+      if (cuotaBloqueada.estado === 'PAGADA') {
+        throw new BadRequestException(
+          'La cuota ya fue pagada; no se puede reprogramar.',
+        );
+      }
       const cuotaActualizada = await tx.cuota.update({
         where: { id: cuota.id },
         data: {
           fechaVencimiento: nuevaFechaObj,
-          ...(cuota.estado === 'VENCIDA' ? { estado: 'PENDIENTE' } : {}),
+          ...(cuotaBloqueada.estado === 'VENCIDA'
+            ? { estado: 'PENDIENTE' }
+            : {}),
         },
       });
 
@@ -6297,7 +6315,7 @@ export class LoansService implements OnModuleInit {
             cuota: {
               id: cuota.id,
               fechaVencimiento: cuota.fechaVencimiento.toISOString(),
-              estado: cuota.estado,
+              estado: cuotaBloqueada.estado,
             },
             registroVisita: registroVisitaAnterior,
           },
@@ -6315,7 +6333,7 @@ export class LoansService implements OnModuleInit {
             rutaIdOriginal,
             fechaVencimientoOriginal: cuota.fechaVencimiento.toISOString(),
             fechaVencimientoNueva: nuevaFechaObj.toISOString(),
-            estadoOriginal: cuota.estado,
+            estadoOriginal: cuotaBloqueada.estado,
             fechaOperativaOriginal: fechaGestionOriginal,
             origenGestion: data.origenGestion,
             registroVisitaAnterior,
