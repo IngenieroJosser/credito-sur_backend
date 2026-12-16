@@ -1401,7 +1401,20 @@ export class ApprovalsService {
       fechaOperativaOriginal;
 
     await this.prisma.$transaction(async (tx) => {
-      const cuotaActual = await tx.cuota.findUnique({
+      // La cuota se bloquea y se relee dentro de la transacción: un pago que
+      // confirme en medio quedaría cobrada y esta reversión le restauraría la
+      // fecha y el estado de vencida encima (lost update).
+      const referencia = await tx.cuota.findUnique({
+        where: { id: cuotaId },
+        select: { prestamoId: true },
+      });
+      if (!referencia) {
+        throw new BadRequestException('La cuota ya no existe');
+      }
+      await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${referencia.prestamoId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM "cuotas" WHERE id = ${cuotaId} FOR UPDATE`;
+
+      const cuotaActual = await tx.cuota.findUniqueOrThrow({
         where: { id: cuotaId },
         select: {
           id: true,
@@ -1410,10 +1423,6 @@ export class ApprovalsService {
           estado: true,
         },
       });
-
-      if (!cuotaActual) {
-        throw new BadRequestException('La cuota ya no existe');
-      }
 
       if (cuotaActual.estado === EstadoCuota.PAGADA) {
         throw new BadRequestException(

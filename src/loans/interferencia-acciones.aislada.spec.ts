@@ -846,5 +846,153 @@ describeConBaseAislada(
         }
       }
     });
+
+    it('rechazar una reprogramación mientras entra un pago no pisa el cobro', async () => {
+      const clave = randomUUID().slice(0, 8);
+      const base = await sembrarBase(clave);
+      const prestamo = await crearCreditoVencido(base, `${clave}-RJ`);
+      const cuotaId = prestamo.cuotas[0].id;
+      const fechaOriginal = prestamo.cuotas[0].fechaVencimiento;
+
+      const hoyKey = new Date().toLocaleDateString('en-CA', {
+        timeZone: 'America/Bogota',
+      });
+      const destino = new Date(`${hoyKey}T00:00:00.000-05:00`);
+      destino.setUTCDate(destino.getUTCDate() + 3);
+      const nuevaFecha = destino.toISOString().slice(0, 10);
+
+      const solicitud = await prestamos.solicitarReprogramacion({
+        prestamoId: prestamo.id,
+        cuotaId,
+        nuevaFecha,
+        motivo: 'El cliente no puede pagar hoy',
+        solicitadoPorId: base.cobrador.id,
+      });
+      const aprobacionId = solicitud.aprobacion!.id;
+
+      // En carrera: rechazo por la vía genérica de aprobaciones y pago de la
+      // cuota. Solo hay dos resultados coherentes: o la cuota quedó pagada
+      // (y el rechazo rebotó), o quedó vencida con su fecha original (y el
+      // pago no entró porque la cuota volvió a su sitio).
+      const [rechazo, pago] = await Promise.allSettled([
+        aprobaciones.rejectItem(
+          aprobacionId,
+          TipoAprobacion.REPROGRAMACION_CUOTA,
+          base.admin.id,
+          'Rechazo en carrera',
+        ),
+        pagos.create(
+          {
+            prestamoId: prestamo.id,
+            clienteId: base.cliente.id,
+            cobradorId: base.cobrador.id,
+            montoTotal: 100000,
+            metodoPago: MetodoPago.EFECTIVO,
+            rutaId: base.ruta.id,
+            idempotencyKey: randomUUID(),
+          },
+          undefined,
+          { id: base.cobrador.id, rol: RolUsuario.COBRADOR },
+        ),
+      ]);
+      void rechazo;
+
+      const [cuota, actualizado, pagosCreados] = await Promise.all([
+        db.cuota.findUniqueOrThrow({ where: { id: cuotaId } }),
+        db.prestamo.findUniqueOrThrow({
+          where: { id: prestamo.id },
+          select: { saldoPendiente: true, estado: true },
+        }),
+        db.pago.count({ where: { prestamoId: prestamo.id } }),
+      ]);
+
+      if (cuota.estado === EstadoCuota.PAGADA) {
+        // El pago ganó: cobrada una vez, crédito cancelado, y la reversión
+        // de la reprogramación no la tocó.
+        expect(pago.status).toBe('fulfilled');
+        expect(Number(cuota.montoPagado)).toBe(100000);
+        expect(Number(actualizado.saldoPendiente)).toBe(0);
+        expect(actualizado.estado).toBe(EstadoPrestamo.PAGADO);
+      } else {
+        // La reversión ganó: la cuota volvió a vencida con su fecha original
+        // y el pago no dejó registro (o el préstamo ya no aceptaba cobros).
+        expect(cuota.estado).toBe(EstadoCuota.VENCIDA);
+        expect(cuota.fechaVencimiento.toISOString()).toBe(
+          fechaOriginal.toISOString(),
+        );
+        expect(Number(cuota.montoPagado)).toBe(0);
+        expect(Number(actualizado.saldoPendiente)).toBe(100000);
+        expect(actualizado.estado).toBe(EstadoPrestamo.EN_MORA);
+        expect(pagosCreados).toBe(0);
+      }
+    });
+
+    it('archivar como pérdida mientras entra un pago no castiga plata ya cobrada', async () => {
+      const clave = randomUUID().slice(0, 8);
+      const base = await sembrarBase(clave);
+      const prestamo = await crearCreditoVencido(base, `${clave}-AR`);
+
+      // En carrera: archivado como pérdida y pago. Si el pago confirma
+      // primero, el castigo tiene que ser sobre el saldo real (0), no sobre
+      // el saldo que el archivado leyó antes.
+      const [archivo, pago] = await Promise.allSettled([
+        prestamos.archiveLoan(prestamo.id, {
+          motivo: 'Cliente no responde',
+          archivarPorId: base.admin.id,
+        }),
+        pagos.create(
+          {
+            prestamoId: prestamo.id,
+            clienteId: base.cliente.id,
+            cobradorId: base.cobrador.id,
+            montoTotal: 100000,
+            metodoPago: MetodoPago.EFECTIVO,
+            rutaId: base.ruta.id,
+            idempotencyKey: randomUUID(),
+          },
+          undefined,
+          { id: base.cobrador.id, rol: RolUsuario.COBRADOR },
+        ),
+      ]);
+      expect(archivo.status).toBe('fulfilled');
+
+      const [cuota, actualizado, castigos] = await Promise.all([
+        db.cuota.findFirstOrThrow({ where: { prestamoId: prestamo.id } }),
+        db.prestamo.findUniqueOrThrow({
+          where: { id: prestamo.id },
+          select: { estado: true },
+        }),
+        db.journalEntry.findMany({
+          where: {
+            referenceType: 'CASTIGO_CARTERA',
+            referenceId: prestamo.id,
+          },
+          include: { lines: true },
+        }),
+      ]);
+      const montoCastigado = castigos.reduce(
+        (s, j) =>
+          s +
+          j.lines
+            .filter((l) => l.accountCode === '1.3.1')
+            .reduce(
+              (a, l) =>
+                a + Number(l.creditAmount || 0) - Number(l.debitAmount || 0),
+              0,
+            ),
+        0,
+      );
+
+      expect(actualizado.estado).toBe(EstadoPrestamo.PERDIDA);
+      if (cuota.estado === EstadoCuota.PAGADA) {
+        // El pago entró antes del bloqueo: se cobró todo y el castigo es 0.
+        expect(pago.status).toBe('fulfilled');
+        expect(montoCastigado).toBe(0);
+      } else {
+        // El archivado entró primero: el pago rebotó y el castigo es la deuda.
+        expect(cuota.estado).toBe(EstadoCuota.VENCIDA);
+        expect(montoCastigado).toBe(100000);
+      }
+    });
   },
 );

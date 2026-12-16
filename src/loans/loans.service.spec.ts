@@ -3461,6 +3461,7 @@ describe('LoansService archive accounting reversal', () => {
 
   it('revierte caja, cartera, ingreso, costo e inventario cuando se archiva un crédito de artículo', async () => {
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       asignacionRuta: {
         findFirst: jest.fn().mockResolvedValue(null),
         aggregate: jest.fn().mockResolvedValue({ _max: { ordenVisita: 0 } }),
@@ -3468,6 +3469,19 @@ describe('LoansService archive accounting reversal', () => {
       },
       prestamo: {
         update: jest.fn().mockResolvedValue({ id: 'prestamo-art-1' }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'prestamo-art-1',
+          numeroPrestamo: 'ART-1',
+          tipoPrestamo: 'ARTICULO',
+          estado: 'ACTIVO',
+          clienteId: 'cliente-1',
+          monto: 1900000,
+          saldoPendiente: 1900000,
+          cuotaInicial: 500000,
+          precioVentaArticulo: 2400000,
+          costoArticulo: 2000000,
+          cliente: { nombres: 'Adrian', apellidos: 'Murillo' },
+        }),
       },
       aprobacion: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -3695,6 +3709,7 @@ describe('LoansService archive accounting reversal', () => {
 
   it('restaura el impacto contable de un crédito de artículo restaurado', async () => {
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       asignacionRuta: {
         findFirst: jest.fn().mockResolvedValue(null),
         aggregate: jest.fn().mockResolvedValue({ _max: { ordenVisita: 0 } }),
@@ -3705,6 +3720,10 @@ describe('LoansService archive accounting reversal', () => {
           id: 'prestamo-art-restaurar',
           estado: 'ACTIVO',
           eliminadoEn: null,
+        }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'prestamo-art-restaurar',
+          eliminadoEn: new Date('2026-05-09T12:00:00-05:00'),
         }),
       },
       journalEntry: {
@@ -3851,11 +3870,16 @@ describe('LoansService archive accounting reversal', () => {
       _count: { detallesPago: 0 },
     };
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       prestamo: {
         update: jest.fn().mockImplementation(({ data }: ArgsDePrismaEnMock) => ({
           id: 'prestamo-efectivo',
           ...data,
         })),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'prestamo-efectivo',
+          eliminadoEn: new Date('2026-05-09T12:00:00-05:00'),
+        }),
       },
       journalEntry: {
         findFirst: jest

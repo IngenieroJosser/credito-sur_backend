@@ -2746,6 +2746,17 @@ export class LoansService implements OnModuleInit {
       // asi que aprobarla lo revivia como ACTIVO y desembolsaba. `archiveLoan`
       // —el otro camino de archivado— ya hace estas dos en transaccion.
       const prestamoEliminado = await this.prisma.$transaction(async (tx) => {
+        // El préstamo se bloquea y se relee dentro de la transacción: un pago
+        // o un archivado que confirmen en medio cambiarían el saldo y el
+        // estado, y el castigo se haría dos veces o sobre plata ya cobrada.
+        await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${id} FOR UPDATE`;
+        const fresco = await tx.prestamo.findUniqueOrThrow({
+          where: { id },
+        });
+        if (fresco.eliminadoEn || fresco.estado === EstadoPrestamo.PERDIDA) {
+          throw new BadRequestException('El préstamo ya fue archivado');
+        }
+
         const archivado = await tx.prestamo.update({
           where: { id },
           data: {
@@ -2775,7 +2786,7 @@ export class LoansService implements OnModuleInit {
         // y el riesgo del cliente como si el crédito siguiera vivo.
         await aplicarEfectosBajaPorPerdida(
           tx,
-          prestamo,
+          fresco,
           userId,
           this.ledgerService,
         );
@@ -3478,6 +3489,16 @@ export class LoansService implements OnModuleInit {
       );
 
       const prestamoRestaurado = await this.prisma.$transaction(async (tx) => {
+        // El préstamo se bloquea y se relee dentro de la transacción: otro
+        // archivado o una baja concurrente no pueden colarse en medio.
+        await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${id} FOR UPDATE`;
+        const fresco = await tx.prestamo.findUniqueOrThrow({
+          where: { id },
+        });
+        if (!fresco.eliminadoEn) {
+          throw new BadRequestException('El préstamo no está eliminado');
+        }
+
         const restaurado = await tx.prestamo.update({
           where: { id },
           data: {
@@ -5736,6 +5757,20 @@ export class LoansService implements OnModuleInit {
 
     // Realizar operaciones en transacción
     await this.prisma.$transaction(async (tx) => {
+      // El préstamo se bloquea y se relee dentro de la transacción: un pago
+      // que confirme en medio cambia saldoPendiente/estado, y el castigo se
+      // haría sobre cifras viejas (dinero ya cobrado dado por perdido).
+      await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${prestamoId} FOR UPDATE`;
+      const fresco = await tx.prestamo.findUniqueOrThrow({
+        where: { id: prestamoId },
+        include: { cliente: true },
+      });
+      if (fresco.estado === 'PERDIDA') {
+        throw new BadRequestException(
+          'Este préstamo ya está archivado como pérdida',
+        );
+      }
+
       // 1. Marcar préstamo como PERDIDA
       await tx.prestamo.update({
         where: { id: prestamoId },
@@ -5757,7 +5792,7 @@ export class LoansService implements OnModuleInit {
       // (si aplica), castigo de cartera y recálculo del riesgo del cliente.
       await aplicarEfectosBajaPorPerdida(
         tx,
-        prestamo,
+        fresco,
         data.archivarPorId,
         this.ledgerService,
       );
@@ -5782,10 +5817,10 @@ export class LoansService implements OnModuleInit {
         entidad: 'Prestamo',
         entidadId: prestamoId,
         datosAnteriores: {
-          estado: prestamo.estado,
-          numeroPrestamo: prestamo.numeroPrestamo,
-          nombres: prestamo.cliente.nombres,
-          apellidos: prestamo.cliente.apellidos,
+          estado: fresco.estado,
+          numeroPrestamo: fresco.numeroPrestamo,
+          nombres: fresco.cliente.nombres,
+          apellidos: fresco.cliente.apellidos,
         },
         datosNuevos: { estado: 'PERDIDA', motivo: data.motivo },
       });
@@ -6698,6 +6733,12 @@ export class LoansService implements OnModuleInit {
       fechaOperativaOriginal;
 
     await this.prisma.$transaction(async (tx) => {
+      // La cuota se bloquea y se relee dentro de la transacción: un pago que
+      // confirme en medio quedaría cobrada y esta reversión le restauraría la
+      // fecha y el estado de vencida encima (lost update).
+      await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${rollbackData.prestamoId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM "cuotas" WHERE id = ${rollbackData.cuotaId} FOR UPDATE`;
+
       // 1. Validar que la cuota no haya sido modificada
       const cuotaActual = await tx.cuota.findUnique({
         where: { id: rollbackData.cuotaId },
