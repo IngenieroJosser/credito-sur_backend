@@ -75,7 +75,7 @@ describe('ClientsService — cascada de archivado de créditos', () => {
     mockPrismaService.prestamo.updateMany.mockResolvedValue({ count: 1 });
     mockPrismaService.aprobacion.updateMany.mockResolvedValue({ count: 0 });
 
-    await service.remove('c-1', 'u-1');
+    await service.remove('c-1', { id: 'u-1', rol: 'ADMIN' });
 
     const datosCreditos = mockPrismaService.prestamo.updateMany.mock.calls[0][0]
       .data as Record<string, unknown>;
@@ -102,7 +102,7 @@ describe('ClientsService — cascada de archivado de créditos', () => {
     mockPrismaService.cliente.update.mockResolvedValue({ id: 'c-1' });
     mockPrismaService.prestamo.updateMany.mockResolvedValue({ count: 1 });
 
-    await service.restore('c-1', 'u-1');
+    await service.restore('c-1', { id: 'u-1', rol: 'ADMIN' });
 
     // El filtro es la marca exacta, no `not null`: un crédito archivado por
     // separado antes del cliente no debe revivir aquí.
@@ -124,7 +124,7 @@ describe('ClientsService — cascada de archivado de créditos', () => {
       eliminadoEn: null,
     });
 
-    await expect(service.restore('c-1', 'u-1')).rejects.toBeInstanceOf(
+    await expect(service.restore('c-1', { id: 'u-1', rol: 'ADMIN' })).rejects.toBeInstanceOf(
       BadRequestException,
     );
     expect(mockPrismaService.$transaction).not.toHaveBeenCalled();

@@ -3469,7 +3469,12 @@ export class LoansService implements OnModuleInit {
     });
   }
 
-  async restoreLoan(id: string, userId: string, motivo?: string) {
+  async restoreLoan(
+    id: string,
+    actor?: { id?: string; rol?: RolUsuario | string } | null,
+    motivo?: string,
+  ) {
+    const userId = actor?.id || '';
     try {
       const motivoLimpio = typeof motivo === 'string' ? motivo.trim() : '';
       if (motivoLimpio.length < 10) {
@@ -3504,6 +3509,15 @@ export class LoansService implements OnModuleInit {
       if (!prestamo) {
         throw new NotFoundException('Préstamo no encontrado');
       }
+
+      // Resucitar un crédito dado de baja devuelve la deuda a la cartera:
+      // el coordinador solo lo hace sobre rutas que coordina, la misma
+      // frontera que update/delete/approve/reject/archive.
+      await this.assertCoordinadorAlcanzaPrestamo(
+        prestamo,
+        actor?.id,
+        actor?.rol,
+      );
 
       if (!prestamo.eliminadoEn) {
         // `Error` pelado, no: Nest no sabe qué código darle y lo sirve como 500
@@ -6695,8 +6709,24 @@ export class LoansService implements OnModuleInit {
     prestamoIds: string[],
     actor?: { id?: string; rol?: RolUsuario } | null,
   ): Promise<Set<string> | null> {
+    // La lectura del coordinador es global, pero intervenir una
+    // reprogramación mueve la fecha de la cuota (y con ella la mora):
+    // para eso manda la misma frontera que en update/approve/delete —
+    // solo créditos de rutas con `coordinadorId` suyo. Sin ruta quedan
+    // para la oficina.
+    if (String(actor?.rol || '').toUpperCase() === RolUsuario.COORDINADOR) {
+      if (prestamoIds.length === 0) return new Set();
+      const propios = await this.prisma.prestamo.findMany({
+        where: {
+          id: { in: prestamoIds },
+          ruta: { coordinadorId: actor?.id || '__NO_ACTOR_ID__', eliminadoEn: null },
+        },
+        select: { id: true },
+      });
+      return new Set(propios.map((p) => p.id));
+    }
     const scope = this.alcanceLecturaCreditos(actor);
-    // Sin restricción (admin/coordinador/super): jurisdicción total.
+    // Sin restricción (admin/super): jurisdicción total.
     if (!scope || Object.keys(scope).length === 0) return null;
     if (prestamoIds.length === 0) return new Set();
 

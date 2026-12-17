@@ -979,7 +979,11 @@ export class LoansController {
     // Obtener usuario del request (JWT)
     const userId = req.user.id;
 
-    return this.loansService.restoreLoan(id, userId, body?.motivo);
+    return this.loansService.restoreLoan(
+      id,
+      { id: userId, rol: req.user.rol },
+      body?.motivo,
+    );
   }
 
   @Patch(':id/reabrir-cerrado')

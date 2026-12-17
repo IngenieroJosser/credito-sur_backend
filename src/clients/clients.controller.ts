@@ -61,8 +61,7 @@ export class ClientsController {
     RolUsuario.COORDINADOR,
   )
   remove(@Param('id') id: string, @Request() req: RequestConUsuario) {
-    const userId = req.user.id;
-    return this.clientsService.remove(id, userId);
+    return this.clientsService.remove(id, req.user);
   }
 
   @Patch(':id/restore')
@@ -72,8 +71,7 @@ export class ClientsController {
     RolUsuario.COORDINADOR,
   )
   restore(@Param('id') id: string, @Request() req: RequestConUsuario) {
-    const userId = req.user.id;
-    return this.clientsService.restore(id, userId);
+    return this.clientsService.restore(id, req.user);
   }
 
   @Get()
@@ -253,7 +251,6 @@ export class ClientsController {
   @Roles(
     RolUsuario.SUPER_ADMINISTRADOR,
     RolUsuario.ADMIN,
-    RolUsuario.COORDINADOR,
   )
   async approveClient(
     @Param('id') id: string,
@@ -283,7 +280,6 @@ export class ClientsController {
   @Roles(
     RolUsuario.SUPER_ADMINISTRADOR,
     RolUsuario.ADMIN,
-    RolUsuario.COORDINADOR,
   )
   async rejectClient(
     @Param('id') id: string,

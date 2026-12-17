@@ -2022,6 +2022,26 @@ export class RoutesService {
   async update(id: string, updateRouteDto: UpdateRouteDto, actor?: RouteActor) {
     await this.assertSupervisorOwnRoute(id, actor);
 
+    /*
+     * El supervisor edita lo cosmético de su ruta; la estructura —quién
+     * cobra, quién supervisa, quién coordina— es de coordinación/oficina.
+     * Sin esta guarda un supervisor se cambiaba el `cobradorId` (y con él la
+     * caja donde entra el efectivo y todas las asignaciones de visita) o le
+     * cedía la ruta a otro supervisor con un PATCH.
+     */
+    if (this.isAssignedRouteSupervisor(actor)) {
+      const camposDeEstructura = [
+        'cobradorId',
+        'supervisorId',
+        'coordinadorId',
+      ] as const;
+      if (camposDeEstructura.some((c) => updateRouteDto[c] !== undefined)) {
+        throw new ForbiddenException(
+          'Solo coordinación puede cambiar el cobrador, el supervisor o el coordinador de una ruta.',
+        );
+      }
+    }
+
     // Verificar si la ruta existe
 
     const existingRoute = await this.prisma.ruta.findFirst({

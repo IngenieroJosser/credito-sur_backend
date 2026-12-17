@@ -5463,13 +5463,18 @@ export class AccountingService {
       });
       if (!cajaDestino)
         throw new NotFoundException('Caja destino no encontrada');
+      // Un abono no puede engordar una caja apagada: el dinero tiene que
+      // entrar a una caja que opera.
+      if (!cajaDestino.activa) {
+        throw new BadRequestException('La caja destino no está activa');
+      }
     } else {
       cajaDestino = await this.prisma.caja.findFirst({
-        where: { codigo: 'CAJA-OFICINA' },
+        where: { codigo: 'CAJA-OFICINA', activa: true },
       });
       if (!cajaDestino) {
         cajaDestino = await this.prisma.caja.findFirst({
-          where: { codigo: 'CAJA-PRINCIPAL' },
+          where: { codigo: 'CAJA-PRINCIPAL', activa: true },
         });
       }
       if (!cajaDestino)

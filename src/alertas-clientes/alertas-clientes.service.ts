@@ -436,6 +436,7 @@ export class AlertasClientesService {
     }
 
     const cliente = await this.getClienteParaSnapshot(dto.clienteId);
+    await this.assertClienteEnAmbitoReporte(dto.clienteId, actor);
     const asignacion = cliente.asignacionesRuta?.[0] || null;
     const rutaIdOperacion =
       dto.rutaId?.trim() || asignacion?.rutaId || asignacion?.ruta?.id || null;
@@ -564,6 +565,57 @@ export class AlertasClientesService {
     });
 
     return alerta;
+  }
+
+  /**
+   * Reportar «cliente no ubicado» dispara una notificación a TODA la
+   * coordinación: un supervisor o coordinador no puede fabricarla sobre
+   * clientes de rutas ajenas. La frontera es la misma del resto del
+   * sistema: asignación activa o crédito vigente en ruta suya.
+   */
+  private async assertClienteEnAmbitoReporte(
+    clienteId: string,
+    actor: ActorAlerta & { id: string },
+  ) {
+    const rol = String(actor.rol || '').toUpperCase();
+    const campo =
+      rol === RolUsuario.SUPERVISOR
+        ? 'supervisorId'
+        : rol === RolUsuario.COORDINADOR
+          ? 'coordinadorId'
+          : null;
+    if (!campo) return;
+
+    const alcanzable = await this.prisma.cliente.findFirst({
+      where: {
+        id: clienteId,
+        eliminadoEn: null,
+        OR: [
+          {
+            asignacionesRuta: {
+              some: {
+                activa: true,
+                ruta: { [campo]: actor.id, eliminadoEn: null },
+              },
+            },
+          },
+          {
+            prestamos: {
+              some: {
+                ruta: { [campo]: actor.id, eliminadoEn: null },
+              },
+            },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+
+    if (!alcanzable) {
+      throw new ForbiddenException(
+        'No tienes permiso para reportar este cliente: no pertenece a una ruta que supervisas o coordinas.',
+      );
+    }
   }
 
   /**

@@ -3853,7 +3853,7 @@ describe('LoansService archive accounting reversal', () => {
 
     await makeService(prisma).restoreLoan(
       'prestamo-art-restaurar',
-      'admin-1',
+      { id: 'admin-1', rol: 'ADMIN' },
       'El cliente pagó la deuda; se reabre la cuenta.',
     );
 
@@ -3966,12 +3966,12 @@ describe('LoansService archive accounting reversal', () => {
     };
 
     await expect(
-      makeService(prisma).restoreLoan('prestamo-efectivo', 'admin-1', 'corto'),
+      makeService(prisma).restoreLoan('prestamo-efectivo', { id: 'admin-1', rol: 'ADMIN' }, 'corto'),
     ).rejects.toThrow(/motivo/);
 
     await makeService(prisma).restoreLoan(
       'prestamo-efectivo',
-      'admin-1',
+      { id: 'admin-1', rol: 'ADMIN' },
       'El cliente se comprometió a pagar la obligación.',
     );
 
