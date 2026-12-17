@@ -222,11 +222,11 @@ export class ReportsController {
   })
   async procesarDecisionCastigo(
     @Body() decisionDto: DecisionCastigoDto,
-    @Req() req: { user: { id: string } },
+    @Req() req: RequestConUsuario,
   ) {
     return this.reportsService.procesarDecisionCastigo(
       decisionDto,
-      req.user.id,
+      req.user,
     );
   }
 

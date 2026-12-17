@@ -846,8 +846,9 @@ export class ReportsService {
 
   async procesarDecisionCastigo(
     decisionDto: DecisionCastigoDto,
-    usuarioId: string,
+    actor?: { id?: string; rol?: RolUsuario | string } | null,
   ) {
+    const usuarioId = actor?.id || '';
     const prestamo = await this.prisma.prestamo.findUnique({
       where: { id: decisionDto.prestamoId },
       include: { cliente: true },
@@ -855,6 +856,28 @@ export class ReportsService {
 
     if (!prestamo) {
       throw new NotFoundException('Préstamo no encontrado');
+    }
+
+    // Crear la solicitud ya es tocar la cartera: el coordinador solo la abre
+    // sobre créditos de rutas que coordina (la misma frontera que en loans).
+    // Sin esta guarda podia pedir prórrogas o bajas de pérdida sobre los
+    // créditos de otro coordinador y llenarle la cola de aprobaciones.
+    if (String(actor?.rol || '').toUpperCase() === RolUsuario.COORDINADOR) {
+      const ruta = prestamo.rutaId
+        ? await this.prisma.ruta.findFirst({
+            where: {
+              id: prestamo.rutaId,
+              coordinadorId: actor?.id || '__NO_ACTOR_ID__',
+              eliminadoEn: null,
+            },
+            select: { id: true },
+          })
+        : null;
+      if (!ruta?.id) {
+        throw new ForbiddenException(
+          'No tienes permiso para operar sobre este crédito: no pertenece a una ruta que coordinas.',
+        );
+      }
     }
 
     let cuotaId: string | null = null;
