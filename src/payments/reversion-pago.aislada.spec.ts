@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma, RolUsuario } from '@prisma/client';
 import { LedgerService } from '../accounting/ledger.service';
+import { AccountingService } from '../accounting/accounting.service';
 import { dependenciaSinUsar } from '../common/testing/dobles';
 import { MoraService } from '../loans/mora.service';
 import { describeConBaseAislada } from '../common/testing/base-aislada';
@@ -274,6 +275,12 @@ describeConBaseAislada(
             dependenciaSinUsar(),
             dependenciaSinUsar(),
             dependenciaSinUsar(),
+          ),
+          new AccountingService(
+            db,
+            dependenciaSinUsar(),
+            dependenciaSinUsar(),
+            new LedgerService(db),
           ),
         );
         const actor = { id: usuario.id, rol: usuario.rol };

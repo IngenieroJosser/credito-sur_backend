@@ -47,9 +47,10 @@ export class ApprovalsController {
     RolUsuario.ADMIN,
     RolUsuario.SUPERVISOR,
   )
-  async getPending(@Query('tipo') tipo?: string) {
+  async getPending(@Query('tipo') tipo?: string, @Request() req?: RequestConUsuario) {
     return this.approvalsService.getPendingApprovals(
       tipo as TipoAprobacion | undefined,
+      req?.user,
     );
   }
 
@@ -70,8 +71,11 @@ export class ApprovalsController {
     RolUsuario.ADMIN,
     RolUsuario.SUPERVISOR,
   )
-  async getApprovalContext(@Param('id') id: string) {
-    return this.approvalsService.getApprovalContext(id);
+  async getApprovalContext(
+    @Param('id') id: string,
+    @Request() req?: RequestConUsuario,
+  ) {
+    return this.approvalsService.getApprovalContext(id, req?.user);
   }
 
   @Post(':id/approve')
@@ -98,6 +102,7 @@ export class ApprovalsController {
       aprobadoPorId,
       body.notas,
       body.editedData,
+      req.user?.rol,
     );
   }
 
@@ -125,6 +130,7 @@ export class ApprovalsController {
       rechazadoPorId,
       body.motivoRechazo,
       body.resultadoRevision,
+      req.user?.rol,
     );
   }
 

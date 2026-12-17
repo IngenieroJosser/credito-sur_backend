@@ -68,6 +68,19 @@ export class MirrorReceptorController {
     'upsert',
     'delete',
   ]);
+  /*
+   * Motores de envío aceptados. La firma HMAC es la frontera de seguridad;
+   * este encabezado solo identifica qué productor mandó el evento.
+   *
+   * 'BullMQ-Engine-v1' era el nombre del productor viejo (cola Redis, ya
+   * eliminada). 'Outbox-v1' es el actual (OutboxEvent en Postgres). Mientras
+   * el check exigía solo el primero, TODO lo que mandaba el outbox rebotaba
+   * con 401 y la réplica al espejo estaba muerta en silencio.
+   */
+  private static readonly motoresSyncPermitidos = new Set([
+    'Outbox-v1',
+    'BullMQ-Engine-v1',
+  ]);
 
   constructor(
     private readonly configService: ConfigService,
@@ -91,7 +104,7 @@ export class MirrorReceptorController {
     if (
       !expectedToken ||
       authHeader !== `Bearer ${expectedToken}` ||
-      engineHeader !== 'BullMQ-Engine-v1'
+      !MirrorReceptorController.motoresSyncPermitidos.has(engineHeader || '')
     ) {
       this.logger.warn(
         `Intento bloqueado de sincronización no autorizada en el Espejo.`,

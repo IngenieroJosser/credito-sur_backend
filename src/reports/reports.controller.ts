@@ -147,10 +147,12 @@ export class ReportsController {
   async exportarReporteMora(
     @Body() exportRequest: ExportRequestDto,
     @Res() res: Response,
+    @Req() req: RequestConUsuario,
   ) {
     const result = await this.reportsService.generarReporteMora(
       exportRequest.filtros,
       exportRequest.formato,
+      req?.user,
     );
     res.setHeader('Content-Type', result.contentType);
     res.setHeader(
@@ -244,10 +246,12 @@ export class ReportsController {
   async exportarCuentasVencidas(
     @Body() exportRequest: ExportRequestDto,
     @Res() res: Response,
+    @Req() req: RequestConUsuario,
   ) {
     const result = await this.reportsService.exportarCuentasVencidas(
       exportRequest.formato,
       exportRequest.filtros,
+      req?.user,
     );
     res.setHeader('Content-Type', result.contentType);
     res.setHeader(

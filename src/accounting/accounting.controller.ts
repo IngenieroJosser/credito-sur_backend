@@ -378,15 +378,19 @@ export class AccountingController {
     @Query('estado') estado?: 'CUADRADA' | 'DESCUADRADA',
     @Query('fechaInicio') fechaInicio?: string,
     @Query('fechaFin') fechaFin?: string,
+    @Request() req?: RequestConUsuario,
   ) {
-    return this.accountingService.getHistorialCierres({
-      tipo,
-      cajaId,
-      soloRutas: soloRutas === '1',
-      estado,
-      fechaInicio,
-      fechaFin,
-    });
+    return this.accountingService.getHistorialCierres(
+      {
+        tipo,
+        cajaId,
+        soloRutas: soloRutas === '1',
+        estado,
+        fechaInicio,
+        fechaFin,
+      },
+      req?.user,
+    );
   }
 
   // =====================
@@ -410,17 +414,21 @@ export class AccountingController {
     @Query('fechaFin') fechaFin?: string,
     @Query('esProvisional') esProvisional?: string,
     @Query('search') search?: string,
+    @Request() req?: RequestConUsuario,
   ) {
-    return this.accountingService.getGastos({
-      rutaId,
-      estado,
-      page: page ? parseInt(page) : 1,
-      limit: limit ? parseInt(limit) : 50,
-      fechaInicio,
-      fechaFin,
-      esProvisional: esProvisional ? esProvisional === 'true' : undefined,
-      search: search?.trim() || undefined,
-    });
+    return this.accountingService.getGastos(
+      {
+        rutaId,
+        estado,
+        page: page ? parseInt(page) : 1,
+        limit: limit ? parseInt(limit) : 50,
+        fechaInicio,
+        fechaFin,
+        esProvisional: esProvisional ? esProvisional === 'true' : undefined,
+        search: search?.trim() || undefined,
+      },
+      req?.user,
+    );
   }
 
   @Get('gastos/por-cobrador')
@@ -440,17 +448,21 @@ export class AccountingController {
     @Query('fechaFin') fechaFin?: string,
     @Query('esProvisional') esProvisional?: string,
     @Query('search') search?: string,
+    @Request() req?: RequestConUsuario,
   ) {
-    return this.accountingService.getGastosPorCobrador({
-      rutaId,
-      estado,
-      page: page ? parseInt(page) : 1,
-      limit: limit ? parseInt(limit) : 10,
-      fechaInicio,
-      fechaFin,
-      esProvisional: esProvisional ? esProvisional === 'true' : undefined,
-      search: search?.trim() || undefined,
-    });
+    return this.accountingService.getGastosPorCobrador(
+      {
+        rutaId,
+        estado,
+        page: page ? parseInt(page) : 1,
+        limit: limit ? parseInt(limit) : 10,
+        fechaInicio,
+        fechaFin,
+        esProvisional: esProvisional ? esProvisional === 'true' : undefined,
+        search: search?.trim() || undefined,
+      },
+      req?.user,
+    );
   }
 
   @Get('gastos/export')
@@ -598,12 +610,14 @@ export class AccountingController {
     @Query('fecha') fecha?: string,
     @Query('fechaInicio') fechaInicio?: string,
     @Query('fechaFin') fechaFin?: string,
+    @Request() req?: RequestConUsuario,
   ) {
     return this.accountingService.getSaldoDisponibleRuta(
       rutaId,
       fecha,
       fechaInicio,
       fechaFin,
+      req?.user,
     );
   }
 
@@ -615,8 +629,11 @@ export class AccountingController {
     RolUsuario.ADMIN,
     RolUsuario.SUPER_ADMINISTRADOR,
   )
-  getRutaCerradaHoy(@Param('rutaId') rutaId: string) {
-    return this.accountingService.getRutaCerradaHoy(rutaId);
+  getRutaCerradaHoy(
+    @Param('rutaId') rutaId: string,
+    @Request() req?: RequestConUsuario,
+  ) {
+    return this.accountingService.getRutaCerradaHoy(rutaId, req?.user);
   }
 
   @Get('supervisores/:supervisorId/saldo-disponible')
@@ -631,12 +648,14 @@ export class AccountingController {
     @Query('fecha') fecha?: string,
     @Query('fechaInicio') fechaInicio?: string,
     @Query('fechaFin') fechaFin?: string,
+    @Request() req?: RequestConUsuario,
   ) {
     return this.accountingService.getSaldoDisponibleSupervisor(
       supervisorId,
       fecha,
       fechaInicio,
       fechaFin,
+      req?.user,
     );
   }
 

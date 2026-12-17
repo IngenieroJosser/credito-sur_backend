@@ -678,7 +678,7 @@ export class LoansController {
     // Obtener usuario del request (JWT)
     const aprobadoPorId = req.user.id;
 
-    return this.loansService.approveLoan(id, aprobadoPorId);
+    return this.loansService.approveLoan(id, aprobadoPorId, req.user.rol);
   }
 
   @Post(':id/reject')
@@ -737,7 +737,12 @@ export class LoansController {
     // Obtener usuario del request (JWT)
     const rechazadoPorId = req.user.id;
 
-    return this.loansService.rejectLoan(id, rechazadoPorId, body.motivo);
+    return this.loansService.rejectLoan(
+      id,
+      rechazadoPorId,
+      body.motivo,
+      req.user.rol,
+    );
   }
 
   @Delete(':id')
@@ -773,7 +778,7 @@ export class LoansController {
     // Obtener usuario del request (JWT)
     const userId = req.user.id;
 
-    return this.loansService.deleteLoan(id, userId);
+    return this.loansService.deleteLoan(id, userId, req.user.rol);
   }
 
   @Post(':id/simular-edicion')
@@ -1040,6 +1045,7 @@ export class LoansController {
       motivo: body.motivo,
       notas: body.notas,
       archivarPorId: req.user.id,
+      actorRol: req.user.rol,
     });
   }
 
@@ -1115,8 +1121,11 @@ export class LoansController {
       },
     },
   })
-  async getResumenMoraCliente(@Param('clienteId') clienteId: string) {
-    return this.moraService.getResumenMoraCliente(clienteId);
+  async getResumenMoraCliente(
+    @Param('clienteId') clienteId: string,
+    @Request() req: RequestConUsuario,
+  ) {
+    return this.moraService.getResumenMoraCliente(clienteId, req.user);
   }
 
   @Post('mora/repair-falsos-vencidos-hoy')
@@ -1188,9 +1197,31 @@ export class LoansController {
       where: { id: prestamoId },
       include: {
         cliente: { select: { nombres: true, apellidos: true, dni: true } },
+        ruta: { select: { supervisorId: true, coordinadorId: true } },
       },
     });
     if (!prestamo) throw new NotFoundException('Préstamo no encontrado');
+
+    // Un supervisor solo asigna mora a créditos de las rutas que supervisa, y
+    // el coordinador solo a las que coordina: el endpoint admite ambos roles
+    // y sin estas comprobaciones podían cargar mora a préstamos ajenos.
+    const rolActorMora = String(req.user?.rol || '').toUpperCase();
+    if (
+      rolActorMora === 'SUPERVISOR' &&
+      prestamo.ruta?.supervisorId !== usuarioId
+    ) {
+      throw new ForbiddenException(
+        'No tienes permiso para asignar mora a créditos de esta ruta.',
+      );
+    }
+    if (
+      rolActorMora === 'COORDINADOR' &&
+      prestamo.ruta?.coordinadorId !== usuarioId
+    ) {
+      throw new ForbiddenException(
+        'No tienes permiso para asignar mora a créditos de esta ruta.',
+      );
+    }
 
     const usuario = await this.prisma.usuario.findUnique({
       where: { id: usuarioId },
@@ -1333,9 +1364,33 @@ export class LoansController {
 
     const prestamo = await this.prisma.prestamo.findUnique({
       where: { id: prestamoId },
-      include: { cliente: true },
+      include: {
+        cliente: true,
+        ruta: { select: { supervisorId: true, coordinadorId: true } },
+      },
     });
     if (!prestamo) throw new NotFoundException('Préstamo no encontrado');
+
+    // Un supervisor solo gestiona cuentas vencidas de las rutas que
+    // supervisa, y el coordinador solo las que coordina; el contador y la
+    // oficina tienen alcance total.
+    const rolActorVencida = String(req.user?.rol || '').toUpperCase();
+    if (
+      rolActorVencida === 'SUPERVISOR' &&
+      prestamo.ruta?.supervisorId !== usuarioId
+    ) {
+      throw new ForbiddenException(
+        'No tienes permiso para gestionar cuentas vencidas de esta ruta.',
+      );
+    }
+    if (
+      rolActorVencida === 'COORDINADOR' &&
+      prestamo.ruta?.coordinadorId !== usuarioId
+    ) {
+      throw new ForbiddenException(
+        'No tienes permiso para gestionar cuentas vencidas de esta ruta.',
+      );
+    }
 
     const usuario = await this.prisma.usuario.findUnique({
       where: { id: usuarioId },
@@ -1571,6 +1626,7 @@ export class LoansController {
       origenGestion: body.origenGestion,
       idempotencyKey: body.idempotencyKey,
       solicitadoPorId: usuarioId,
+      actorRol: req.user.rol,
     });
   }
 

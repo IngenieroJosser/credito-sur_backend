@@ -56,7 +56,11 @@ export async function permisosEfectivosDeUsuario(
 ): Promise<PermisoEfectivo[]> {
   const [asignaciones, personales] = await Promise.all([
     prisma.asignacionRolUsuario.findMany({
-      where: { usuarioId },
+      // Un rol archivado (eliminadoEn) ya no concede nada: sin este filtro,
+      // "eliminar" un rol era solo cosmético y sus usuarios conservaban los
+      // permisos —incluido el del respaldo completo— hasta quitarles la
+      // asignación a mano.
+      where: { usuarioId, rol: { eliminadoEn: null } },
       select: { rolId: true },
     }),
     prisma.asignacionPermisoUsuario.findMany({

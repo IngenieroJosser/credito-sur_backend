@@ -64,6 +64,11 @@ describe('ClientsService — cascada de archivado de créditos', () => {
       nombres: 'Ana',
       apellidos: 'Perez',
       dni: '123',
+      // El recálculo de riesgo lee los créditos del cliente; sin mora activa
+      // queda en VERDE.
+      prestamos: [],
+      enListaNegra: false,
+      nivelRiesgo: 'VERDE',
     });
     mockPrismaService.prestamo.findMany.mockResolvedValue([{ id: 'p-1' }]);
     mockPrismaService.cliente.update.mockResolvedValue({ id: 'c-1' });
@@ -89,6 +94,9 @@ describe('ClientsService — cascada de archivado de créditos', () => {
     mockPrismaService.cliente.findUnique.mockResolvedValue({
       id: 'c-1',
       eliminadoEn: marca,
+      prestamos: [],
+      enListaNegra: false,
+      nivelRiesgo: 'VERDE',
     });
     mockPrismaService.prestamo.findMany.mockResolvedValue([{ id: 'p-1' }]);
     mockPrismaService.cliente.update.mockResolvedValue({ id: 'c-1' });

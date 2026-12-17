@@ -38,6 +38,7 @@ const makePrisma = () => {
     registroAuditoria: {
       create: jest.fn().mockResolvedValue({ id: 'aud-1' }),
     },
+    $executeRaw: jest.fn().mockResolvedValue(0),
   };
 
   return {
@@ -156,6 +157,9 @@ const makePrisma = () => {
         estado: 'ACTIVA',
       }),
     },
+    notificacion: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     $transaction: jest.fn().mockImplementation((callback) => callback(tx)),
     _tx: tx,
   };
@@ -171,6 +175,7 @@ const makeService = (prisma: DobleDePrisma) =>
     // doble se quedo con el metodo fantasma; el compilador lo dijo al tipar el doble.
     comoDependencia<NotificacionesGateway>({
       broadcastClientesActualizados: jest.fn(),
+      notificarActualizacion: jest.fn(),
     }),
   );
 
@@ -392,6 +397,11 @@ describe('AlertasClientesService', () => {
 
   it('marca una alerta como resuelta sin eliminarla', async () => {
     const prisma = makePrisma();
+    prisma.alertaCliente.findFirst.mockResolvedValue({
+      id: 'alerta-1',
+      clienteId: 'cliente-1',
+      estado: 'ACTIVA',
+    });
 
     await makeService(prisma).resolverAlerta(
       'alerta-1',

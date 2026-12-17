@@ -356,7 +356,7 @@ export class ClientsController {
   ) {
     // El actor sale del JWT, no del cuerpo: un `agregadoPorId` en el body
     // permitía registrar la incorporación a nombre de otro usuario.
-    return this.clientsService.addToBlacklist(id, body.razon, req.user.id);
+    return this.clientsService.addToBlacklist(id, body.razon, req.user);
   }
 
   @Delete(':id/blacklist')

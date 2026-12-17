@@ -50,13 +50,17 @@ import {
   getBogotaStartEndOfDayFromKey,
 } from '../utils/date-utils';
 import { LedgerService } from '../accounting/ledger.service';
+import { AccountingService } from '../accounting/accounting.service';
 import { esRolDeOficina, resolverOrigenDeGestion } from './origen-de-gestion';
 import {
   clasificarFechaEfectiva,
   diasDeVentanaOffline,
   type ClaseDeFechaEfectiva,
 } from './ventana-de-sincronizacion';
-import { MoraService } from '../loans/mora.service';
+import {
+  MoraService,
+  recalcularResumenMoraCliente,
+} from '../loans/mora.service';
 import { createHash, randomUUID } from 'crypto';
 
 /**
@@ -288,31 +292,11 @@ export class PaymentsService {
         );
       }
 
-      const cajaSupervisor = await tx.caja.findFirst({
-        where: {
-          tipo: 'RUTA',
-          activa: true,
-          responsableId: actorId,
-          rutaId: null,
-        },
-        select: {
-          id: true,
-          codigo: true,
-          nombre: true,
-          saldoActual: true,
-          rutaId: true,
-          responsableId: true,
-          tipo: true,
-        },
-      });
-
-      if (!cajaSupervisor?.id) {
-        throw new BadRequestException(
-          'El supervisor no tiene una caja operativa activa asignada para registrar cobros.',
-        );
-      }
-
-      return cajaSupervisor;
+      // La caja del supervisor se aprovisiona aquí mismo: antes bastaba con
+      // que nadie hubiera abierto antes el listado de cajas para que su
+      // primer cobro fallara con «no tiene caja operativa». `asegurar` es
+      // idempotente y reactiva la caja si fue apagada.
+      return this.accountingService.asegurarCajaSupervisor(actorId);
     }
 
     const cajaRuta = await tx.caja.findFirst({
@@ -405,6 +389,7 @@ export class PaymentsService {
     private readonly cloudinaryService: CloudinaryService,
     private readonly ledgerService: LedgerService,
     private readonly moraService: MoraService,
+    private readonly accountingService: AccountingService,
   ) {}
 
   /**
@@ -1848,8 +1833,14 @@ export class PaymentsService {
       String(actor?.rol || '').toUpperCase() === RolUsuario.SUPERVISOR &&
       actor?.id
     ) {
-      // El supervisor solo ve pagos de rutas que supervisa.
-      where.ruta = { supervisorId: actor.id };
+      // El supervisor ve los pagos de las rutas que supervisa y los que él
+      // mismo registró en su caja (Pago.cobradorId = su id). La segunda rama
+      // hace falta porque hay pagos históricos con rutaId NULL —sin ella sus
+      // propios cobros desaparecían de su historial—.
+      where.OR = [
+        { ruta: { supervisorId: actor.id } },
+        { cobradorId: actor.id },
+      ];
     }
 
     const [pagos, total, porMetodo] = await Promise.all([
@@ -2124,6 +2115,9 @@ export class PaymentsService {
     if (actor?.rol === RolUsuario.SUPERVISOR && actor.id) {
       where.OR = [
         { ruta: { supervisorId: actor.id } },
+        // Sus propios cobros (cobradorId = él) aunque el pago haya quedado
+        // sin rutaId o el cliente ya no tenga asignación activa.
+        { cobradorId: actor.id },
         {
           cliente: {
             asignacionesRuta: {
@@ -2301,7 +2295,7 @@ export class PaymentsService {
 
     const prestamo = await this.prisma.prestamo.findUnique({
       where: { id: pago.prestamoId },
-      select: { id: true, estado: true },
+      select: { id: true, estado: true, clienteId: true },
     });
 
     if (!prestamo) {
@@ -2416,6 +2410,13 @@ export class PaymentsService {
           prestamoEstadoDespues = EstadoPrestamo.ACTIVO;
         }
       }
+
+      // La reconciliación puede cerrar cuotas vencidas y sacar el crédito de
+      // EN_MORA: el riesgo del cliente se recalcula en la misma transacción,
+      // no en la corrida de las 6 a. m. — la misma regla que el pago.
+      if (cuotasActualizadas.length > 0 && prestamo.clienteId) {
+        await recalcularResumenMoraCliente(tx, prestamo.clienteId);
+      }
     });
 
     this.logger.log(
@@ -2443,6 +2444,7 @@ export class PaymentsService {
       metodoPago?: string;
     },
     format: 'excel' | 'pdf',
+    actor?: PaymentActor,
   ): Promise<{ data: Buffer; contentType: string; filename: string }> {
     // 1. Solo consulta de BD
     const where: Prisma.PagoWhereInput = { reversion: null };
@@ -2473,6 +2475,32 @@ export class PaymentsService {
           ? [where.AND]
           : [];
       where.AND = [...previas, ...condicionesBusqueda];
+    }
+
+    // Mismo alcance que findAll: el export no puede ser la puerta trasera
+    // para bajarse los pagos de toda la empresa. El cobrador no esta en los
+    // roles de este endpoint; el supervisor si, acotado a sus rutas y a lo
+    // que el registro.
+    if (this.isCollector(actor) && actor?.id) {
+      where.cobradorId = actor.id;
+    } else if (
+      String(actor?.rol || '').toUpperCase() === RolUsuario.SUPERVISOR &&
+      actor?.id
+    ) {
+      const previas: Prisma.PagoWhereInput[] = Array.isArray(where.AND)
+        ? where.AND
+        : where.AND
+          ? [where.AND]
+          : [];
+      where.AND = [
+        ...previas,
+        {
+          OR: [
+            { ruta: { supervisorId: actor.id } },
+            { cobradorId: actor.id },
+          ],
+        },
+      ];
     }
 
     /**

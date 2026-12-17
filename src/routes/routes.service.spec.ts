@@ -2657,6 +2657,7 @@ describe('RoutesService role scoping', () => {
           id: 'ruta-b',
           nombre: 'Ruta B',
           cobradorId: 'cobrador-b',
+          activa: true,
         }),
       },
       cliente: {
@@ -2710,6 +2711,7 @@ describe('RoutesService role scoping', () => {
           id: 'ruta-b',
           nombre: 'Ruta B',
           cobradorId: 'cobrador-b',
+          activa: true,
         }),
       },
       cliente: {
@@ -2723,6 +2725,34 @@ describe('RoutesService role scoping', () => {
     await makeService(prisma).moveLoan('prestamo-1', 'ruta-b');
 
     expect(falsa.rutasActivasDe('cliente-1')).toEqual(['ruta-b']);
+  });
+
+  it('no deja mover un crédito a una ruta inactiva', async () => {
+    const prisma = {
+      prestamo: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'prestamo-1',
+          clienteId: 'cliente-1',
+          frecuenciaPago: 'DIARIO',
+          estado: 'ACTIVO',
+          rutaId: 'ruta-a',
+        }),
+      },
+      ruta: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'ruta-b',
+          nombre: 'Ruta B',
+          cobradorId: 'cobrador-b',
+          activa: false,
+        }),
+      },
+    };
+
+    // Misma regla que moveClient: una ruta apagada no tiene jornada ni caja,
+    // asi que el credito quedaria fuera de toda cobranza.
+    await expect(
+      makeService(prisma).moveLoan('prestamo-1', 'ruta-b'),
+    ).rejects.toThrow('no está activa');
   });
 
   it('asignar un cliente a una ruta mueve todos sus créditos a esa ruta', async () => {

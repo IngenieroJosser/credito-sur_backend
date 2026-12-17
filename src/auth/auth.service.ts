@@ -106,7 +106,7 @@ export class AuthService {
     const [permisosEfectivos, asignaciones] = await Promise.all([
       permisosEfectivosDeUsuario(this.prisma, usuario.id),
       this.prisma.asignacionRolUsuario.findMany({
-        where: { usuarioId: usuario.id },
+        where: { usuarioId: usuario.id, rol: { eliminadoEn: null } },
         include: { rol: true },
       }),
     ]);

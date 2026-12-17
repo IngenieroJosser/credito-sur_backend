@@ -1086,11 +1086,45 @@ export class MoraService implements OnModuleInit {
    * Calcula el resumen de mora de un cliente específico
    * (días en mora, nivel, etiqueta) sin modificar nada en DB.
    */
-  async getResumenMoraCliente(clienteId: string) {
+  async getResumenMoraCliente(
+    clienteId: string,
+    actor?: { id?: string; rol?: string } | null,
+  ) {
     const { startDate: hoy } = getBogotaStartEndOfDay(new Date());
 
-    const cliente = await this.prisma.cliente.findUnique({
-      where: { id: clienteId },
+    /*
+     * El endpoint admite COBRADOR y SUPERVISOR y el clienteId va en la URL:
+     * sin este alcance cualquier cobrador leia la mora de cualquier cliente
+     * —deuda, dias vencidos, riesgo— con solo conocer el id. Es el mismo
+     * criterio con el que `clients.service` decide que clientes ve cada uno.
+     */
+    const rol = String(actor?.rol || '').toUpperCase();
+    const alcance: Prisma.ClienteWhereInput =
+      rol === 'COBRADOR' && actor?.id
+        ? {
+            asignacionesRuta: {
+              some: {
+                activa: true,
+                OR: [
+                  { cobradorId: actor.id },
+                  { ruta: { cobradorId: actor.id } },
+                ],
+              },
+            },
+          }
+        : rol === 'SUPERVISOR' && actor?.id
+          ? {
+              asignacionesRuta: {
+                some: {
+                  activa: true,
+                  ruta: { supervisorId: actor.id },
+                },
+              },
+            }
+          : {};
+
+    const cliente = await this.prisma.cliente.findFirst({
+      where: { id: clienteId, ...alcance },
       select: {
         id: true,
         nombres: true,

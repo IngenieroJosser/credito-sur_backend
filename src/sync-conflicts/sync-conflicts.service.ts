@@ -57,9 +57,12 @@ export class SyncConflictsService {
     let whereClause = {};
 
     if (user.rol === 'COORDINADOR') {
-      // Buscar todas las rutas que supervisa este usuario
+      // Las rutas que responde este coordinador. Antes buscaba por
+      // `supervisorId`, que en una ruta la lleva el SUPERVISOR, no el
+      // coordinador: la consulta nunca encontraba nada y el coordinador
+      // solo veía sus propios conflictos.
       const rutas = await this.prisma.ruta.findMany({
-        where: { supervisorId: user.id },
+        where: { coordinadorId: user.id },
         select: { cobradorId: true },
       });
       const cobradorIds = rutas.map((r) => r.cobradorId);
@@ -85,6 +88,32 @@ export class SyncConflictsService {
     });
   }
 
+  /**
+   * El coordinador solo ve (y resuelve) los conflictos de los cobradores de
+   * sus rutas, más los suyos. `findOne` ya lo comprobaba; `resolveConflict`
+   * no, así que por el PATCH se podía DESCARTAR la operación offline fallida
+   * de un cobrador ajeno — una pérdida de datos que el listado nunca muestra.
+   */
+  private async assertCoordinadorAlcanzaConflicto(
+    conflict: { creadoPorId: string | null },
+    user: { id?: string; rol?: string },
+  ) {
+    if (user.rol !== 'COORDINADOR') return;
+    const rutas = await this.prisma.ruta.findMany({
+      where: { coordinadorId: user.id },
+      select: { cobradorId: true },
+    });
+    const cobradorIds = rutas.map((r) => r.cobradorId);
+    if (
+      conflict.creadoPorId !== user.id &&
+      (!conflict.creadoPorId || !cobradorIds.includes(conflict.creadoPorId))
+    ) {
+      throw new UnauthorizedException(
+        'No tienes permisos para ver este conflicto',
+      );
+    }
+  }
+
   async findOne(id: string, user: { id?: string; rol?: string }) {
     const conflict = await this.prisma.syncConflict.findUnique({
       where: { id },
@@ -100,21 +129,7 @@ export class SyncConflictsService {
 
     if (!conflict) throw new BadRequestException('Conflicto no encontrado');
 
-    if (user.rol === 'COORDINADOR') {
-      const rutas = await this.prisma.ruta.findMany({
-        where: { supervisorId: user.id },
-        select: { cobradorId: true },
-      });
-      const cobradorIds = rutas.map((r) => r.cobradorId);
-      if (
-        conflict.creadoPorId !== user.id &&
-        (!conflict.creadoPorId || !cobradorIds.includes(conflict.creadoPorId))
-      ) {
-        throw new UnauthorizedException(
-          'No tienes permisos para ver este conflicto',
-        );
-      }
-    }
+    await this.assertCoordinadorAlcanzaConflicto(conflict, user);
 
     return conflict;
   }
@@ -131,6 +146,37 @@ export class SyncConflictsService {
     if (conflict.estadoResolucion !== 'PENDIENTE')
       throw new BadRequestException('El conflicto ya fue resuelto');
 
+    await this.assertCoordinadorAlcanzaConflicto(conflict, actor);
+
+    if (accion !== 'RESOLVER' && accion !== 'DESCARTAR') {
+      throw new BadRequestException(
+        `Acción de resolución inválida: "${String(accion)}". Use RESOLVER o DESCARTAR.`,
+      );
+    }
+
+    // Reclamo atomico ANTES de reprocesar: el chequeo de arriba es solo la vía
+    // rápida; dos resoluciones simultaneas del mismo PENDIENTE pasarían ambas
+    // y el replay aplicaría la operación offline dos veces (pago duplicado).
+    // RESOLVIENDO es un estado transitorio: si el proceso muere a mitad del
+    // replay queda marcado, y pasado 1 minuto otro intento puede retomarlo.
+    const haceUnMinuto = new Date(Date.now() - 60_000);
+    const reclamo = await this.prisma.syncConflict.updateMany({
+      where: {
+        id,
+        OR: [
+          { estadoResolucion: 'PENDIENTE' },
+          {
+            estadoResolucion: 'RESOLVIENDO',
+            actualizadoEn: { lt: haceUnMinuto },
+          },
+        ],
+      },
+      data: { estadoResolucion: 'RESOLVIENDO' },
+    });
+    if (reclamo.count !== 1) {
+      throw new BadRequestException('El conflicto ya fue resuelto');
+    }
+
     let success = false;
     // Tipado a mano: `= null` solo lo infiere como `null`, y hasta ahora se le
     // asignaba el mensaje del error porque venia de un `any`. Solo se rellena
@@ -139,17 +185,28 @@ export class SyncConflictsService {
     let extraError: string | null = null;
 
     if (accion === 'RESOLVER') {
-      const resultado = await this.reprocesarComoCreador(conflict);
-      success = resultado.success;
-      extraError = resultado.extraError;
-    } else {
-      success = true; // Descartado siempre es éxito en la operación lógica
-    }
-
-    if (accion === 'RESOLVER' && !success) {
-      throw new BadRequestException(
-        `No se pudo reprocesar automáticamente: ${extraError}`,
-      );
+      try {
+        const resultado = await this.reprocesarComoCreador(conflict);
+        success = resultado.success;
+        extraError = resultado.extraError;
+      } catch (err) {
+        // El replay ni siquiera arranco (p. ej. creador inactivo): se devuelve
+        // el conflicto a PENDIENTE para que se pueda reintentar o descartar.
+        await this.prisma.syncConflict.updateMany({
+          where: { id, estadoResolucion: 'RESOLVIENDO' },
+          data: { estadoResolucion: 'PENDIENTE' },
+        });
+        throw err;
+      }
+      if (!success) {
+        await this.prisma.syncConflict.updateMany({
+          where: { id, estadoResolucion: 'RESOLVIENDO' },
+          data: { estadoResolucion: 'PENDIENTE' },
+        });
+        throw new BadRequestException(
+          `No se pudo reprocesar automáticamente: ${extraError}`,
+        );
+      }
     }
 
     const resuelto = await this.prisma.syncConflict.update({

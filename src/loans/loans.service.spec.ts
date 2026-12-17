@@ -59,6 +59,12 @@ const mockLedger = {
   registrarAsiento: jest
     .fn()
     .mockResolvedValue({ id: 'journal-reverso-articulo' }),
+  registrarAjusteCartera: jest
+    .fn()
+    .mockResolvedValue({ id: 'journal-ajuste-cartera' }),
+  registrarAjusteVentaArticulo: jest
+    .fn()
+    .mockResolvedValue({ id: 'journal-ajuste-venta' }),
 };
 
 /**
@@ -128,6 +134,25 @@ function makeService(prisma: DobleDePrisma) {
             }),
           ),
       };
+    }
+    // La resincronización tras reprogramar lista las cuotas del crédito; un
+    // doble sin `findMany` devuelve lista vacía (sin vencidas).
+    if (prisma.cuota && !prisma.cuota.findMany) {
+      prisma.cuota.findMany = jest.fn().mockResolvedValue([]);
+    }
+    // Los bloqueos FOR UPDATE de la reprogramación son no-op en el doble, y la
+    // relectura de la cuota dentro de la transacción devuelve el mismo estado
+    // que el mock de `findUnique` (o PENDIENTE si no hay).
+    if (!prisma.$queryRaw) {
+      prisma.$queryRaw = jest.fn().mockResolvedValue([]);
+    }
+    if (prisma.cuota && !prisma.cuota.findUniqueOrThrow) {
+      const cuotaDoble = prisma.cuota;
+      cuotaDoble.findUniqueOrThrow = jest.fn().mockImplementation((args) =>
+        cuotaDoble.findUnique
+          ? cuotaDoble.findUnique(args)
+          : Promise.resolve({ estado: 'PENDIENTE' }),
+      );
     }
     if (!prisma.transaccion) {
       prisma.transaccion = {
@@ -2156,8 +2181,12 @@ describe('LoansService accounting impact for approved loans', () => {
           }),
         }),
       );
-      expect(prisma.prestamo.update.mock.calls[0][0].data).not.toHaveProperty(
-        'estado',
+      // El calendario nuevo se recalcula completo: con las cuotas futuras
+      // (el tiempo de la prueba está en junio y el plan arranca en agosto)
+      // el crédito ya no tiene vencidas y el estado se resincroniza a
+      // ACTIVO, igual que en la edición administrativa.
+      expect(prisma.prestamo.update.mock.calls[0][0].data.estado).toBe(
+        EstadoPrestamo.ACTIVO,
       );
     });
 
@@ -3432,6 +3461,7 @@ describe('LoansService archive accounting reversal', () => {
 
   it('revierte caja, cartera, ingreso, costo e inventario cuando se archiva un crédito de artículo', async () => {
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       asignacionRuta: {
         findFirst: jest.fn().mockResolvedValue(null),
         aggregate: jest.fn().mockResolvedValue({ _max: { ordenVisita: 0 } }),
@@ -3439,6 +3469,19 @@ describe('LoansService archive accounting reversal', () => {
       },
       prestamo: {
         update: jest.fn().mockResolvedValue({ id: 'prestamo-art-1' }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'prestamo-art-1',
+          numeroPrestamo: 'ART-1',
+          tipoPrestamo: 'ARTICULO',
+          estado: 'ACTIVO',
+          clienteId: 'cliente-1',
+          monto: 1900000,
+          saldoPendiente: 1900000,
+          cuotaInicial: 500000,
+          precioVentaArticulo: 2400000,
+          costoArticulo: 2000000,
+          cliente: { nombres: 'Adrian', apellidos: 'Murillo' },
+        }),
       },
       aprobacion: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -3666,6 +3709,7 @@ describe('LoansService archive accounting reversal', () => {
 
   it('restaura el impacto contable de un crédito de artículo restaurado', async () => {
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       asignacionRuta: {
         findFirst: jest.fn().mockResolvedValue(null),
         aggregate: jest.fn().mockResolvedValue({ _max: { ordenVisita: 0 } }),
@@ -3676,6 +3720,10 @@ describe('LoansService archive accounting reversal', () => {
           id: 'prestamo-art-restaurar',
           estado: 'ACTIVO',
           eliminadoEn: null,
+        }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'prestamo-art-restaurar',
+          eliminadoEn: new Date('2026-05-09T12:00:00-05:00'),
         }),
       },
       journalEntry: {
@@ -3822,11 +3870,16 @@ describe('LoansService archive accounting reversal', () => {
       _count: { detallesPago: 0 },
     };
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       prestamo: {
         update: jest.fn().mockImplementation(({ data }: ArgsDePrismaEnMock) => ({
           id: 'prestamo-efectivo',
           ...data,
         })),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'prestamo-efectivo',
+          eliminadoEn: new Date('2026-05-09T12:00:00-05:00'),
+        }),
       },
       journalEntry: {
         findFirst: jest
@@ -4584,7 +4637,14 @@ describe('La reprogramacion del modal deja el rastro para revertir', () => {
           fechaVencimiento: FECHA_ORIGINAL,
           estado: 'PENDIENTE',
         }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'cuota-1',
+          fechaVencimiento: FECHA_ORIGINAL,
+          estado: 'PENDIENTE',
+        }),
+        findMany: jest.fn().mockResolvedValue([]),
       },
+      $queryRaw: jest.fn().mockResolvedValue([]),
       aprobacion: {
         create: jest.fn().mockResolvedValue({ id: 'aprobacion-1' }),
         findFirst: jest.fn().mockResolvedValue(null),
