@@ -5180,6 +5180,9 @@ export class LoansService implements OnModuleInit {
 
           let asignacionRutaTxId: string | null = null;
           let rutaIdDelCredito: string | null = null;
+          // La ruta del payload ya validada (existe, activa y del actor).
+          // `data.rutaId` crudo no sirve: puede ser un id que no existe.
+          let rutaPedidaValida: string | null = null;
           /*
            * El credito entra a la ruta aunque NO empiece hoy.
            *
@@ -5235,9 +5238,50 @@ export class LoansService implements OnModuleInit {
                     eliminadoEn: null,
                     activa: true,
                   },
-                  select: { id: true, cobradorId: true },
+                  select: {
+                    id: true,
+                    cobradorId: true,
+                    supervisorId: true,
+                    coordinadorId: true,
+                  },
                 })
               : null;
+            rutaPedidaValida = rutaPedida?.id || null;
+
+            /*
+             * La ruta del payload no puede ser ajena. Sin esta guarda un
+             * cobrador, supervisor o coordinador creaba el credito en la ruta
+             * de otro Y le movia el cliente en la visita (la asignacion se
+             * crea sola mas abajo), saltandose el ambito que si exigen
+             * assignClient/moveClient. Mismo criterio que la lectura:
+             * cobrador = su ruta o una donde tenga asignacion activa,
+             * supervisor = las que supervisa, coordinador = las que coordina.
+             */
+            if (rutaPedida) {
+              const rolCreador = String(creador.rol || '').toUpperCase();
+              let alcanzaRuta = true;
+              if (rolCreador === RolUsuario.COORDINADOR) {
+                alcanzaRuta = rutaPedida.coordinadorId === creador.id;
+              } else if (rolCreador === RolUsuario.SUPERVISOR) {
+                alcanzaRuta = rutaPedida.supervisorId === creador.id;
+              } else if (rolCreador === RolUsuario.COBRADOR) {
+                alcanzaRuta =
+                  rutaPedida.cobradorId === creador.id ||
+                  !!(await tx.asignacionRuta.findFirst({
+                    where: {
+                      rutaId: rutaPedida.id,
+                      cobradorId: creador.id,
+                      activa: true,
+                    },
+                    select: { id: true },
+                  }));
+              }
+              if (!alcanzaRuta) {
+                throw new ForbiddenException(
+                  'No tienes permiso para asignar créditos a una ruta que no te pertenece.',
+                );
+              }
+            }
 
             const rutaIdAsignar =
               rutaPedida?.id ||
@@ -5305,7 +5349,7 @@ export class LoansService implements OnModuleInit {
           if (!data.esContado) {
             const rutaFinal =
               rutaIdDelCredito ||
-              String(data?.rutaId || '').trim() ||
+              rutaPedidaValida ||
               cliente.asignacionesRuta?.find(
                 (a) => a?.activa && a?.ruta?.activa && !a?.ruta?.eliminadoEn,
               )?.rutaId ||

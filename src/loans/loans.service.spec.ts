@@ -542,6 +542,16 @@ describe('LoansService accounting impact for approved loans', () => {
 
   it('crea el credito cuando la ruta viene en la peticion, aunque el cliente no la tenga', async () => {
     const prisma = buildCreateLoanPrismaMock(RolUsuario.ADMIN);
+    // La ruta del payload tiene que existir y estar activa: el servicio la
+    // valida antes de asignarla (rutaPedida), ya no confia en el id crudo.
+    prisma.ruta = {
+      findFirst: jest.fn().mockResolvedValue({
+        id: 'ruta-1',
+        cobradorId: 'cobrador-1',
+        supervisorId: null,
+        coordinadorId: null,
+      }),
+    };
     prisma.cliente.findUnique = jest.fn().mockResolvedValue({
       id: 'cliente-1',
       nombres: 'Cliente',
@@ -568,6 +578,49 @@ describe('LoansService accounting impact for approved loans', () => {
         creadoPorId: 'admin-1',
       }),
     ).resolves.toEqual(expect.objectContaining({ id: 'prestamo-fecha-1' }));
+  });
+
+  it('rechaza que un cobrador asigne el credito a la ruta de otro', async () => {
+    const prisma = buildCreateLoanPrismaMock(RolUsuario.COBRADOR);
+    prisma.ruta = {
+      findFirst: jest.fn().mockResolvedValue({
+        id: 'ruta-ajena',
+        cobradorId: 'otro-cobrador',
+        supervisorId: 'sup-1',
+        coordinadorId: 'coord-1',
+      }),
+    };
+    prisma.cliente.findUnique = jest.fn().mockResolvedValue({
+      id: 'cliente-1',
+      nombres: 'Cliente',
+      apellidos: 'Ajeno',
+      dni: '111111111',
+      telefono: '3112394628',
+      enListaNegra: false,
+      asignacionesRuta: [],
+    });
+
+    await expect(
+      makeService(prisma).createLoan({
+        clienteId: 'cliente-1',
+        rutaId: 'ruta-ajena',
+        tipoPrestamo: TipoPrestamoDto.EFECTIVO,
+        monto: 100000,
+        tasaInteres: 10,
+        tasaInteresMora: 2,
+        plazoMeses: 1,
+        cantidadCuotas: 12,
+        frecuenciaPago: FrecuenciaPago.DIARIO,
+        fechaInicio: '2026-06-12',
+        fechaPrimerCobro: '2026-06-13',
+        creadoPorId: 'cobrador-1',
+      }),
+    ).rejects.toThrow(/no te pertenece/i);
+    // La fila del prestamo se crea antes dentro de la misma transaccion: lo
+    // que no debe pasar es que llegue a la aprobacion ni a la asignacion de
+    // ruta (en Postgres real el throw revierte todo; el doble no revierte).
+    expect(prisma.aprobacion.create).not.toHaveBeenCalled();
+    expect(prisma.asignacionRuta.create).not.toHaveBeenCalled();
   });
 
   it('permite a SUPER_ADMINISTRADOR crear crédito con fecha antigua', async () => {
