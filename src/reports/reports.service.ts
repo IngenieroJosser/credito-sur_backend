@@ -602,9 +602,11 @@ export class ReportsService {
   async generarReporteMora(
     filtros: PrestamosMoraFiltrosDto,
     formato: 'excel' | 'pdf',
+    actor?: { id?: string; rol?: RolUsuario } | null,
   ): Promise<{ data: Buffer; contentType: string; filename: string }> {
-    // 1. Solo consulta de BD
-    const data = await this.obtenerPrestamosEnMora(filtros, 1, 10000);
+    // 1. Solo consulta de BD. El actor viaja al listado: exportar no puede
+    // ser la puerta trasera del filtro por ruta que el GET ya aplica.
+    const data = await this.obtenerPrestamosEnMora(filtros, 1, 10000, actor);
     const prestamos = data.prestamos;
     const fecha = getBogotaDayKey(new Date());
 
@@ -967,8 +969,9 @@ export class ReportsService {
   async exportarCuentasVencidas(
     formato: 'excel' | 'pdf',
     filtros: CuentasVencidasFiltrosDto,
+    actor?: { id?: string; rol?: RolUsuario } | null,
   ): Promise<{ data: Buffer; contentType: string; filename: string }> {
-    const data = await this.obtenerCuentasVencidas(filtros, 1, 10000);
+    const data = await this.obtenerCuentasVencidas(filtros, 1, 10000, actor);
     const cuentas = data.cuentas;
     const fecha = getBogotaDayKey(new Date());
 

@@ -262,6 +262,7 @@ export class PaymentsController {
     @Query('search', new DefaultValuePipe('')) search: string,
     @Query('metodoPago', new DefaultValuePipe('')) metodoPago: string,
     @Res() res: Response,
+    @Request() req: RequestConUsuario,
   ) {
     const result = await this.paymentsService.exportPayments(
       {
@@ -273,6 +274,7 @@ export class PaymentsController {
         metodoPago: metodoPago || undefined,
       },
       format,
+      req?.user,
     );
     res.setHeader('Content-Type', result.contentType);
     res.setHeader(

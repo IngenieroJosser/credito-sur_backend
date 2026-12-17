@@ -17,6 +17,7 @@ import { AuditService } from '../audit/audit.service';
 import { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
 import { CloudinaryService } from '../upload/cloudinary.service';
 import { LedgerService } from '../accounting/ledger.service';
+import { AccountingService } from '../accounting/accounting.service';
 import { MoraService } from '../loans/mora.service';
 import {
   BadRequestException,
@@ -290,6 +291,20 @@ describe('PaymentsService', () => {
         { provide: CloudinaryService, useValue: { subirArchivo: jest.fn() } },
         { provide: LedgerService, useValue: mockLedgerService },
         { provide: MoraService, useValue: mockMoraService },
+        {
+          provide: AccountingService,
+          useValue: {
+            asegurarCajaSupervisor: jest.fn(async () => ({
+              id: 'caja-supervisor-1',
+              codigo: 'CAJA-SUP-TEST',
+              nombre: 'Caja Supervisor',
+              saldoActual: 0,
+              rutaId: null,
+              responsableId: 'supervisor-1',
+              tipo: 'RUTA',
+            })),
+          },
+        },
       ],
     }).compile();
 
@@ -505,6 +520,7 @@ describe('PaymentsService', () => {
     }
     const esDomingo = (fecha: Date) =>
       new PagosParaPrueba(
+        dependenciaSinUsar(),
         dependenciaSinUsar(),
         dependenciaSinUsar(),
         dependenciaSinUsar(),

@@ -62,6 +62,12 @@ describeConBaseAislada(
       pushFalso,
       metricasFalsas,
     );
+    const contabilidad = new AccountingService(
+      db as unknown as PrismaService,
+      notificacionesFalsas,
+      gatewayFalso,
+      ledger,
+    );
     const pagos = new PaymentsService(
       db as unknown as PrismaService,
       notificacionesFalsas,
@@ -70,6 +76,7 @@ describeConBaseAislada(
       cloudinaryFalso,
       ledger,
       mora,
+      contabilidad,
     );
     const aprobaciones = new ApprovalsService(
       db as unknown as PrismaService,
@@ -84,12 +91,6 @@ describeConBaseAislada(
       pushFalso,
       gatewayFalso,
       configFalsa,
-      ledger,
-    );
-    const contabilidad = new AccountingService(
-      db as unknown as PrismaService,
-      notificacionesFalsas,
-      gatewayFalso,
       ledger,
     );
 

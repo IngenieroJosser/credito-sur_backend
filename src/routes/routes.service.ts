@@ -286,6 +286,7 @@ export class RoutesService {
 
   async getRutaActivadaHoy(rutaId: string, actor?: RouteActor) {
     await this.assertCollectorOwnRoute(rutaId, actor);
+    await this.assertSupervisorOwnRoute(rutaId, actor);
 
     const ruta = await this.prisma.ruta.findFirst({
       where: { id: rutaId, eliminadoEn: null },
@@ -376,6 +377,11 @@ export class RoutesService {
     if (!userId) {
       throw new BadRequestException('Usuario inválido');
     }
+
+    // Sin esto un supervisor activaba la jornada de CUALQUIER ruta con solo
+    // cambiar el id en la URL: mover jornadas ABIERTA a PENDIENTE_CIERRE y
+    // abrir la suya no es un permiso que tenga sobre rutas ajenas.
+    await this.assertSupervisorOwnRoute(rutaId, actor);
 
     if (this.isDomingoBogota()) {
       throw new BadRequestException(
@@ -2983,6 +2989,10 @@ export class RoutesService {
 
       if (!rutaDestino)
         throw new NotFoundException('Ruta destino no encontrada');
+      // La misma regla que moveClient: una ruta apagada no tiene jornada ni
+      // caja, asi que el credito quedaria fuera de toda cobranza.
+      if (!rutaDestino.activa)
+        throw new BadRequestException('La ruta destino no está activa.');
 
       await this.prisma.$transaction(async (tx) => {
         // Se mueve ESTE credito, no el cliente entero: sus demas creditos se
@@ -3043,7 +3053,17 @@ export class RoutesService {
 
       return { message: 'Crédito asignado a la nueva ruta correctamente' };
     } catch (error) {
-      if (error instanceof ForbiddenException) throw error;
+      // Las validaciones de negocio (prestamo/ruta no existen, destino
+      // inactiva, permisos) son 4xx con su motivo, no un 500 generico: sin
+      // esto el cliente leia «Error al mover el credito» para cualquier
+      // rechazo.
+      if (
+        error instanceof ForbiddenException ||
+        error instanceof BadRequestException ||
+        error instanceof NotFoundException ||
+        error instanceof ConflictException
+      )
+        throw error;
       this.fallaInesperada(
         `moveLoan(prestamoId=${prestamoId}, toRutaId=${toRutaId})`,
         'Error al mover el crédito',
@@ -3287,6 +3307,7 @@ export class RoutesService {
 
     try {
       await this.assertCollectorOwnRoute(rutaId, actor);
+      await this.assertSupervisorOwnRoute(rutaId, actor);
 
       // Verificar que la ruta existe
 
@@ -3361,6 +3382,7 @@ export class RoutesService {
     actor?: RouteActor,
   ): Promise<Buffer> {
     await this.assertCollectorOwnRoute(rutaId, actor);
+    await this.assertSupervisorOwnRoute(rutaId, actor);
     return construirExportacionDeRuta(this.prisma, rutaId, formato);
   }
 
@@ -3396,6 +3418,13 @@ export class RoutesService {
         );
       }
       where.cobradorId = actor.id;
+    } else if (
+      String(actor?.rol || '').toUpperCase() === RolUsuario.SUPERVISOR &&
+      actor?.id
+    ) {
+      // Sin este filtro el supervisor leia el historial de visitas de
+      // cualquier cliente con solo conocer su id.
+      where.ruta = { supervisorId: actor.id };
     }
 
     const registros = await this.prisma.registroVisita.findMany({
@@ -3490,6 +3519,7 @@ export class RoutesService {
     origenGestion?: string,
   ) {
     await this.assertCollectorOwnRoute(rutaId, actor);
+    await this.assertSupervisorOwnRoute(rutaId, actor);
 
     const fechaKey = this.parseFechaOperativaBogotaKey(fechaOperativa);
 
@@ -4098,6 +4128,7 @@ export class RoutesService {
    */
   async getCierrePendienteRutaPublic(rutaId: string, actor?: RouteActor) {
     await this.assertCollectorOwnRoute(rutaId, actor);
+    await this.assertSupervisorOwnRoute(rutaId, actor);
     return this.getCierrePendienteRuta(rutaId, actor?.id);
   }
 
@@ -4539,6 +4570,7 @@ export class RoutesService {
 
   async getCierrePendienteDetalle(rutaId: string, actor?: RouteActor) {
     await this.assertCollectorOwnRoute(rutaId, actor);
+    await this.assertSupervisorOwnRoute(rutaId, actor);
 
     const jornadasPendientes = await this.getCierresPendientesRuta(
       rutaId,

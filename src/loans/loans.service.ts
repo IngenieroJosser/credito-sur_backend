@@ -353,6 +353,40 @@ export class LoansService implements OnModuleInit {
     return {};
   }
 
+  /**
+   * Escritura: un COORDINADOR solo opera créditos de las rutas que coordina
+   * (`ruta.coordinadorId`), la misma frontera que approvals y sync-conflicts.
+   *
+   * La lectura lo deja ver todo (`alcanceLecturaCreditos` devuelve `{}`), pero
+   * editar el plan, dar de baja, aprobar o rechazar mueve plata: un
+   * coordinador no puede hacerlo sobre rutas de otro coordinador ni sobre
+   * créditos sin ruta — esos quedan para la oficina. Los endpoints admiten su
+   * rol y sin esta guarda operaban sobre toda la cartera.
+   */
+  private async assertCoordinadorAlcanzaPrestamo(
+    prestamo: { rutaId?: string | null },
+    actorId: string | undefined,
+    actorRol?: string | null,
+  ) {
+    if (String(actorRol || '').toUpperCase() !== RolUsuario.COORDINADOR)
+      return;
+    const ruta = prestamo.rutaId
+      ? await this.prisma.ruta.findFirst({
+          where: {
+            id: prestamo.rutaId,
+            coordinadorId: actorId || '__NO_ACTOR_ID__',
+            eliminadoEn: null,
+          },
+          select: { id: true },
+        })
+      : null;
+    if (!ruta?.id) {
+      throw new ForbiddenException(
+        'No tienes permiso para operar sobre este crédito: no pertenece a una ruta que coordinas.',
+      );
+    }
+  }
+
   private trunc2(n: number): number {
     if (!Number.isFinite(n)) return 0;
     return Math.trunc(n * 100) / 100;
@@ -2725,7 +2759,7 @@ export class LoansService implements OnModuleInit {
     }
   }
 
-  async deleteLoan(id: string, userId: string) {
+  async deleteLoan(id: string, userId: string, actorRol?: RolUsuario) {
     try {
       // Verificar si el préstamo existe
       const prestamo = await this.prisma.prestamo.findFirst({
@@ -2738,6 +2772,8 @@ export class LoansService implements OnModuleInit {
       if (!prestamo) {
         throw new NotFoundException('Préstamo no encontrado');
       }
+
+      await this.assertCoordinadorAlcanzaPrestamo(prestamo, userId, actorRol);
 
       // Las dos escrituras van juntas: archivar el credito y cerrar su
       // aprobacion pendiente son el mismo hecho. Si la segunda fallaba, el
@@ -3032,6 +3068,11 @@ export class LoansService implements OnModuleInit {
       if (!prestamo) {
         throw new NotFoundException('Préstamo no encontrado');
       }
+      await this.assertCoordinadorAlcanzaPrestamo(
+        prestamo,
+        userId,
+        rol,
+      );
       if (prestamo.soloPruebaHistorica) {
         throw new BadRequestException(
           'Revise los créditos de prueba desde el expediente histórico.',
@@ -4000,7 +4041,11 @@ export class LoansService implements OnModuleInit {
     }
   }
 
-  async approveLoan(id: string, aprobadoPorId: string) {
+  async approveLoan(
+    id: string,
+    aprobadoPorId: string,
+    actorRol?: RolUsuario,
+  ) {
     try {
       const prestamo = await this.prisma.prestamo.findUnique({
         where: { id },
@@ -4009,6 +4054,12 @@ export class LoansService implements OnModuleInit {
       if (!prestamo) {
         throw new NotFoundException('Préstamo no encontrado');
       }
+
+      await this.assertCoordinadorAlcanzaPrestamo(
+        prestamo,
+        aprobadoPorId,
+        actorRol,
+      );
 
       if (prestamo.estado !== EstadoPrestamo.PENDIENTE_APROBACION) {
         // Este es el caso de todos los días: dos personas aprueban el mismo
@@ -4020,6 +4071,27 @@ export class LoansService implements OnModuleInit {
         // recibían 500 en esta misma ruta.
         throw new BadRequestException(
           `El préstamo no está pendiente de aprobación (está en ${prestamo.estado}).`,
+        );
+      }
+
+      /*
+       * Reclamo atomico por `version`: el chequeo de arriba es solo lectura y
+       * dos aprobaciones simultaneas del mismo PENDIENTE_APROBACION pasaban
+       * las dos, activando el credito y corriendo el reagendado dos veces.
+       * El primer updateMany incrementa la version; el segundo ya no encuentra
+       * la fila con la version leida y cae aqui.
+       */
+      const reclamo = await this.prisma.prestamo.updateMany({
+        where: {
+          id,
+          estado: EstadoPrestamo.PENDIENTE_APROBACION,
+          version: prestamo.version,
+        },
+        data: { version: { increment: 1 } },
+      });
+      if (reclamo.count !== 1) {
+        throw new BadRequestException(
+          'El préstamo ya fue procesado por otra solicitud.',
         );
       }
 
@@ -4219,7 +4291,12 @@ export class LoansService implements OnModuleInit {
     }
   }
 
-  async rejectLoan(id: string, rechazadoPorId: string, motivo?: string) {
+  async rejectLoan(
+    id: string,
+    rechazadoPorId: string,
+    motivo?: string,
+    actorRol?: RolUsuario,
+  ) {
     try {
       const prestamo = await this.prisma.prestamo.findUnique({
         where: { id },
@@ -4229,13 +4306,38 @@ export class LoansService implements OnModuleInit {
         throw new NotFoundException('Préstamo no encontrado');
       }
 
+      await this.assertCoordinadorAlcanzaPrestamo(
+        prestamo,
+        rechazadoPorId,
+        actorRol,
+      );
+
+      /*
+       * Solo se rechaza lo que está esperando aprobación. Sin este chequeo el
+       * endpoint marcaba `estadoAprobacion = RECHAZADO` sobre un préstamo ya
+       * ACTIVO —y el proceso de mora filtra por `estadoAprobacion: APROBADO`,
+       * así que ese crédito salía del cálculo de vencidos en silencio.
+       */
+      if (prestamo.estado !== EstadoPrestamo.PENDIENTE_APROBACION) {
+        throw new BadRequestException(
+          `El préstamo no está pendiente de aprobación (está en ${prestamo.estado}).`,
+        );
+      }
+
       // Rechazar el credito y cerrar su solicitud son el mismo hecho: si la
       // segunda escritura fallaba, el credito quedaba RECHAZADO con su
       // aprobacion todavia PENDIENTE en revisiones, y aprobarla lo ponia ACTIVO
       // —`confirmarPrestamoProvisional` no mira el `estadoAprobacion`—.
       const prestamoRechazado = await this.prisma.$transaction(async (tx) => {
         const rechazado = await tx.prestamo.update({
-          where: { id },
+          where: {
+            id,
+            // El estado va en el where: si una aprobacion o un archivado se
+            // colo entre la lectura y esta transaccion, el update no encuentra
+            // fila en vez de marcar RECHAZADO un prestamo que ya no es
+            // PENDIENTE_APROBACION.
+            estado: EstadoPrestamo.PENDIENTE_APROBACION,
+          },
           data: {
             estadoAprobacion: EstadoAprobacion.RECHAZADO,
             aprobadoPorId: rechazadoPorId,
@@ -5720,15 +5822,52 @@ export class LoansService implements OnModuleInit {
    */
   async archiveLoan(
     prestamoId: string,
-    data: { motivo: string; notas?: string; archivarPorId: string },
+    data: {
+      motivo: string;
+      notas?: string;
+      archivarPorId: string;
+      actorRol?: string;
+    },
   ) {
     const prestamo = await this.prisma.prestamo.findUnique({
       where: { id: prestamoId },
-      include: { cliente: true },
+      include: {
+        cliente: true,
+        ruta: {
+          select: { supervisorId: true, cobradorId: true, coordinadorId: true },
+        },
+      },
     });
 
     if (!prestamo) {
       throw new NotFoundException('Préstamo no encontrado');
+    }
+
+    /*
+     * El endpoint admite SUPERVISOR y hasta aqui no se comprobaba de quien
+     * era la ruta: cambiando el id en la URL podia dar de baja como PERDIDA
+     * —castigo de cartera y cliente a lista negra— un credito de una ruta
+     * que no supervisa. La lectura ya esta acotada por
+     * `alcanceLecturaCreditos`; la escritura necesita la misma frontera.
+     * El COORDINADOR tampoco estaba acotado: la misma baja sobre rutas de
+     * otro coordinador.
+     */
+    const rolActor = String(data.actorRol || '').toUpperCase();
+    if (
+      rolActor === RolUsuario.SUPERVISOR &&
+      prestamo.ruta?.supervisorId !== data.archivarPorId
+    ) {
+      throw new ForbiddenException(
+        'No tienes permiso para archivar créditos de esta ruta.',
+      );
+    }
+    if (
+      rolActor === RolUsuario.COORDINADOR &&
+      prestamo.ruta?.coordinadorId !== data.archivarPorId
+    ) {
+      throw new ForbiddenException(
+        'No tienes permiso para archivar créditos de esta ruta.',
+      );
     }
 
     if (prestamo.estado === 'PERDIDA') {
@@ -6050,6 +6189,7 @@ export class LoansService implements OnModuleInit {
     origenGestion?: 'CIERRE_PENDIENTE';
     idempotencyKey?: string;
     solicitadoPorId: string;
+    actorRol?: string;
   }) {
     const idempotencyKey = this.normalizeIdempotencyKey(data.idempotencyKey);
     if (idempotencyKey) {
@@ -6079,6 +6219,23 @@ export class LoansService implements OnModuleInit {
       },
     });
     if (!prestamo) throw new NotFoundException('Préstamo no encontrado');
+
+    /*
+     * La reprogramación se aplica en el acto (la aprobación es para poder
+     * revertirla), así que el perímetro tiene que ser el mismo que el de la
+     * lectura: un cobrador o supervisor solo toca créditos de SUS rutas.
+     * Antes el endpoint recibía solo `solicitadoPorId` y cualquier cobrador
+     * movía cuotas de la ruta de otro.
+     */
+    const permitidos = await this.prestamosBajoJurisdiccion(
+      [prestamo.id],
+      { id: data.solicitadoPorId, rol: data.actorRol as RolUsuario },
+    );
+    if (permitidos !== null && !permitidos.has(prestamo.id)) {
+      throw new ForbiddenException(
+        'No tienes permiso para reprogramar cuotas de este crédito.',
+      );
+    }
 
     const cuota = prestamo.cuotas[0];
     if (!cuota) throw new NotFoundException('Cuota no encontrada');

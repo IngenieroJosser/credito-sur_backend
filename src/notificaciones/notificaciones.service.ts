@@ -691,18 +691,62 @@ export class NotificacionesService {
   }
 
   async findAll(userId: string) {
-    const notificaciones = await this.prisma.notificacion.findMany({
-      where: { usuarioId: userId, archivar: false },
-      orderBy: { creadoEn: 'desc' },
-      take: 50,
-    });
+    const [notificaciones, alertasActivas, notifsAlertasActivas] =
+      await Promise.all([
+        this.prisma.notificacion.findMany({
+          where: { usuarioId: userId, archivar: false },
+          orderBy: { creadoEn: 'desc' },
+          take: 50,
+        }),
+        // Los ids de las alertas "cliente no ubicado" que siguen ACTIVA: su
+        // notificacion se fija arriba de la lista mientras el caso siga abierto,
+        // aunque lleguen notificaciones mas nuevas.
+        this.prisma.alertaCliente.findMany({
+          where: { estado: 'ACTIVA' },
+          select: { id: true },
+        }),
+        // Aparte del `take: 50`: una alerta activa vieja no puede quedar fuera
+        // del listado solo porque haya notificaciones mas nuevas.
+        this.prisma.notificacion.findMany({
+          where: {
+            usuarioId: userId,
+            archivar: false,
+            tipo: 'ALERTA_CLIENTE_NO_UBICADO',
+          },
+          orderBy: { creadoEn: 'desc' },
+        }),
+      ]);
+    const idsAlertasActivas = new Set(alertasActivas.map((a) => a.id));
+    const idsYaEnPagina = new Set(notificaciones.map((n) => n.id));
+
+    // Une la pagina normal con las notificaciones de alerta activa que hayan
+    // quedado fuera del `take: 50`, sin duplicar.
+    const filas = [
+      ...notificaciones,
+      ...notifsAlertasActivas.filter(
+        (n) =>
+          n.entidadId &&
+          idsAlertasActivas.has(n.entidadId) &&
+          !idsYaEnPagina.has(n.id),
+      ),
+    ];
+
+    // La particion va sobre las filas CRUDAS (que si tienen `tipo` y
+    // `entidadId`): `enrichNotificationForUi` devuelve un tipo mas estrecho.
+    const esAlertaActiva = (n: (typeof filas)[number]) =>
+      n.tipo === 'ALERTA_CLIENTE_NO_UBICADO' &&
+      !!n.entidadId &&
+      idsAlertasActivas.has(n.entidadId);
+
+    const ordenadas = [
+      ...filas.filter(esAlertaActiva),
+      ...filas.filter((n) => !esAlertaActiva(n)),
+    ];
 
     // Enriquecer notificaciones usando la función reutilizable
-    const enriquecidas = await Promise.all(
-      notificaciones.map((notif) => this.enrichNotificationForUi(notif)),
+    return Promise.all(
+      ordenadas.map((notif) => this.enrichNotificationForUi(notif)),
     );
-
-    return enriquecidas;
   }
 
   async markAsRead(id: string, usuarioId?: string) {

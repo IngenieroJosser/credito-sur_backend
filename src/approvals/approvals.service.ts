@@ -176,6 +176,88 @@ export class ApprovalsService {
     private readonly ledgerService: LedgerService,
   ) {}
 
+  /**
+   * La ruta a la que pertenece una solicitud de aprobación, o null si no se
+   * puede resolver (por ejemplo NUEVO_CLIENTE, que aún no tiene crédito).
+   *
+   * El orden replica cómo se crea cada tipo: GASTO / BASE / TRANSFERENCIA
+   * llevan `datosSolicitud.rutaId`; PRORROGA, REPROGRAMACION, BAJA y
+   * NUEVO_PRESTAMO se anclan al préstamo (`datosSolicitud.prestamoId` o
+   * `referenciaId` cuando la tabla es la de préstamos).
+   */
+  private async rutaIdDeAprobacion(
+    db: PrismaService | TransaccionPrisma,
+    aprobacion: {
+      datosSolicitud: Prisma.JsonValue;
+      referenciaId: string;
+      tablaReferencia: string;
+    },
+  ): Promise<string | null> {
+    const datos = objetoDeJson(aprobacion.datosSolicitud);
+    const rutaIdDatos =
+      typeof datos?.rutaId === 'string' ? datos.rutaId.trim() : '';
+    if (rutaIdDatos) return rutaIdDatos;
+
+    const prestamoId =
+      typeof datos?.prestamoId === 'string' && datos.prestamoId.trim()
+        ? datos.prestamoId.trim()
+        : /prestamo/i.test(String(aprobacion.tablaReferencia || ''))
+          ? aprobacion.referenciaId
+          : null;
+    if (!prestamoId) return null;
+
+    const prestamo = await db.prestamo.findUnique({
+      where: { id: prestamoId },
+      select: { rutaId: true },
+    });
+    return prestamo?.rutaId ?? null;
+  }
+
+  /**
+   * Un SUPERVISOR solo resuelve solicitudes de las rutas que supervisa y un
+   * COORDINADOR solo las de las rutas que coordina — la misma frontera que
+   * `alcanceLecturaCreditos` aplica a los créditos y que `loans` aplica a la
+   * escritura. Sin ella el módulo de revisiones le mostraba y le dejaba
+   * aprobar gastos, transferencias, créditos y bajas de rutas ajenas: un
+   * coordinador podia activar un NUEVO_PRESTAMO de otra coordinadora.
+   */
+  private async assertActorPuedeResolverAprobacion(
+    aprobacion: {
+      datosSolicitud: Prisma.JsonValue;
+      referenciaId: string;
+      tablaReferencia: string;
+    },
+    actor?: { id?: string; rol?: string } | null,
+    db: PrismaService | TransaccionPrisma = this.prisma,
+  ) {
+    const rol = String(actor?.rol || '').toUpperCase();
+    const filtroRuta =
+      rol === RolUsuario.SUPERVISOR
+        ? { supervisorId: actor?.id }
+        : rol === RolUsuario.COORDINADOR
+          ? { coordinadorId: actor?.id }
+          : null;
+    if (!filtroRuta || !actor?.id) return;
+
+    const rutaId = await this.rutaIdDeAprobacion(db, aprobacion);
+    const ruta = rutaId
+      ? await db.ruta.findFirst({
+          where: {
+            id: rutaId,
+            ...filtroRuta,
+            eliminadoEn: null,
+          },
+          select: { id: true },
+        })
+      : null;
+
+    if (!ruta?.id) {
+      throw new ForbiddenException(
+        'No tienes permiso para resolver esta solicitud: no pertenece a una ruta bajo tu cargo.',
+      );
+    }
+  }
+
   private async ensureCajaBanco(tx: TransaccionPrisma) {
     const existing = await tx.caja.findUnique({
       where: { codigo: 'CAJA-BANCO' },
@@ -395,7 +477,10 @@ export class ApprovalsService {
     };
   }
 
-  async getApprovalContext(aprobacionId: string) {
+  async getApprovalContext(
+    aprobacionId: string,
+    actor?: { id?: string; rol?: string } | null,
+  ) {
     const approval = await this.prisma.aprobacion.findUnique({
       where: { id: aprobacionId },
       ...aprobacionConSolicitante,
@@ -404,6 +489,8 @@ export class ApprovalsService {
     if (!approval) {
       throw new NotFoundException('Aprobación no encontrada');
     }
+
+    await this.assertActorPuedeResolverAprobacion(approval, actor);
 
     const datosSolicitud = this.parseJsonObject(approval.datosSolicitud);
     // `textoDeJson` en vez de `String(...)`: si la columna Json trae un objeto donde se
@@ -1681,6 +1768,7 @@ export class ApprovalsService {
     aprobadoPorId?: string,
     notas?: string,
     editedData?: Record<string, unknown>,
+    actorRol?: string,
   ) {
     const approval = await this.prisma.aprobacion.findUnique({
       where: { id },
@@ -1689,6 +1777,11 @@ export class ApprovalsService {
     if (!approval) {
       throw new NotFoundException('Aprobación no encontrada');
     }
+
+    await this.assertActorPuedeResolverAprobacion(approval, {
+      id: aprobadoPorId,
+      rol: actorRol,
+    });
 
     // Segregación de funciones: nadie aprueba su propia solicitud (cuatro
     // ojos). El SUPER_ADMINISTRADOR queda como escape para no bloquear una
@@ -2460,7 +2553,10 @@ export class ApprovalsService {
    * Obtener todas las aprobaciones pendientes agrupadas por tipo.
    * Incluye datos del solicitante y montos para el módulo de Revisiones.
    */
-  async getPendingApprovals(tipo?: TipoAprobacion) {
+  async getPendingApprovals(
+    tipo?: TipoAprobacion,
+    actor?: { id?: string; rol?: string } | null,
+  ) {
     await this.reconcilePendingLoansWithoutApproval();
 
     const where: Prisma.AprobacionWhereInput = {
@@ -2481,10 +2577,80 @@ export class ApprovalsService {
       orderBy: { creadoEn: 'desc' },
     });
 
+    /*
+     * El supervisor solo resuelve lo de SUS rutas y el coordinador solo lo de
+     * las rutas que coordina. El filtro se hace en lote: primero se recogen
+     * las rutas propias y los préstamos referenciados, luego una sola
+     * consulta de rutas del actor y una de préstamos, y cada solicitud queda
+     * si su ruta resuelta es suya. Las que no se pueden amarrar a una ruta
+     * (NUEVO_CLIENTE) no las ve: no hay forma de comprobar a quién
+     * pertenecen y quedan para oficina.
+     */
+    const rolActor = String(actor?.rol || '').toUpperCase();
+    const esRolAcotado =
+      rolActor === RolUsuario.SUPERVISOR || rolActor === RolUsuario.COORDINADOR;
+    let visibles = pendientes;
+    if (esRolAcotado && actor?.id) {
+      const rutasDelActor = await this.prisma.ruta.findMany({
+        where: {
+          eliminadoEn: null,
+          ...(rolActor === RolUsuario.SUPERVISOR
+            ? { supervisorId: actor.id }
+            : { coordinadorId: actor.id }),
+        },
+        select: { id: true },
+      });
+      const rutasPermitidas = new Set(rutasDelActor.map((r) => r.id));
+
+      const rutaDirecta = new Map<string, string>();
+      const prestamoIds = new Set<string>();
+      for (const item of pendientes) {
+        const datos = objetoDeJson(item.datosSolicitud);
+        const rutaIdDatos =
+          typeof datos?.rutaId === 'string' ? datos.rutaId.trim() : '';
+        if (rutaIdDatos) {
+          rutaDirecta.set(item.id, rutaIdDatos);
+          continue;
+        }
+        const prestamoId =
+          typeof datos?.prestamoId === 'string' && datos.prestamoId.trim()
+            ? datos.prestamoId.trim()
+            : /prestamo/i.test(String(item.tablaReferencia || ''))
+              ? item.referenciaId
+              : null;
+        if (prestamoId) prestamoIds.add(prestamoId);
+      }
+
+      const rutaPorPrestamo = new Map<string, string | null>();
+      if (prestamoIds.size) {
+        const prestamos = await this.prisma.prestamo.findMany({
+          where: { id: { in: [...prestamoIds] } },
+          select: { id: true, rutaId: true },
+        });
+        for (const p of prestamos) rutaPorPrestamo.set(p.id, p.rutaId);
+      }
+
+      visibles = pendientes.filter((item) => {
+        const rutaId =
+          rutaDirecta.get(item.id) ??
+          (() => {
+            const datos = objetoDeJson(item.datosSolicitud);
+            const prestamoId =
+              typeof datos?.prestamoId === 'string' && datos.prestamoId.trim()
+                ? datos.prestamoId.trim()
+                : /prestamo/i.test(String(item.tablaReferencia || ''))
+                  ? item.referenciaId
+                  : null;
+            return prestamoId ? rutaPorPrestamo.get(prestamoId) : null;
+          })();
+        return !!rutaId && rutasPermitidas.has(rutaId);
+      });
+    }
+
     const grouped: Record<string, unknown[]> = {};
     const conteo: Record<string, number> = {};
 
-    for (const item of pendientes) {
+    for (const item of visibles) {
       const key = item.tipoAprobacion;
       if (!grouped[key]) {
         grouped[key] = [];
@@ -2508,7 +2674,7 @@ export class ApprovalsService {
     }
 
     return {
-      total: pendientes.length,
+      total: visibles.length,
       conteo,
       items: grouped,
     };
@@ -2849,6 +3015,7 @@ export class ApprovalsService {
     rechazadoPorId?: string,
     motivoRechazo?: string,
     resultadoRevision?: 'RECHAZADO_CON_DEUDA' | 'RECHAZADO_CON_REINTEGRO',
+    actorRol?: string,
   ) {
     const approval = await this.prisma.aprobacion.findUnique({
       where: { id },
@@ -2857,6 +3024,11 @@ export class ApprovalsService {
     if (!approval) {
       throw new NotFoundException('Aprobación no encontrada');
     }
+
+    await this.assertActorPuedeResolverAprobacion(approval, {
+      id: rechazadoPorId,
+      rol: actorRol,
+    });
 
     if (approval.estado !== EstadoAprobacion.PENDIENTE) {
       throw new BadRequestException(

@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   HttpException,
   Injectable,
   InternalServerErrorException,
@@ -2545,7 +2546,62 @@ export class ClientsService {
     });
   }
 
-  async addToBlacklist(id: string, razon: string, agregadoPorId: string) {
+  /**
+   * La lista negra es una sanción que bloquea el crédito: un COORDINADOR solo
+   * puede aplicarla (o levantarla) sobre clientes de SUS rutas — la misma
+   * frontera que `ruta.coordinadorId` aplica en el resto del sistema. Sin
+   * esta guarda cualquier coordinador podía vetar o liberar clientes de la
+   * cartera de otro.
+   */
+  private async assertCoordinadorAlcanzaCliente(
+    clienteId: string,
+    actor?: { id?: string; rol?: RolUsuario } | null,
+  ) {
+    if (
+      String(actor?.rol || '').toUpperCase() !== RolUsuario.COORDINADOR ||
+      !actor?.id
+    )
+      return;
+
+    const alcanzable = await this.prisma.cliente.findFirst({
+      where: {
+        id: clienteId,
+        eliminadoEn: null,
+        OR: [
+          {
+            asignacionesRuta: {
+              some: {
+                activa: true,
+                ruta: { coordinadorId: actor.id, eliminadoEn: null },
+              },
+            },
+          },
+          {
+            prestamos: {
+              some: {
+                ruta: { coordinadorId: actor.id, eliminadoEn: null },
+              },
+            },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+
+    if (!alcanzable) {
+      throw new ForbiddenException(
+        'No tienes permiso para modificar la lista negra de este cliente: no pertenece a una ruta que coordinas.',
+      );
+    }
+  }
+
+  async addToBlacklist(
+    id: string,
+    razon: string,
+    actor?: { id?: string; rol?: RolUsuario } | null,
+  ) {
+    const agregadoPorId = actor?.id;
+    if (!agregadoPorId) throw new UnauthorizedException();
     const razonLimpia = razon?.trim();
     if (!razonLimpia || razonLimpia.length < 10 || razonLimpia.length > 500) {
       throw new BadRequestException(
@@ -2563,6 +2619,8 @@ export class ClientsService {
       if (!cliente) {
         throw new NotFoundException('Cliente no encontrado');
       }
+
+      await this.assertCoordinadorAlcanzaCliente(id, actor);
 
       const clienteActualizado = await this.prisma.$transaction(async (tx) => {
         const actualizado = await tx.cliente.update({
@@ -2620,6 +2678,8 @@ export class ClientsService {
       if (!cliente) {
         throw new NotFoundException('Cliente no encontrado');
       }
+
+      await this.assertCoordinadorAlcanzaCliente(id, actor);
 
       const actualizado = await this.prisma.$transaction(async (tx) => {
         const resultado = await tx.cliente.update({

@@ -58,7 +58,15 @@ export class CajasService {
       return;
     }
 
-    if (rol === RolUsuario.SUPERVISOR && id && caja.ruta?.supervisorId === id) {
+    // El supervisor entra a las cajas de las rutas que supervisa Y a su caja
+    // personal CAJA-SUP-… (tipo RUTA sin ruta asignada, `ruta` llega null):
+    // `scopeCajasPorActor` ya se la muestra en el listado, y sin esta mitad no
+    // podia abrir el arqueo ni confirmar el cierre de su propio efectivo.
+    if (
+      rol === RolUsuario.SUPERVISOR &&
+      id &&
+      (caja.ruta?.supervisorId === id || caja.responsableId === id)
+    ) {
       return;
     }
 

@@ -343,20 +343,29 @@ export class AccountingService {
       throw new BadRequestException('El usuario no es un supervisor');
     }
 
+    const incluir = {
+      responsable: { select: { id: true, nombres: true, apellidos: true } },
+    } as const;
+
+    // Cualquier caja del supervisor, activa o no: si existe una apagada hay
+    // que reactivarla, porque su codigo (`CAJA-SUP-…`) es unico y crear otra
+    // chocaria con P2002.
     const existente = await this.prisma.caja.findFirst({
       where: {
         tipo: 'RUTA',
-        activa: true,
         responsableId: supervisorId,
         rutaId: null,
       },
-      include: {
-        responsable: { select: { id: true, nombres: true, apellidos: true } },
-      },
+      include: incluir,
     });
 
     if (existente?.id) {
-      return existente;
+      if (existente.activa) return existente;
+      return this.prisma.caja.update({
+        where: { id: existente.id },
+        data: { activa: true },
+        include: incluir,
+      });
     }
 
     const nombreSupervisor =
@@ -364,26 +373,44 @@ export class AccountingService {
     const codigoCaja = `CAJA-SUP-${supervisorId.slice(0, 8).toUpperCase()}`;
     const nombreCaja = `Caja Supervisor - ${nombreSupervisor}`;
 
-    const creada = await this.prisma.caja.create({
-      data: {
-        codigo: codigoCaja,
-        nombre: nombreCaja,
-        tipo: 'RUTA',
-        rutaId: null,
-        responsableId: supervisorId,
-        saldoActual: 0,
-        activa: true,
-      },
-      include: {
-        responsable: { select: { id: true, nombres: true, apellidos: true } },
-      },
-    });
+    try {
+      const creada = await this.prisma.caja.create({
+        data: {
+          codigo: codigoCaja,
+          nombre: nombreCaja,
+          tipo: 'RUTA',
+          rutaId: null,
+          responsableId: supervisorId,
+          saldoActual: 0,
+          activa: true,
+        },
+        include: incluir,
+      });
 
-    this.logger.log(
-      `Caja de supervisor creada: ${nombreCaja} (${codigoCaja}) para ${nombreSupervisor}`,
-    );
+      this.logger.log(
+        `Caja de supervisor creada: ${nombreCaja} (${codigoCaja}) para ${nombreSupervisor}`,
+      );
 
-    return creada;
+      return creada;
+    } catch (error) {
+      // Otra petición la creó entre la búsqueda y el create.
+      if (codigoDeError(error) !== 'P2002') throw error;
+      const ganadora = await this.prisma.caja.findFirst({
+        where: {
+          tipo: 'RUTA',
+          responsableId: supervisorId,
+          rutaId: null,
+        },
+        include: incluir,
+      });
+      if (!ganadora) throw error;
+      if (ganadora.activa) return ganadora;
+      return this.prisma.caja.update({
+        where: { id: ganadora.id },
+        data: { activa: true },
+        include: incluir,
+      });
+    }
   }
 
   private async asegurarCajasSupervisoresActivos() {
@@ -583,9 +610,13 @@ export class AccountingService {
   // CAJAS
   // =====================
 
-  async getRutaCerradaHoy(rutaId: string) {
+  async getRutaCerradaHoy(
+    rutaId: string,
+    actor?: { id?: string; rol?: RolUsuario } | null,
+  ) {
     // Aseguramos cajas por defecto también de forma lazy.
     await this.ensureCajasDefault();
+    await this.assertActorPuedeVerRuta(rutaId, actor);
 
     const cajaRuta = await this.prisma.caja.findFirst({
       where: { rutaId, tipo: 'RUTA', activa: true },
@@ -639,6 +670,40 @@ export class AccountingService {
     }
 
     return {};
+  }
+
+  /**
+   * Un COBRADOR solo puede consultar el recaudo/cierre de SUS rutas y un
+   * SUPERVISOR solo de las que supervisa. Los endpoints que reciben `rutaId`
+   * por URL no tenian esta comprobacion: cambiando el id se leia el saldo y
+   * los movimientos de la ruta de otro. Coordinador y oficina ven todo.
+   */
+  private async assertActorPuedeVerRuta(
+    rutaId: string,
+    actor?: { id?: string; rol?: RolUsuario } | null,
+  ) {
+    const rol = String(actor?.rol || '').toUpperCase();
+    if (rol !== 'COBRADOR' && rol !== 'SUPERVISOR') return;
+    if (!actor?.id) {
+      throw new ForbiddenException('No tienes permiso para consultar esta ruta.');
+    }
+
+    const ruta = await this.prisma.ruta.findFirst({
+      where: {
+        id: rutaId,
+        eliminadoEn: null,
+        ...(rol === 'COBRADOR'
+          ? { cobradorId: actor.id }
+          : { supervisorId: actor.id }),
+      },
+      select: { id: true },
+    });
+
+    if (!ruta?.id) {
+      throw new ForbiddenException(
+        'No tienes permiso para consultar información de esta ruta.',
+      );
+    }
   }
 
   async getCajas(actor?: { id?: string; rol?: RolUsuario } | null) {
@@ -2157,7 +2222,10 @@ export class AccountingService {
     fecha?: string,
     fechaInicio?: string,
     fechaFin?: string,
+    actor?: { id?: string; rol?: RolUsuario } | null,
   ) {
+    await this.assertActorPuedeVerRuta(rutaId, actor);
+
     let rangeStart: Date;
     let rangeEnd: Date;
 
@@ -2401,7 +2469,19 @@ export class AccountingService {
     fecha?: string,
     fechaInicio?: string,
     fechaFin?: string,
+    actor?: { id?: string; rol?: RolUsuario } | null,
   ) {
+    // Un supervisor solo consulta SU propia caja: el id va en la URL y sin
+    // esta comprobacion leia el saldo de cualquier otro supervisor.
+    if (
+      String(actor?.rol || '').toUpperCase() === 'SUPERVISOR' &&
+      actor?.id !== supervisorId
+    ) {
+      throw new ForbiddenException(
+        'No tienes permiso para consultar el saldo de otro supervisor.',
+      );
+    }
+
     let rangeStart: Date;
     let rangeEnd: Date;
 
@@ -2606,6 +2686,31 @@ export class AccountingService {
     const motivo = porQueNoEsDinero(data.monto);
     if (motivo) {
       throw new BadRequestException(`El monto de la transacción ${motivo}.`);
+    }
+
+    /*
+     * `tipo` llega sin DTO (el body del controller es un objeto plano), asi
+     * que el enum de Prisma es lo unico que lo frenaba — con un 500. Y peor:
+     * `TRANSFERENCIA` sin `cajaOrigenId` caia en la rama normal, donde
+     * `isIngreso` es falso y se trataba como EGRESO en el ledger, pero la
+     * validacion de saldo de arriba solo corre con `tipo === 'EGRESO'`. O
+     * sea: una «transferencia» de un solo lado hacia salir plata de una caja
+     * sin mirar cuanto tenia y sin destino donde entrar.
+     */
+    const TIPOS_VALIDOS = new Set<string>([
+      TipoTransaccion.INGRESO,
+      TipoTransaccion.EGRESO,
+      TipoTransaccion.TRANSFERENCIA,
+    ]);
+    if (!TIPOS_VALIDOS.has(String(data.tipo))) {
+      throw new BadRequestException(
+        `El tipo de transacción debe ser INGRESO, EGRESO o TRANSFERENCIA (llegó "${String(data.tipo)}").`,
+      );
+    }
+    if (data.tipo === TipoTransaccion.TRANSFERENCIA && !data.cajaOrigenId) {
+      throw new BadRequestException(
+        'Una transferencia requiere cajaOrigenId: sin ella el movimiento sale de una caja y no entra en ninguna.',
+      );
     }
 
     // Fecha efectiva: la que reportan los informes (fechaTransaccion), a
@@ -3934,14 +4039,21 @@ export class AccountingService {
   // CIERRES
   // =====================
 
-  async getHistorialCierres(filtros?: {
-    tipo?: 'ARQUEO' | 'CONSOLIDACION';
-    cajaId?: string;
-    soloRutas?: boolean;
-    estado?: 'CUADRADA' | 'DESCUADRADA';
-    fechaInicio?: string;
-    fechaFin?: string;
-  }) {
+  async getHistorialCierres(
+    filtros?: {
+      tipo?: 'ARQUEO' | 'CONSOLIDACION';
+      cajaId?: string;
+      soloRutas?: boolean;
+      estado?: 'CUADRADA' | 'DESCUADRADA';
+      fechaInicio?: string;
+      fechaFin?: string;
+    },
+    actor?: { id?: string; rol?: RolUsuario } | null,
+  ) {
+    // El supervisor ve solo los arqueos/cierres de SUS cajas (las de sus
+    // rutas y la suya propia); antes el endpoint le devolvia el arqueo de
+    // todas las cajas de la empresa.
+    const ambitoCajas = this.scopeCajasPorActor(actor);
     const whereTransaccion: Prisma.TransaccionWhereInput = {};
     const whereArqueo: Prisma.ArqueoCajaWhereInput = {};
     // Igual: condiciones de Prisma sobre Transaccion, para un OR.
@@ -3961,6 +4073,10 @@ export class AccountingService {
       });
     }
     whereTransaccion.OR = orTransaccion;
+    if (Object.keys(ambitoCajas).length > 0) {
+      whereTransaccion.caja = ambitoCajas;
+      whereArqueo.caja = ambitoCajas;
+    }
     if (filtros?.cajaId) {
       whereTransaccion.cajaId = filtros.cajaId;
       whereArqueo.cajaId = filtros.cajaId;
@@ -4288,11 +4404,26 @@ export class AccountingService {
     const caja = await this.prisma.caja.findUnique({ where: { id: cajaId } });
     if (!caja) throw new NotFoundException('Caja no encontrada');
 
+    // El arqueo es un ajuste de dinero real: el sistema NO puede fiarse del
+    // `diferencia`/`saldoSistema` que manda el cliente — con esos campos un
+    // rol de oficina podia crear un INGRESO o EGRESO arbitrario en cualquier
+    // caja. El efectivo contado si es dato del arqueador (es lo que hay en el
+    // cajon), pero la diferencia se calcula aqui contra el saldo real.
+    const efectivoReal = Number(data.efectivoReal);
+    const saldoSistema = Number(caja.saldoActual);
+    if (!Number.isFinite(efectivoReal) || efectivoReal < 0) {
+      throw new BadRequestException('El efectivo contado debe ser un número mayor o igual a cero.');
+    }
+    if (!Number.isFinite(saldoSistema)) {
+      throw new BadRequestException('La caja no tiene un saldo válido para arquear.');
+    }
+    const diferencia = efectivoReal - saldoSistema;
+
     const cierreTimestamp = new Date();
     await this.assertNoOfflinePendienteAntesArqueo(caja, cierreTimestamp);
 
-    const montoAjuste = Math.abs(Number(data.diferencia || 0));
-    const referenciaId = `SS:${Number(data.saldoSistema)}|ER:${Number(data.efectivoReal)}|DF:${Number(data.diferencia)}`;
+    const montoAjuste = Math.abs(diferencia);
+    const referenciaId = `SS:${saldoSistema}|ER:${efectivoReal}|DF:${diferencia}`;
     const descripcionBase = 'Arqueo de Caja';
     const descripcion = data.observaciones
       ? `${descripcionBase}: ${data.observaciones}`
@@ -4320,8 +4451,8 @@ export class AccountingService {
           entidadId: cajaId,
           datosNuevos: {
             transaccionId: transaccion.id,
-            efectivoReal: Number(data.efectivoReal),
-            saldoSistema: Number(data.saldoSistema),
+            efectivoReal,
+            saldoSistema,
             diferencia: 0,
             observaciones: data.observaciones ?? null,
           },
@@ -4331,13 +4462,13 @@ export class AccountingService {
     }
 
     const candidatosSobrante =
-      Number(data.diferencia) > 0
+      diferencia > 0
         ? await this.getCandidatosSobranteRuta(caja, cierreTimestamp)
         : [];
 
     // Con diferencia: registrar ajuste como ingreso/egreso para cuadrar
     const tipoAjuste =
-      Number(data.diferencia) > 0
+      diferencia > 0
         ? TipoTransaccion.INGRESO
         : TipoTransaccion.EGRESO;
 
@@ -4360,7 +4491,7 @@ export class AccountingService {
       await this.ledgerService.registrarArqueoDescuadre(
         {
           arqueoId: transaccion.id,
-          diferencia: Number(data.diferencia),
+          diferencia,
           cajaId,
           createdBy: userId,
         },
@@ -4374,9 +4505,9 @@ export class AccountingService {
         entidadId: cajaId,
         datosNuevos: {
           transaccionId: transaccion.id,
-          efectivoReal: Number(data.efectivoReal),
-          saldoSistema: Number(data.saldoSistema),
-          diferencia: Number(data.diferencia),
+          efectivoReal,
+          saldoSistema,
+          diferencia,
           tipoAjuste,
           observaciones: data.observaciones ?? null,
         },
@@ -4384,7 +4515,7 @@ export class AccountingService {
 
       return {
         ...transaccion,
-        ...(Number(data.diferencia) > 0
+        ...(diferencia > 0
           ? {
               alertaSobrante: {
                 mensaje:
@@ -4425,20 +4556,23 @@ export class AccountingService {
     };
   }
 
-  async getGastos(filtros: {
-    rutaId?: string;
-    estado?: string;
-    page?: number;
-    limit?: number;
-    fechaInicio?: string;
-    fechaFin?: string;
-    esProvisional?: boolean;
-    search?: string;
-  }) {
+  async getGastos(
+    filtros: {
+      rutaId?: string;
+      estado?: string;
+      page?: number;
+      limit?: number;
+      fechaInicio?: string;
+      fechaFin?: string;
+      esProvisional?: boolean;
+      search?: string;
+    },
+    actor?: { id?: string; rol?: RolUsuario } | null,
+  ) {
     const { page = 1, limit = 50 } = filtros;
     const skip = (page - 1) * limit;
 
-    const where = this.whereDeGastos(filtros);
+    const where = this.whereDeGastos(filtros, actor);
 
     const [gastos, total, agregado] = await Promise.all([
       this.prisma.gasto.findMany({
@@ -4482,20 +4616,23 @@ export class AccountingService {
    * `total` del meta cuenta grupos; `totales` resume TODOS los gastos que
    * cumplen los filtros (monto y cantidad), no solo los de la página.
    */
-  async getGastosPorCobrador(filtros: {
-    rutaId?: string;
-    estado?: string;
-    fechaInicio?: string;
-    fechaFin?: string;
-    esProvisional?: boolean;
-    search?: string;
-    page?: number;
-    limit?: number;
-  }) {
+  async getGastosPorCobrador(
+    filtros: {
+      rutaId?: string;
+      estado?: string;
+      fechaInicio?: string;
+      fechaFin?: string;
+      esProvisional?: boolean;
+      search?: string;
+      page?: number;
+      limit?: number;
+    },
+    actor?: { id?: string; rol?: RolUsuario } | null,
+  ) {
     const page = Math.max(1, Number(filtros.page) || 1);
     const limit = Math.min(Math.max(1, Number(filtros.limit) || 10), 50);
     const skip = (page - 1) * limit;
-    const where = this.whereDeGastos(filtros);
+    const where = this.whereDeGastos(filtros, actor);
 
     const [todosLosGrupos, agregado] = await Promise.all([
       this.prisma.gasto.groupBy({
@@ -4570,16 +4707,26 @@ export class AccountingService {
     };
   }
 
-  private whereDeGastos(filtros: {
-    rutaId?: string;
-    estado?: string;
-    fechaInicio?: string;
-    fechaFin?: string;
-    esProvisional?: boolean;
-    search?: string;
-  }): Prisma.GastoWhereInput {
+  private whereDeGastos(
+    filtros: {
+      rutaId?: string;
+      estado?: string;
+      fechaInicio?: string;
+      fechaFin?: string;
+      esProvisional?: boolean;
+      search?: string;
+    },
+    actor?: { id?: string; rol?: RolUsuario } | null,
+  ): Prisma.GastoWhereInput {
     const { rutaId, estado, fechaInicio, fechaFin, esProvisional, search } = filtros;
     const where: Prisma.GastoWhereInput = {};
+    // El supervisor solo ve los gastos de las rutas que supervisa; antes el
+    // endpoint le devolvia la cartera de gastos de toda la empresa.
+    if (String(actor?.rol || '').toUpperCase() === RolUsuario.SUPERVISOR) {
+      where.ruta = actor?.id
+        ? { supervisorId: actor.id }
+        : { id: '__SIN_ACTOR__' };
+    }
     if (rutaId) where.rutaId = rutaId;
     if (estado) {
       // Mismo caso: texto de la query hacia un enum de Prisma.

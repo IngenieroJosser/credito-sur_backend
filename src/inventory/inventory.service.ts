@@ -423,6 +423,17 @@ export class InventoryService {
     try {
       // Transacción que actualiza el producto y sus precios anidados
       const updatedProduct = await this.prisma.$transaction(async (tx) => {
+        // El stock se lee BLOQUEADO dentro de la transacción: `existingProduct`
+        // se consultó antes de abrirla y dos ajustes simultáneos calcularían
+        // el delta contra el mismo valor viejo — el libro de inventario (1.5)
+        // quedaría descuadrado aunque el stock final fuera el correcto.
+        await tx.$queryRaw`SELECT id FROM "Producto" WHERE id = ${id} FOR UPDATE`;
+        const fresco = await tx.producto.findUnique({
+          where: { id },
+          select: { stock: true, costo: true, codigo: true },
+        });
+        if (!fresco) throw new NotFoundException('Producto no encontrado');
+
         // Resolver la categoría
         let catName = updateInventoryDto.categoria;
         let catId: string | null | undefined = updateInventoryDto.categoriaId;
@@ -522,15 +533,55 @@ export class InventoryService {
         });
 
         const diferencia =
-          Number(despues?.stock ?? 0) - Number(existingProduct.stock ?? 0);
+          Number(despues?.stock ?? 0) - Number(fresco.stock ?? 0);
         if (diferencia !== 0) {
           await this.registrarMovimientoInventario(tx, {
             productoId: id,
-            codigo: despues?.codigo ?? existingProduct.codigo,
+            codigo: despues?.codigo ?? fresco.codigo,
             unidades: diferencia,
-            costoUnitario: Number(despues?.costo ?? existingProduct.costo ?? 0),
+            costoUnitario: Number(despues?.costo ?? fresco.costo ?? 0),
             usuarioId: usuarioId || '',
           });
+        }
+
+        /*
+         * Si cambió el COSTO con unidades en bodega, el valor del inventario
+         * (1.5) queda viejo: las unidades que ya estaban se registraron al
+         * costo anterior. Se revaloriza solo el stock que existía antes del
+         * cambio —el delta de stock de arriba ya se valoró al costo nuevo—
+         * con la misma contrapartida de capital (2.1) que usan las entradas.
+         */
+        const costoNuevo = Number(despues?.costo ?? fresco.costo ?? 0);
+        const costoViejo = Number(fresco.costo ?? 0);
+        const stockPrevio = Number(fresco.stock ?? 0);
+        const revaloracion = Math.round((costoNuevo - costoViejo) * stockPrevio);
+        if (revaloracion !== 0 && usuarioId) {
+          const sube = revaloracion > 0;
+          await this.ledgerService.registrarAsiento(
+            {
+              referenceType: 'AJUSTE',
+              referenceId: `${id}:REVALORIZACION`,
+              description:
+                `Revalorización de inventario — ${despues?.codigo ?? fresco.codigo}: ` +
+                `${stockPrevio} und de ${formatCurrency(costoViejo)} a ${formatCurrency(costoNuevo)}`,
+              createdBy: usuarioId,
+              lines: [
+                {
+                  accountCode: '1.5',
+                  ...(sube
+                    ? { debitAmount: Math.abs(revaloracion) }
+                    : { creditAmount: Math.abs(revaloracion) }),
+                },
+                {
+                  accountCode: '2.1',
+                  ...(sube
+                    ? { creditAmount: Math.abs(revaloracion) }
+                    : { debitAmount: Math.abs(revaloracion) }),
+                },
+              ],
+            },
+            tx,
+          );
         }
 
         const cambios: Record<string, { anterior: unknown; nuevo: unknown }> =
@@ -550,7 +601,13 @@ export class InventoryService {
         for (const campo of campos) {
           const nuevo = updateInventoryDto[campo];
           if (nuevo !== undefined) {
-            const anteriorValor = existingProduct[campo];
+            // stock y costo salen del registro bloqueado: son los que
+            // deciden el asiento de inventario y no pueden venir del dato
+            // anterior a la transacción.
+            const anteriorValor =
+              campo === 'stock' || campo === 'costo'
+                ? fresco[campo]
+                : existingProduct[campo];
             const nuevoValor = despues?.[campo];
             if (
               String(anteriorValor ?? '') !== String(nuevoValor ?? '') ||

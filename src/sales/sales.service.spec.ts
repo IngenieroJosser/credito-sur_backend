@@ -75,6 +75,7 @@ describe('SalesService listado de contado', () => {
 describe('SalesService venta contado', () => {
   it('registra venta de contado sin crear préstamo, cuotas ni pago operativo', async () => {
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       usuario: {
         findUnique: jest.fn().mockResolvedValue({ rol: 'ADMIN' }),
       },
@@ -83,6 +84,11 @@ describe('SalesService venta contado', () => {
       },
       producto: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'producto-1',
+          nombre: 'Nevera',
+          costo: 650_000,
+        }),
       },
       caja: {
         findFirst: jest.fn().mockResolvedValue({
@@ -256,6 +262,7 @@ describe('SalesService venta contado', () => {
 
   it('registra venta de contado por transferencia en Caja Banco', async () => {
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       usuario: {
         findUnique: jest.fn().mockResolvedValue({ rol: 'ADMIN' }),
       },
@@ -264,6 +271,11 @@ describe('SalesService venta contado', () => {
       },
       producto: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'producto-1',
+          nombre: 'Nevera',
+          costo: 650_000,
+        }),
       },
       caja: {
         findFirst: jest.fn().mockResolvedValue({
@@ -385,6 +397,7 @@ describe('SalesService venta contado', () => {
 
   it('rechaza venta de contado por transferencia si no existe Caja Banco activa', async () => {
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       usuario: {
         findUnique: jest.fn().mockResolvedValue({ rol: 'ADMIN' }),
       },
@@ -393,6 +406,11 @@ describe('SalesService venta contado', () => {
       },
       producto: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'producto-1',
+          nombre: 'Nevera',
+          costo: 650_000,
+        }),
       },
       caja: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -476,7 +494,13 @@ describe('SalesService venta contado', () => {
 
   it.each([true, false])('la última unidad se vendió en paralelo, misma clave: %s', async (mismaClave) => {
     const tx = {
-      producto: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      producto: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'producto-1', nombre: 'Nevera', costo: 650_000,
+        }),
+      },
       transaccion: { create: jest.fn() },
     };
     const buscar = jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(
@@ -507,6 +531,7 @@ describe('SalesService venta contado', () => {
 
   it('rechaza venta de contado en efectivo si no existe Caja Oficina activa', async () => {
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       usuario: {
         findUnique: jest.fn().mockResolvedValue({ rol: 'ADMIN' }),
       },
@@ -515,6 +540,11 @@ describe('SalesService venta contado', () => {
       },
       producto: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          id: 'producto-1',
+          nombre: 'Nevera',
+          costo: 650_000,
+        }),
       },
       caja: {
         findFirst: jest.fn().mockResolvedValue(null),

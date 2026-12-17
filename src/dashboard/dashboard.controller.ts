@@ -33,7 +33,10 @@ export class DashboardController {
     RolUsuario.COORDINADOR,
     RolUsuario.SUPERVISOR,
   )
-  async getTrendData(@Query('timeFilter') timeFilter: string) {
-    return this.dashboardService.getTrendData(timeFilter);
+  async getTrendData(
+    @Query('timeFilter') timeFilter: string,
+    @Request() req: RequestConUsuario,
+  ) {
+    return this.dashboardService.getTrendData(timeFilter, req?.user);
   }
 }

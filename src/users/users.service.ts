@@ -1584,6 +1584,21 @@ export class UsersService {
       throw new NotFoundException('Usuario no encontrado');
     }
 
+    /*
+     * La misma guarda que `resetearContrasena`: sin ella un ADMIN podia fijar
+     * la clave de un SUPER_ADMINISTRADOR (o del usuario principal) sin conocer
+     * la anterior — `contrasenaActual` es opcional— y quedarse con la cuenta.
+     * La recuperacion de contraseña de un superadmin es exclusiva de otro
+     * superadmin.
+     */
+    const esObjetivoProtegido =
+      usuario.rol === RolUsuario.SUPER_ADMINISTRADOR || usuario.esPrincipal;
+    if (esObjetivoProtegido && actor?.rol !== RolUsuario.SUPER_ADMINISTRADOR) {
+      throw new ForbiddenException(
+        'Solo un Superadministrador puede cambiar la contraseña de un Superadministrador o del usuario principal.',
+      );
+    }
+
     // Si se proporciona contraseña actual, validarla
     if (
       changePasswordDto.contrasenaActual &&

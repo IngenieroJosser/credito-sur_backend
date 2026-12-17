@@ -204,6 +204,15 @@ export class SalesService {
     };
     try {
       resultado = await this.prisma.$transaction(async (tx) => {
+        // Costo y nombre se releen con la fila bloqueada: la lectura de arriba
+        // es solo para el chequeo rápido de stock. Si un ajuste de inventario
+        // cambia el costo en medio, el asiento debe llevar el valor vigente.
+        await tx.$queryRaw`SELECT id FROM "Producto" WHERE id = ${dto.productoId} FOR UPDATE`;
+        const productoTx = await tx.producto.findUniqueOrThrow({
+          where: { id: dto.productoId },
+          select: { id: true, nombre: true, costo: true },
+        });
+
         // Descuento atómico: la condición stock > 0 va en el mismo UPDATE. Leer
         // el stock y restar en dos pasos dejaría vender dos veces la última
         // unidad si dos ventas llegan a la vez.
@@ -225,7 +234,7 @@ export class SalesService {
             clienteId: dto.clienteId,
             tipo: TipoTransaccion.INGRESO,
             monto: precioVenta,
-            descripcion: `Venta de contado ${metodoPago}: ${producto.nombre}`,
+            descripcion: `Venta de contado ${metodoPago}: ${productoTx.nombre}`,
             notas: dto.notas,
             creadoPorId: dto.creadoPorId!,
             tipoReferencia: 'VENTA_CONTADO',
@@ -244,7 +253,7 @@ export class SalesService {
             prestamoId: referenciaId,
             fechaEfectiva,
             precioVenta,
-            costoArticulo: Number(producto.costo || 0),
+            costoArticulo: Number(productoTx.costo || 0),
             montoFinanciado: 0,
             cuotaInicial: precioVenta,
             cajaId: caja.id,
@@ -268,10 +277,10 @@ export class SalesService {
             entidadId: transaccion.id,
             valoresNuevos: {
               ventaId: referenciaId,
-              productoId: producto.id,
-              productoNombre: producto.nombre,
+              productoId: productoTx.id,
+              productoNombre: productoTx.nombre,
               precioVenta,
-              costoArticulo: Number(producto.costo || 0),
+              costoArticulo: Number(productoTx.costo || 0),
               metodoPago,
               cajaId: caja.id,
               cajaNombre: caja.nombre,

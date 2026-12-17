@@ -132,6 +132,7 @@ function buildPrismaMock(overrides: DobleDePrisma = {}) {
         tipo: 'RUTA',
         rutaId: 'ruta-1',
         responsableId: 'cobrador-1',
+        saldoActual: 100000,
       }),
       findFirst: jest.fn().mockResolvedValue({
         id: 'caja-ruta-1',
@@ -1430,6 +1431,48 @@ describe('AccountingService financial ledger controls', () => {
     });
   });
 
+  /**
+   * `tipo` llega sin DTO y `TRANSFERENCIA` sin `cajaOrigenId` caía en la rama
+   * normal: el ledger la trataba como egreso (`isIngreso` falso) pero la
+   * validación de saldo solo corre con `tipo === 'EGRESO'`. Una «transferencia»
+   * de un solo lado sacaba plata de la caja sin mirar cuánto tenía y sin
+   * destino donde entrar. Ahora se rechaza antes de tocar la base.
+   */
+  describe('una transferencia no puede ser de un solo lado', () => {
+    it('rechaza TRANSFERENCIA sin cajaOrigenId sin escribir nada', async () => {
+      const prisma = buildPrismaMock();
+
+      await expect(
+        makeService(prisma).createTransaccion({
+          cajaId: 'caja-ruta-1',
+          tipo: TipoTransaccion.TRANSFERENCIA,
+          monto: 50000,
+          descripcion: 'transferencia sin destino',
+          creadoPorId: 'admin-1',
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.caja.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('rechaza un tipo que no existe en el enum, con 400 y no 500', async () => {
+      const prisma = buildPrismaMock();
+
+      await expect(
+        makeService(prisma).createTransaccion({
+          cajaId: 'caja-ruta-1',
+          tipo: 'TRX_RARA' as TipoTransaccion,
+          monto: 50000,
+          descripcion: 'tipo inventado',
+          creadoPorId: 'admin-1',
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+  });
+
   it('genera números de transacción sin depender de count + 1', async () => {
     const prisma = buildPrismaMock();
 
@@ -1496,6 +1539,28 @@ describe('AccountingService financial ledger controls', () => {
       cliente: 'Ana Rojas',
       prestamoId: 'prestamo-1',
     });
+  });
+
+  it('ignora la diferencia que manda el cliente y la recalcula contra el saldo real de la caja', async () => {
+    const prisma = buildPrismaMock();
+
+    const result = await makeService(prisma).registrarArqueo(
+      'caja-ruta-1',
+      // El cliente miente: declara un sobrante de 999999 que no existe.
+      { efectivoReal: 100000, saldoSistema: 1, diferencia: 999999 },
+      'contador-1',
+    );
+
+    // saldoActual de la caja mock = 100000, efectivoReal = 100000 -> sin ajuste.
+    expect(prisma._tx.transaccion.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          tipo: TipoTransaccion.TRANSFERENCIA,
+          monto: 0,
+        }),
+      }),
+    );
+    expect(result).not.toHaveProperty('alertaSobrante');
   });
 
   it('prepara migración histórica en dry-run usando fecha de corte e idempotencia', async () => {

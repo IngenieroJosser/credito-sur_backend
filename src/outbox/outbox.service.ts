@@ -111,10 +111,18 @@ export class OutboxService {
     aggregateType: string;
     payload: unknown;
   }) {
+    // Un PROCESSING viejo es un intento que murio a mitad (caida del proceso
+    // entre el claim y el cierre). La consulta ya lo selecciona por `stale`,
+    // pero si el claim no lo admite aqui la fila se re-lee en cada vuelta y no
+    // se reintenta nunca: el evento se pierde en silencio.
+    const staleBefore = new Date(Date.now() - 10 * 60 * 1000);
     const claimed = await this.prisma.outboxEvent.updateMany({
       where: {
         id: event.id,
-        status: { in: ['PENDING', 'FAILED'] },
+        OR: [
+          { status: { in: ['PENDING', 'FAILED'] } },
+          { status: 'PROCESSING', updatedAt: { lt: staleBefore } },
+        ],
       },
       data: {
         status: 'PROCESSING',

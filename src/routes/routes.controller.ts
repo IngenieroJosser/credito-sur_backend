@@ -40,9 +40,16 @@ import { RequestConUsuario } from '../common/types';
 export class RoutesController {
   constructor(private readonly routesService: RoutesService) {}
 
+  /*
+   * Crear ruta es operación de estructura: define cobrador, supervisor y
+   * coordinador, y crea la caja RUTA donde entra dinero. El supervisor no la
+   * tiene en su vista (`RutasPageView` le llega en readOnly) y el servicio no
+   * recibe actor, así que un SUPERVISOR podia crear rutas a nombre de otro
+   * supervisor o colgar cobros en cajas ajenas. Queda para quien administra
+   * la estructura: coordinador y oficina.
+   */
   @Post()
   @Roles(
-    RolUsuario.SUPERVISOR,
     RolUsuario.COORDINADOR,
     RolUsuario.ADMIN,
     RolUsuario.SUPER_ADMINISTRADOR,

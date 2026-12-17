@@ -24,12 +24,16 @@ const ROLES_EMISORES = new Set<string>([
   RolUsuario.SUPERVISOR,
 ]);
 
+// Todos los roles del sistema reciben el aviso: la idea es que un cliente no
+// ubicado sea visible para cualquiera que opere, no solo para oficina.
 const ROLES_NOTIFICADOS = [
   RolUsuario.SUPER_ADMINISTRADOR,
   RolUsuario.ADMIN,
   RolUsuario.COORDINADOR,
   RolUsuario.SUPERVISOR,
   RolUsuario.COBRADOR,
+  RolUsuario.CONTADOR,
+  RolUsuario.PUNTO_DE_VENTA,
 ];
 
 /**
@@ -562,14 +566,62 @@ export class AlertasClientesService {
     return alerta;
   }
 
-  async listarAlertas(filters: {
-    estado?: string;
-    rutaId?: string;
-    cobradorId?: string;
-    clienteId?: string;
-    q?: string;
-  }) {
-    const where: Prisma.AlertaClienteWhereInput = {};
+  /**
+   * Alcance por rol para leer/resolver alertas. La alerta guarda `rutaId` y
+   * `cobradorId` como escalares (sin relación), así que el ámbito se arma con
+   * los ids de las rutas del actor más los reportes que él mismo hizo.
+   * Oficina (admin/coordinador/superadmin) no se filtra.
+   */
+  private async ambitoAlertas(
+    actor?: ActorAlerta | null,
+  ): Promise<Prisma.AlertaClienteWhereInput> {
+    const rol = String(actor?.rol || '').toUpperCase();
+    if (!actor?.id) return {};
+
+    if (rol === RolUsuario.COBRADOR) {
+      const rutas = await this.prisma.ruta.findMany({
+        where: { cobradorId: actor.id, eliminadoEn: null },
+        select: { id: true },
+      });
+      return {
+        OR: [
+          { cobradorId: actor.id },
+          { rutaId: { in: rutas.map((r) => r.id) } },
+          { reportadoPorId: actor.id },
+        ],
+      };
+    }
+
+    if (rol === RolUsuario.SUPERVISOR) {
+      const rutas = await this.prisma.ruta.findMany({
+        where: { supervisorId: actor.id, eliminadoEn: null },
+        select: { id: true },
+      });
+      return {
+        OR: [
+          { rutaId: { in: rutas.map((r) => r.id) } },
+          { cobradorId: actor.id },
+          { reportadoPorId: actor.id },
+        ],
+      };
+    }
+
+    return {};
+  }
+
+  async listarAlertas(
+    filters: {
+      estado?: string;
+      rutaId?: string;
+      cobradorId?: string;
+      clienteId?: string;
+      q?: string;
+    },
+    actor?: ActorAlerta | null,
+  ) {
+    const where: Prisma.AlertaClienteWhereInput = {
+      ...(await this.ambitoAlertas(actor)),
+    };
     if (filters.estado) where.estado = filters.estado;
     if (filters.rutaId) where.rutaId = filters.rutaId;
     if (filters.cobradorId) where.cobradorId = filters.cobradorId;
@@ -607,9 +659,9 @@ export class AlertasClientesService {
     });
   }
 
-  async obtenerDetalleAlerta(id: string) {
-    const alerta = await this.prisma.alertaCliente.findUnique({
-      where: { id },
+  async obtenerDetalleAlerta(id: string, actor?: ActorAlerta | null) {
+    const alerta = await this.prisma.alertaCliente.findFirst({
+      where: { id, ...(await this.ambitoAlertas(actor)) },
       include: {
         cliente: {
           select: {
@@ -659,8 +711,10 @@ export class AlertasClientesService {
     this.assertPuedeEmitir(actor);
     this.validateText(dto.motivoResolucion, 'motivoResolucion');
 
-    const alerta = await this.prisma.alertaCliente.findUnique({
-      where: { id },
+    // Cobrador/supervisor solo resuelven alertas de su ámbito: la dirección
+    // y el teléfono del cliente no son datos de rutas ajenas.
+    const alerta = await this.prisma.alertaCliente.findFirst({
+      where: { id, ...(await this.ambitoAlertas(actor)) },
     });
     if (!alerta) throw new NotFoundException('Alerta no encontrada');
     if (alerta.estado === 'RESUELTA') {
@@ -677,6 +731,19 @@ export class AlertasClientesService {
           motivoResolucion: dto.motivoResolucion.trim(),
         },
       });
+
+      // Las notificaciones guardan `metadata.estadoAlerta`; sin este UPDATE la
+      // campana seguiría mostrando "ACTIVA" aunque la alerta ya se resolvió.
+      await tx.$executeRaw`
+        UPDATE notificaciones
+        SET metadata = jsonb_set(
+          COALESCE(metadata, '{}'::jsonb),
+          '{estadoAlerta}',
+          '"RESUELTA"'::jsonb
+        )
+        WHERE "entidadId" = ${id}
+          AND tipo = 'ALERTA_CLIENTE_NO_UBICADO'
+      `;
 
       await tx.registroAuditoria.create({
         data: {
@@ -703,6 +770,25 @@ export class AlertasClientesService {
     });
 
     this.emitirCambios(id, alerta.clienteId);
+
+    // Refresca la campana de cada destinatario: en cuanto la alerta queda
+    // RESUELTA su notificacion deja de ir fijada arriba de la lista.
+    const destinatarios = await this.prisma.notificacion.findMany({
+      where: {
+        entidadId: id,
+        tipo: 'ALERTA_CLIENTE_NO_UBICADO',
+        archivar: false,
+      },
+      select: { usuarioId: true },
+    });
+    for (const d of destinatarios) {
+      try {
+        this.notificacionesGateway.notificarActualizacion(d.usuarioId);
+      } catch {
+        // El refresco es best-effort: la proxima carga ya muestra el estado real.
+      }
+    }
+
     return actualizada;
   }
 

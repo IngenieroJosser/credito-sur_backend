@@ -103,6 +103,56 @@ type PrestamoEnMora = Prisma.PrestamoGetPayload<
 export class DashboardService {
   private readonly logger = new Logger(DashboardService.name);
 
+  /**
+   * Ámbito del supervisor: solo lo que toca las rutas que supervisa
+   * (`ruta.supervisorId = él`) más los pagos que él mismo registró en su caja.
+   * Sin esto el tablero le pintaba la empresa entera: recaudo, mora y cartera
+   * globales mientras el resto del sistema lo acota a sus rutas.
+   */
+  private esSupervisor(actor?: { id?: string; rol?: RolUsuario } | null) {
+    return (
+      String(actor?.rol || '').toUpperCase() === RolUsuario.SUPERVISOR &&
+      !!actor?.id
+    );
+  }
+
+  private ambitoPrestamo(actor?: { id?: string; rol?: RolUsuario } | null) {
+    if (!this.esSupervisor(actor)) return {};
+    return {
+      ruta: {
+        is: { supervisorId: String(actor!.id), eliminadoEn: null },
+      },
+    };
+  }
+
+  /**
+   * JOIN condicional a `rutas` para acotar la tendencia del supervisor a las
+   * rutas que supervisa. Devuelve `Prisma.empty` para el resto de roles.
+   */
+  private joinRutaSupervisorSql(actor?: {
+    id?: string;
+    rol?: RolUsuario;
+  }): Prisma.Sql {
+    if (!this.esSupervisor(actor)) return Prisma.empty;
+    return Prisma.sql`JOIN rutas r ON r.id = p."rutaId"
+      AND r."supervisorId" = ${String(actor!.id)}
+      AND r."eliminadoEn" IS NULL`;
+  }
+
+  private ambitoPago(actor?: { id?: string; rol?: RolUsuario } | null) {
+    if (!this.esSupervisor(actor)) return {};
+    return {
+      OR: [
+        {
+          ruta: {
+            is: { supervisorId: String(actor!.id), eliminadoEn: null },
+          },
+        },
+        { cobradorId: String(actor!.id) },
+      ],
+    };
+  }
+
   constructor(private prisma: PrismaService) {}
 
   async getDashboardData(
@@ -114,6 +164,8 @@ export class DashboardService {
         this.calculateDateRangeFromFilter(timeFilter);
       const { startDate: hoyInicioBogota } = getBogotaStartEndOfDay(new Date());
       const hoyKeyBogota = getBogotaDayKey(new Date());
+      const ambitoPrestamo = this.ambitoPrestamo(actor);
+      const ambitoPago = this.ambitoPago(actor);
 
       // 1. Métricas principales.
       //
@@ -150,6 +202,7 @@ export class DashboardService {
             ],
           },
           eliminadoEn: null,
+          ...ambitoPrestamo,
         },
         _sum: {
           monto: true,
@@ -161,6 +214,7 @@ export class DashboardService {
       const recaudoTotal = await this.getLedgerCobranzaTotal(
         startDate,
         endDate,
+        actor,
       );
 
       // Eficiencia: misma lógica de efectividad de cobrador (recaudo / meta)
@@ -178,6 +232,7 @@ export class DashboardService {
                 EstadoPrestamo.PAGADO,
               ],
             },
+            ...ambitoPrestamo,
           },
         },
         _sum: { monto: true },
@@ -193,7 +248,11 @@ export class DashboardService {
 
       // Total de pagos en el período
       const totalPagos = await this.prisma.pago.count({
-        where: { reversion: null, fechaPago: { gte: startDate, lte: endDate } },
+        where: {
+          reversion: null,
+          fechaPago: { gte: startDate, lte: endDate },
+          ...ambitoPago,
+        },
       });
 
       const loanCompletion = await this.getLoanCompletionMetrics(actor);
@@ -249,6 +308,7 @@ export class DashboardService {
         where: {
           eliminadoEn: null,
           estado: { in: [EstadoPrestamo.ACTIVO, EstadoPrestamo.EN_MORA] },
+          ...ambitoPrestamo,
           OR: [
             { estado: EstadoPrestamo.EN_MORA },
             {
@@ -322,6 +382,7 @@ export class DashboardService {
         where: {
           eliminadoEn: null,
           estado: { in: [EstadoPrestamo.ACTIVO, EstadoPrestamo.EN_MORA] },
+          ...ambitoPrestamo,
         },
         _sum: { saldoPendiente: true },
       });
@@ -361,6 +422,16 @@ export class DashboardService {
                     q2."fechaVencimiento"
                   ) < ${limiteDeMoraUtc}
           )
+          ${
+            this.esSupervisor(actor)
+              ? Prisma.sql`AND EXISTS (
+                  SELECT 1 FROM rutas r
+                  WHERE r.id = p."rutaId"
+                    AND r."supervisorId" = ${String(actor!.id)}
+                    AND r."eliminadoEn" IS NULL
+                )`
+              : Prisma.empty
+          }
       `;
 
       // 4. Obtener actividad reciente (últimas aprobaciones procesadas) - filtradas por período
@@ -377,7 +448,7 @@ export class DashboardService {
       });
 
       // 5. Datos de tendencia (últimos 7 días)
-      const trendData = await this.getTrendData(timeFilter);
+      const trendData = await this.getTrendData(timeFilter, actor);
 
       // 6. Top 5 Cobradores (filtrado por período) - Filtrado por Rol
       const topCollectorsRaw = await this.prisma.pago.groupBy({
@@ -387,6 +458,7 @@ export class DashboardService {
           reversion: null,
           fechaPago: { gte: startDate, lte: endDate },
           cobrador: { rol: { in: ['COBRADOR', 'SUPERVISOR', 'COORDINADOR'] } },
+          ...ambitoPago,
         },
         orderBy: [{ _sum: { montoTotal: 'desc' } }, { cobradorId: 'asc' }],
         take: 5,
@@ -433,6 +505,11 @@ export class DashboardService {
           JOIN rutas r ON r.id = p."rutaId"
           WHERE q."fechaVencimiento" BETWEEN ${startDate} AND ${endDate}
             AND r."cobradorId" IN (${Prisma.join(cobradorIds)})
+            ${
+              this.esSupervisor(actor)
+                ? Prisma.sql`AND r."supervisorId" = ${String(actor!.id)}`
+                : Prisma.empty
+            }
           GROUP BY r."cobradorId"
         `;
         const metasMap = new Map(
@@ -570,7 +647,10 @@ export class DashboardService {
     };
   }
 
-  async getTrendData(timeFilter: string): Promise<PuntoTendencia[]> {
+  async getTrendData(
+    timeFilter: string,
+    actor?: { id?: string; rol?: RolUsuario },
+  ): Promise<PuntoTendencia[]> {
     try {
       // Usar el mismo cálculo de fechas que getDashboardData para consistencia
       const { startDate, endDate } =
@@ -599,6 +679,7 @@ export class DashboardService {
         startDate,
         endDate,
         groupBy,
+        actor,
       );
 
       return processedData;
@@ -627,6 +708,7 @@ export class DashboardService {
     startDate: Date,
     endDate: Date,
     groupBy: 'day' | 'week' | 'month',
+    actor?: { id?: string; rol?: RolUsuario },
   ) {
     const result: PuntoTendencia[] = [];
 
@@ -636,7 +718,7 @@ export class DashboardService {
     // La cuota inicial queda fuera de esta tendencia porque contabilidad la expone separada de cobranza.
 
     // 1) Cobros contables dentro del rango
-    const where = await this.getLedgerCobranzaWhere(startDate, endDate);
+    const where = await this.getLedgerCobranzaWhere(startDate, endDate, actor);
     const ledgerCobros = await this.prisma.journalLine.findMany({
       where,
       select: {
@@ -735,6 +817,7 @@ export class DashboardService {
                q."fechaPago"         AS "fechaPago"
         FROM cuotas q
         JOIN "Prestamo" p ON p.id = q."prestamoId"
+        ${this.joinRutaSupervisorSql(actor)}
         WHERE p."eliminadoEn" IS NULL
           AND p.estado IN ('ACTIVO', 'EN_MORA', 'PAGADO')
           AND q."fechaVencimiento" <= ${endDayEndUTC}
@@ -748,6 +831,7 @@ export class DashboardService {
                q."montoPagado", q."estado", q."fechaPago"
         FROM cuotas q
         JOIN "Prestamo" p ON p.id = q."prestamoId"
+        ${this.joinRutaSupervisorSql(actor)}
         WHERE p."eliminadoEn" IS NULL
           AND p.estado IN ('ACTIVO', 'EN_MORA', 'PAGADO')
           AND q."fechaVencimiento" <= ${endDayEndUTC}
@@ -998,6 +1082,7 @@ export class DashboardService {
   private async getLedgerCobranzaWhere(
     startDate: Date,
     endDate: Date,
+    actor?: { id?: string; rol?: RolUsuario },
   ): Promise<Prisma.JournalLineWhereInput> {
     // Primero, los ids de todos los pagos regularizados
     const regularizedPagoIds = await this.prisma.pago
@@ -1006,6 +1091,18 @@ export class DashboardService {
         select: { id: true },
       })
       .then((pagos) => pagos.map((p) => p.id));
+
+    // Para el supervisor la cobranza del ledger se acota a los pagos de sus
+    // rutas (o registrados por él): el asiento referencia el pago por id, así
+    // que el filtro entra por `journalEntry.referenceId`.
+    const pagosAmbitoIds = this.esSupervisor(actor)
+      ? await this.prisma.pago
+          .findMany({
+            where: { reversion: null, ...this.ambitoPago(actor) },
+            select: { id: true },
+          })
+          .then((pagos) => pagos.map((p) => p.id))
+      : null;
 
     return {
       OR: [
@@ -1020,6 +1117,9 @@ export class DashboardService {
         NOT: {
           referenceId: { in: regularizedPagoIds },
         },
+        ...(pagosAmbitoIds
+          ? { referenceId: { in: pagosAmbitoIds } }
+          : {}),
       },
     };
   }
@@ -1027,8 +1127,9 @@ export class DashboardService {
   private async getLedgerCobranzaTotal(
     startDate: Date,
     endDate: Date,
+    actor?: { id?: string; rol?: RolUsuario },
   ): Promise<number> {
-    const where = await this.getLedgerCobranzaWhere(startDate, endDate);
+    const where = await this.getLedgerCobranzaWhere(startDate, endDate, actor);
     const res = await this.prisma.journalLine.aggregate({
       where,
       _sum: { debitAmount: true },

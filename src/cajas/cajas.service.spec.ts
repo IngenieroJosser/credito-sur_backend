@@ -15,6 +15,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { LedgerService } from '../accounting/ledger.service';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import {
+  RolUsuario,
   TipoCaja,
   TipoDiferenciaArqueo,
   RutaJornadaEstado,
@@ -267,6 +268,45 @@ describe('CajasService', () => {
       expect(result.saldoEsperado).toBe(10000);
       expect(result.desglose.saldoEsperadoCalculado).toBe(10000);
       expect(result.desglose.diferenciaSistema).toBe(0);
+    });
+
+    it('permite al supervisor abrir el preview de su caja personal CAJA-SUP', async () => {
+      // La caja del supervisor es tipo RUTA pero sin ruta asignada (`ruta: null`,
+      // `responsableId` = él). `scopeCajasPorActor` ya se la lista; sin el chequeo
+      // por `responsableId` el assert la rechazaba con 403.
+      prisma.caja.findUnique.mockResolvedValueOnce({
+        id: 'caja-sup-1',
+        nombre: 'Caja Supervisor',
+        saldoActual: 250000,
+        activa: true,
+        tipo: TipoCaja.RUTA,
+        responsableId: 'sup-1',
+        responsable: { id: 'sup-1', nombres: 'Sup', apellidos: 'Er' },
+        rutaId: null,
+        ruta: null,
+      });
+
+      const result = await service.getArqueoPreview(
+        'caja-sup-1',
+        '2026-06-13',
+        { id: 'sup-1', rol: RolUsuario.SUPERVISOR },
+      );
+
+      expect(result).toHaveProperty('cajaId', 'caja-sup-1');
+    });
+
+    it('sigue negando al supervisor la caja de una ruta que no supervisa', async () => {
+      prisma.caja.findUnique.mockResolvedValueOnce({
+        ...CAJA_RUTA_ACTIVA,
+        ruta: { id: 'ruta-1', supervisorId: 'otro-supervisor' },
+      });
+
+      await expect(
+        service.getArqueoPreview('caja-ruta-1', '2026-06-13', {
+          id: 'sup-1',
+          rol: RolUsuario.SUPERVISOR,
+        }),
+      ).rejects.toThrow(/permiso/i);
     });
   });
 

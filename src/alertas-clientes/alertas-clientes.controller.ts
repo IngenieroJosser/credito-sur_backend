@@ -49,6 +49,8 @@ export class AlertasClientesController {
     RolUsuario.COORDINADOR,
     RolUsuario.SUPERVISOR,
     RolUsuario.COBRADOR,
+    RolUsuario.CONTADOR,
+    RolUsuario.PUNTO_DE_VENTA,
   )
   @ApiOperation({ summary: 'Listar alertas de clientes' })
   listar(
@@ -57,14 +59,18 @@ export class AlertasClientesController {
     @Query('cobradorId') cobradorId?: string,
     @Query('clienteId') clienteId?: string,
     @Query('q') q?: string,
+    @Request() req?: RequestConUsuario,
   ) {
-    return this.service.listarAlertas({
-      estado,
-      rutaId,
-      cobradorId,
-      clienteId,
-      q,
-    });
+    return this.service.listarAlertas(
+      {
+        estado,
+        rutaId,
+        cobradorId,
+        clienteId,
+        q,
+      },
+      req?.user,
+    );
   }
 
   @Get(':id')
@@ -74,12 +80,17 @@ export class AlertasClientesController {
     RolUsuario.COORDINADOR,
     RolUsuario.SUPERVISOR,
     RolUsuario.COBRADOR,
+    RolUsuario.CONTADOR,
+    RolUsuario.PUNTO_DE_VENTA,
   )
   @ApiOperation({
     summary: 'Obtener detalle completo de una alerta de cliente',
   })
-  obtenerDetalle(@Param('id') id: string) {
-    return this.service.obtenerDetalleAlerta(id);
+  obtenerDetalle(
+    @Param('id') id: string,
+    @Request() req?: RequestConUsuario,
+  ) {
+    return this.service.obtenerDetalleAlerta(id, req?.user);
   }
 
   @Patch(':id/resolver')

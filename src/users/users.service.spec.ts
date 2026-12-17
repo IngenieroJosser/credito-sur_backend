@@ -548,6 +548,72 @@ describe('UsersService operational detail', () => {
     });
   });
 
+  describe('changePassword', () => {
+    const objetivo = {
+      id: 'usuario-2',
+      rol: RolUsuario.COBRADOR,
+      nombres: 'Ana',
+      apellidos: 'Munoz',
+      nombreUsuario: 'amunoz',
+      esPrincipal: false,
+      hashContrasena: '$argon2id$viejo',
+    };
+
+    it('un ADMIN no puede fijar la clave de un SUPER_ADMINISTRADOR', async () => {
+      // `contrasenaActual` es opcional: sin la guarda de objetivo protegido,
+      // un admin cambiaba la clave del superadmin y entraba con ella.
+      const { service, prisma } = buildService();
+      prisma.usuario.findUnique.mockResolvedValue({
+        ...objetivo,
+        rol: RolUsuario.SUPER_ADMINISTRADOR,
+      });
+
+      await expect(
+        service.changePassword(
+          'usuario-2',
+          { contrasenaNueva: 'clave-nueva-123' },
+          undefined,
+          { id: 'admin-1', rol: RolUsuario.ADMIN },
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.usuario.update).not.toHaveBeenCalled();
+    });
+
+    it('tampoco la del usuario principal', async () => {
+      const { service, prisma } = buildService();
+      prisma.usuario.findUnique.mockResolvedValue({
+        ...objetivo,
+        esPrincipal: true,
+      });
+
+      await expect(
+        service.changePassword(
+          'usuario-2',
+          { contrasenaNueva: 'clave-nueva-123' },
+          undefined,
+          { id: 'admin-1', rol: RolUsuario.ADMIN },
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.usuario.update).not.toHaveBeenCalled();
+    });
+
+    it('un ADMIN si puede fijar la clave de un usuario comun', async () => {
+      const { service, prisma } = buildService();
+      prisma.usuario.findUnique.mockResolvedValue(objetivo);
+      prisma.usuario.update.mockResolvedValue({ id: 'usuario-2' });
+
+      await expect(
+        service.changePassword(
+          'usuario-2',
+          { contrasenaNueva: 'clave-nueva-123' },
+          undefined,
+          { id: 'admin-1', rol: RolUsuario.ADMIN },
+        ),
+      ).resolves.toHaveProperty('message');
+      expect(prisma.usuario.update).toHaveBeenCalled();
+    });
+  });
+
   /**
    * Que no se pueda dejar el sistema sin ningún superadministrador.
    *
