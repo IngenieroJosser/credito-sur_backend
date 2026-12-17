@@ -2442,6 +2442,34 @@ export class ClientsService {
         );
       }
 
+      /*
+       * PUT no pasa por DTO: `nivelRiesgo` y `puntaje` llegan crudos. Sin
+       * esta validacion un enum inventado hacia reventar Prisma con un 500
+       * y un puntaje fuera de rango quedaba guardado — el PATCH si valida
+       * ambos por la via del DTO.
+       */
+      if (clientData.nivelRiesgo != null) {
+        const nivel = unoDeLosPermitidos(
+          clientData.nivelRiesgo,
+          Object.values(NivelRiesgo),
+        );
+        if (!nivel) {
+          throw new BadRequestException(
+            `Nivel de riesgo inválido: ${String(clientData.nivelRiesgo)}.`,
+          );
+        }
+        clientData.nivelRiesgo = nivel;
+      }
+      if (clientData.puntaje != null) {
+        const puntaje = Number(clientData.puntaje);
+        if (!Number.isFinite(puntaje) || puntaje < 0 || puntaje > 100) {
+          throw new BadRequestException(
+            'El puntaje debe ser un número entre 0 y 100.',
+          );
+        }
+        clientData.puntaje = puntaje;
+      }
+
       return await this.guardarEdicion(
         cliente,
         {

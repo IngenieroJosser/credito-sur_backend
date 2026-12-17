@@ -774,14 +774,26 @@ export class AlertasClientesService {
     }
 
     const actualizada = await this.prisma.$transaction(async (tx) => {
-      const resuelta = await tx.alertaCliente.update({
-        where: { id },
+      /*
+       * Reclamo atomico: el chequeo de arriba es solo la via rapida; dos
+       * resoluciones simultaneas pasaban ambas y duplicaban auditoria y el
+       * UPDATE de notificaciones. `updateMany` con el estado en el where
+       * deja pasar a una sola.
+       */
+      const reclamo = await tx.alertaCliente.updateMany({
+        where: { id, estado: { not: 'RESUELTA' } },
         data: {
           estado: 'RESUELTA',
           resueltoPorId: actor.id,
           resueltoEn: new Date(),
           motivoResolucion: dto.motivoResolucion.trim(),
         },
+      });
+      if (reclamo.count !== 1) {
+        throw new BadRequestException('La alerta ya fue resuelta.');
+      }
+      const resuelta = await tx.alertaCliente.findUniqueOrThrow({
+        where: { id },
       });
 
       // Las notificaciones guardan `metadata.estadoAlerta`; sin este UPDATE la

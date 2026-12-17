@@ -885,8 +885,14 @@ export class PaymentsService {
         },
       });
 
+      // El cobrador indicado en el pago es el ultimo recurso: el error de
+      // abajo invita a «indicar el cobrador», pero la asignacion lo pisaba
+      // siempre y un cliente sin ruta no podia cobrarse ni indicando quien
+      // lo recibio.
       cobradorIdVal =
-        asignacionActiva?.cobradorId || asignacionActiva?.ruta?.cobradorId;
+        asignacionActiva?.cobradorId ||
+        asignacionActiva?.ruta?.cobradorId ||
+        cobradorIdVal;
     }
 
     if (!cobradorIdVal) {
@@ -1302,7 +1308,12 @@ export class PaymentsService {
         if (rolActor === RolUsuario.SUPERVISOR && actor?.id) {
           cobradorIdVal = actor.id;
         } else if (!this.isCollector(actor)) {
-          cobradorIdVal = asignacion.ruta?.cobradorId || asignacion.cobradorId;
+          // Mismo respaldo que arriba: si el cliente no tiene ruta, el
+          // cobrador que indico quien registra el pago sigue valiendo.
+          cobradorIdVal =
+            asignacion.ruta?.cobradorId ||
+            asignacion.cobradorId ||
+            cobradorIdVal;
         }
 
         if (!cobradorIdVal) {
