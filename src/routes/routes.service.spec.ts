@@ -3450,6 +3450,9 @@ describe('auditoría de gestiones de visita', () => {
           .fn()
           .mockResolvedValue({ id: 'ruta-1', cobradorId: 'cob-1' }),
       },
+      asignacionRuta: {
+        findFirst: jest.fn().mockResolvedValue({ id: 'asig-1' }),
+      },
       $transaction: jest.fn((cb: (t: unknown) => unknown) => cb(tx)),
     };
 
@@ -3477,6 +3480,77 @@ describe('auditoría de gestiones de visita', () => {
     });
   });
 
+  it('rechaza un estado de visita que el sistema no conoce', async () => {
+    const prisma = {
+      ruta: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ id: 'ruta-1', cobradorId: 'cob-1' }),
+      },
+    };
+
+    await expect(
+      makeService(prisma).registrarVisita(
+        'ruta-1',
+        'cliente-1',
+        'estado-inventado',
+        'nota',
+        actorAdmin,
+      ),
+    ).rejects.toThrow(/estado de visita/i);
+  });
+
+  it('rechaza la visita de un cliente que no pertenece a la ruta', async () => {
+    const prisma = {
+      ruta: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ id: 'ruta-1', cobradorId: 'cob-1' }),
+      },
+      asignacionRuta: { findFirst: jest.fn().mockResolvedValue(null) },
+      prestamo: { findFirst: jest.fn().mockResolvedValue(null) },
+    };
+
+    await expect(
+      makeService(prisma).registrarVisita(
+        'ruta-1',
+        'cliente-ajeno',
+        'ausente',
+        'no estaba',
+        actorAdmin,
+      ),
+    ).rejects.toThrow(/no pertenece a esta ruta/i);
+  });
+
+  it('acepta la visita si el cliente tiene un crédito en la ruta aunque falte la asignación', async () => {
+    const auditoriaCreate = jest.fn().mockResolvedValue({});
+    const tx = txDeVisita(null, auditoriaCreate);
+    const prisma = {
+      ruta: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ id: 'ruta-1', cobradorId: 'cob-1' }),
+      },
+      asignacionRuta: { findFirst: jest.fn().mockResolvedValue(null) },
+      prestamo: {
+        findFirst: jest.fn().mockResolvedValue({ id: 'prestamo-1' }),
+      },
+      $transaction: jest.fn((cb: (t: unknown) => unknown) => cb(tx)),
+    };
+
+    const visita = await makeService(prisma).registrarVisita(
+      'ruta-1',
+      'cliente-1',
+      'ausente',
+      'no estaba',
+      actorAdmin,
+      '2026-12-10',
+    );
+
+    expect(visita.id).toBe('visita-1');
+    expect(tx.registroVisita.upsert).toHaveBeenCalled();
+  });
+
   it('no audita cuando el upsert no cambia el estado', async () => {
     const auditoriaCreate = jest.fn().mockResolvedValue({});
     const tx = txDeVisita(
@@ -3493,6 +3567,9 @@ describe('auditoría de gestiones de visita', () => {
         findFirst: jest
           .fn()
           .mockResolvedValue({ id: 'ruta-1', cobradorId: 'cob-1' }),
+      },
+      asignacionRuta: {
+        findFirst: jest.fn().mockResolvedValue({ id: 'asig-1' }),
       },
       $transaction: jest.fn((cb: (t: unknown) => unknown) => cb(tx)),
     };
