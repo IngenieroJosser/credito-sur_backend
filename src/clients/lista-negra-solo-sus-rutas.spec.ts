@@ -101,3 +101,67 @@ describe('lista negra · alcance del coordinador', () => {
     );
   });
 });
+
+/**
+ * Archivar o restaurar un cliente archiva también TODOS sus créditos: es la
+ * misma sanción que la lista negra un piso más abajo. El coordinador solo lo
+ * hace sobre clientes de rutas que coordina.
+ */
+describe('archivar/restaurar cliente · alcance del coordinador', () => {
+  const coordinador = { id: 'coord-1', rol: RolUsuario.COORDINADOR };
+
+  function servicioCliente(alcanzable: boolean, eliminadoEn: Date | null) {
+    const findUnique = jest.fn().mockResolvedValue({
+      ...CLIENTE,
+      eliminadoEn,
+    });
+    const findFirst = jest.fn().mockResolvedValue(alcanzable ? { id: 'cli-1' } : null);
+    const doble: Partial<DobleDePrisma> = {
+      cliente: { findUnique, findFirst },
+      $transaction: jest.fn(),
+    };
+    const auditService = { create: jest.fn().mockResolvedValue({}) };
+    const svc = new ClientsService(
+      comoPrisma(doble),
+      auditService as unknown as AuditService,
+      undefined as never,
+      undefined as never,
+      undefined as never,
+    );
+    return { svc, findFirst };
+  }
+
+  it('un coordinador NO puede archivar un cliente de otra ruta', async () => {
+    const { svc } = servicioCliente(false, null);
+
+    await expect(svc.remove('cli-1', coordinador)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+  });
+
+  it('un coordinador NO puede restaurar un cliente archivado ajeno', async () => {
+    const { svc, findFirst } = servicioCliente(false, new Date());
+
+    await expect(svc.restore('cli-1', coordinador)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    // La guarda corre sobre el registro archivado (sin filtro eliminadoEn).
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.not.objectContaining({ eliminadoEn: null }),
+      }),
+    );
+  });
+
+  it('un ADMIN archiva sin que la ruta importe', async () => {
+    const { svc } = servicioCliente(false, null);
+    // Para ADMIN la guarda retorna antes de consultar: solo hace falta que
+    // el findUnique del cliente responda y la transacción falle controlado.
+    const prisma = (svc as unknown as { prisma: DobleDePrisma }).prisma;
+    prisma.$transaction = jest.fn().mockRejectedValue(new Error('tx'));
+
+    await expect(
+      svc.remove('cli-1', { id: 'adm-1', rol: RolUsuario.ADMIN }),
+    ).rejects.toThrow('tx');
+  });
+});

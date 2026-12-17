@@ -43,6 +43,9 @@ const makePrisma = () => {
 
   return {
     cliente: {
+      // La guarda de ámbito del que reporta pregunta si el cliente le
+      // pertenece; por defecto sí.
+      findFirst: jest.fn().mockResolvedValue({ id: 'cliente-1' }),
       findUnique: jest.fn().mockResolvedValue({
         id: 'cliente-1',
         codigo: 'C001',
@@ -349,6 +352,42 @@ describe('AlertasClientesService', () => {
       ]),
       skipDuplicates: true,
     });
+  });
+
+  it('un supervisor NO puede reportar un cliente de otra ruta', async () => {
+    const prisma = makePrisma();
+    prisma.cliente.findFirst.mockResolvedValue(null);
+
+    await expect(
+      makeService(prisma).reportarClienteNoUbicado(
+        {
+          clienteId: 'cliente-ajeno',
+          motivo: 'NO_LOCALIZADO',
+          descripcion: 'No fue ubicado',
+          observacionesReportante: 'Intento de reporte fuera de ámbito',
+        },
+        makeActor(RolUsuario.SUPERVISOR),
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma._tx.alertaCliente.create).not.toHaveBeenCalled();
+  });
+
+  it('un coordinador NO puede reportar un cliente fuera de sus rutas', async () => {
+    const prisma = makePrisma();
+    prisma.cliente.findFirst.mockResolvedValue(null);
+
+    await expect(
+      makeService(prisma).reportarClienteNoUbicado(
+        {
+          clienteId: 'cliente-ajeno',
+          motivo: 'NO_LOCALIZADO',
+          descripcion: 'No fue ubicado',
+          observacionesReportante: 'Intento de reporte fuera de ámbito',
+        },
+        makeActor(RolUsuario.COORDINADOR),
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma._tx.alertaCliente.create).not.toHaveBeenCalled();
   });
 
   it('lista alertas filtradas por ruta y estado', async () => {

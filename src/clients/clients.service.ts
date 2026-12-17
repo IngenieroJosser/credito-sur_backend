@@ -375,6 +375,11 @@ export class ClientsService {
       throw new NotFoundException('Cliente no encontrado');
     }
 
+    // El coordinador edita clientes de cualquier ruta en lectura, pero la
+    // escritura queda acotada a las que coordina — igual que blacklist,
+    // archivado y restauración.
+    await this.assertCoordinadorAlcanzaCliente(id, actor);
+
     // Control de conflictos (bloqueo optimista): si el cliente fue modificado
     // por otra persona/dispositivo DESPUÉS de que este usuario empezó a editar,
     // no sobrescribimos en silencio. Se rechaza como conflicto (409) y el sync
@@ -403,9 +408,18 @@ export class ClientsService {
     return clienteConArchivos;
   }
 
-  async remove(id: string, userId: string) {
+  async remove(
+    id: string,
+    actor?: { id?: string; rol?: RolUsuario } | null,
+  ) {
+    const userId = actor?.id || '';
     const cliente = await this.prisma.cliente.findUnique({ where: { id } });
     if (!cliente) throw new NotFoundException('Cliente no encontrado');
+
+    // Archivar un cliente archiva también TODOS sus créditos: un coordinador
+    // solo puede hacerlo sobre clientes de rutas que coordina, la misma
+    // frontera que la lista negra.
+    await this.assertCoordinadorAlcanzaCliente(id, actor);
 
     // El cliente y sus créditos se archivan juntos, en la misma transacción.
     // Antes solo se marcaba el cliente: sus créditos seguían ACTIVOS y aparecían
@@ -494,9 +508,19 @@ export class ClientsService {
     return clienteEliminado;
   }
 
-  async restore(id: string, userId: string) {
+  async restore(
+    id: string,
+    actor?: { id?: string; rol?: RolUsuario } | null,
+  ) {
+    const userId = actor?.id || '';
     const cliente = await this.prisma.cliente.findUnique({ where: { id } });
     if (!cliente) throw new NotFoundException('Cliente no encontrado');
+
+    // La restauración devuelve al cliente y a sus créditos a la operación:
+    // mismo perímetro que el archivado, sobre el registro ya archivado.
+    await this.assertCoordinadorAlcanzaCliente(id, actor, {
+      incluirArchivados: true,
+    });
 
     // La marca de tiempo de archivado identifica a los créditos que se
     // archivaron junto con el cliente (ver `remove`). Sin ella no hay nada que
@@ -2183,6 +2207,27 @@ export class ClientsService {
 
       // El cliente ya fue creado con estado PENDIENTE, ahora lo activamos
       const cliente = await this.prisma.$transaction(async (tx) => {
+        // Reclamo atómico: solo una revisión puede ganar la solicitud. Sin
+        // esto, aprobar dos veces (o aprobar y luego rechazar por otro
+        // camino) reescribía el estado y volvía a notificar; y el rechazo
+        // posterior archivaba un cliente que ya estaba activo.
+        const reclamo = await tx.aprobacion.updateMany({
+          where: { id, estado: EstadoAprobacion.PENDIENTE },
+          data: {
+            estado: EstadoAprobacion.APROBADO,
+            aprobadoPorId,
+            revisadoEn: new Date(),
+            datosAprobados: datosAprobados
+              ? JSON.stringify(datosAprobados)
+              : undefined,
+          },
+        });
+        if (reclamo.count !== 1) {
+          throw new BadRequestException(
+            'Esta solicitud ya fue revisada por otro usuario',
+          );
+        }
+
         const anterior = await tx.cliente.findUniqueOrThrow({ where: { id: aprobacion.referenciaId } });
         const actualizado = await tx.cliente.update({
           where: { id: anterior.id, version: anterior.version },
@@ -2203,18 +2248,6 @@ export class ClientsService {
 
         // Los archivos ya fueron creados en createClient, no es necesario volver a crearlos aquí
 
-        // Actualizar la aprobación
-        await tx.aprobacion.update({
-          where: { id },
-          data: {
-            aprobadoPorId,
-            estado: 'APROBADO',
-            datosAprobados: datosAprobados
-              ? JSON.stringify(datosAprobados)
-              : undefined,
-            revisadoEn: new Date(),
-          },
-        });
         await auditarEdicionCliente(tx, { id: aprobadoPorId }, anterior, actualizado, 'APROBACION');
         return actualizado;
       });
@@ -2266,16 +2299,23 @@ export class ClientsService {
       const datosSolicitud = JSON.parse(aprobacion.datosSolicitud as string);
 
       const clienteRechazado = await this.prisma.$transaction(async (tx) => {
-        // Actualizar la aprobación como rechazada
-        await tx.aprobacion.update({
-          where: { id },
+        // Mismo reclamo atómico que en approveClient: una solicitud ya
+        // revisada (aprobada o rechazada) no se puede volver a decidir, y
+        // sin la condición dos revisiones simultáneas pasarían juntas.
+        const reclamo = await tx.aprobacion.updateMany({
+          where: { id, estado: EstadoAprobacion.PENDIENTE },
           data: {
             aprobadoPorId: rechazadoPorId,
-            estado: 'RECHAZADO',
+            estado: EstadoAprobacion.RECHAZADO,
             datosAprobados: razon ? JSON.stringify({ razon }) : undefined,
             revisadoEn: new Date(),
           },
         });
+        if (reclamo.count !== 1) {
+          throw new BadRequestException(
+            'Esta solicitud ya fue revisada por otro usuario',
+          );
+        }
 
         // También actualizamos el estado del cliente a RECHAZADO
         const actualizado = await tx.cliente.update({
@@ -2370,6 +2410,10 @@ export class ClientsService {
       if (!cliente) {
         throw new NotFoundException('Cliente no encontrado');
       }
+
+      // PUT es solo oficina/coordinación, pero el coordinador sigue acotado
+      // a los clientes de las rutas que coordina.
+      await this.assertCoordinadorAlcanzaCliente(id, actor);
 
       if (
         data.version != null &&
@@ -2556,6 +2600,7 @@ export class ClientsService {
   private async assertCoordinadorAlcanzaCliente(
     clienteId: string,
     actor?: { id?: string; rol?: RolUsuario } | null,
+    opciones?: { incluirArchivados?: boolean },
   ) {
     if (
       String(actor?.rol || '').toUpperCase() !== RolUsuario.COORDINADOR ||
@@ -2566,7 +2611,9 @@ export class ClientsService {
     const alcanzable = await this.prisma.cliente.findFirst({
       where: {
         id: clienteId,
-        eliminadoEn: null,
+        // Al restaurar el cliente ya está archivado: la misma frontera se
+        // aplica, solo que sobre el registro tal cual está.
+        ...(opciones?.incluirArchivados ? {} : { eliminadoEn: null }),
         OR: [
           {
             asignacionesRuta: {
@@ -2590,7 +2637,7 @@ export class ClientsService {
 
     if (!alcanzable) {
       throw new ForbiddenException(
-        'No tienes permiso para modificar la lista negra de este cliente: no pertenece a una ruta que coordinas.',
+        'No tienes permiso para modificar este cliente: no pertenece a una ruta que coordinas.',
       );
     }
   }

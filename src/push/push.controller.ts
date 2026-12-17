@@ -85,11 +85,17 @@ export class PushController {
     });
   }
 
+  /*
+   * Sin COORDINADOR: este endpoint difunde texto arbitrario a usuarios o a
+   * roles enteros (`userId`/`roleFilter`), y el frontend no lo usa —la app
+   * solo llama a `/push/test`, que se limita al propio usuario—. Un
+   * coordinador podía mandarle a todo el superadmin un aviso falso con la
+   * forma de una notificación real del sistema.
+   */
   @Post('send')
   @Roles(
     RolUsuario.SUPER_ADMINISTRADOR,
     RolUsuario.ADMIN,
-    RolUsuario.COORDINADOR,
   )
   @ApiOperation({ summary: 'Enviar notificación push' })
   // El DTO ya existia (`pushService.sendPushNotification` lo declara como parametro) y este

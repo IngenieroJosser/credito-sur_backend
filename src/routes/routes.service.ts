@@ -2022,6 +2022,26 @@ export class RoutesService {
   async update(id: string, updateRouteDto: UpdateRouteDto, actor?: RouteActor) {
     await this.assertSupervisorOwnRoute(id, actor);
 
+    /*
+     * El supervisor edita lo cosmético de su ruta; la estructura —quién
+     * cobra, quién supervisa, quién coordina— es de coordinación/oficina.
+     * Sin esta guarda un supervisor se cambiaba el `cobradorId` (y con él la
+     * caja donde entra el efectivo y todas las asignaciones de visita) o le
+     * cedía la ruta a otro supervisor con un PATCH.
+     */
+    if (this.isAssignedRouteSupervisor(actor)) {
+      const camposDeEstructura = [
+        'cobradorId',
+        'supervisorId',
+        'coordinadorId',
+      ] as const;
+      if (camposDeEstructura.some((c) => updateRouteDto[c] !== undefined)) {
+        throw new ForbiddenException(
+          'Solo coordinación puede cambiar el cobrador, el supervisor o el coordinador de una ruta.',
+        );
+      }
+    }
+
     // Verificar si la ruta existe
 
     const existingRoute = await this.prisma.ruta.findFirst({
@@ -3518,6 +3538,27 @@ export class RoutesService {
     fechaOperativa?: string,
     origenGestion?: string,
   ) {
+    /*
+     * `estadoVisita` llega crudo del body (no hay DTO): sin lista blanca se
+     * podia guardar cualquier texto y la jornada —que compara contra
+     * 'ausente', 'pagado', 'reprogramado'…— lo leia como un estado mas.
+     * La lista es la de los valores que el sistema mismo escribe.
+     */
+    const estado = String(estadoVisita || '').trim().toLowerCase();
+    const ESTADOS_VISITA = new Set([
+      'ausente',
+      'pagado',
+      'reprogramado',
+      'gestionado',
+      'pendiente',
+      'anulada',
+    ]);
+    if (!ESTADOS_VISITA.has(estado)) {
+      throw new BadRequestException(
+        `Estado de visita no válido: ${String(estadoVisita)}.`,
+      );
+    }
+
     await this.assertCollectorOwnRoute(rutaId, actor);
     await this.assertSupervisorOwnRoute(rutaId, actor);
 
@@ -3530,6 +3571,31 @@ export class RoutesService {
 
     if (!ruta) {
       throw new NotFoundException('Ruta no encontrada');
+    }
+
+    /*
+     * La visita solo existe para un cliente DE la ruta. La jornada se arma
+     * con las asignaciones activas (que a su vez salen de los creditos con
+     * `rutaId`), pero se acepta tambien el credito directo: si la
+     * sincronizacion de asignaciones aun no corrio, el cliente sigue siendo
+     * de la ruta. Sin esta guarda se podia registrar la visita de cualquier
+     * cliente del sistema sobre la ruta propia — un "ausente" o "pagado"
+     * inventado que despues cuenta en la jornada y en el cierre.
+     */
+    const asignacion = await this.prisma.asignacionRuta.findFirst({
+      where: { rutaId, clienteId, activa: true },
+      select: { id: true },
+    });
+    if (!asignacion) {
+      const creditoEnRuta = await this.prisma.prestamo.findFirst({
+        where: { clienteId, rutaId, eliminadoEn: null },
+        select: { id: true },
+      });
+      if (!creditoEnRuta) {
+        throw new NotFoundException(
+          'El cliente no pertenece a esta ruta.',
+        );
+      }
     }
 
     const notasFinales = origenGestion
@@ -3564,17 +3630,17 @@ export class RoutesService {
           cobradorId: ruta.cobradorId,
           registradoPorId: actor?.id || null,
           fechaVisita: fechaKey,
-          estadoVisita,
+          estadoVisita: estado,
           notas: notasFinales,
         },
         update: {
-          estadoVisita,
+          estadoVisita: estado,
           notas: notasFinales,
           registradoPorId: actor?.id || null,
         },
       });
 
-      const estadoCambio = anterior?.estadoVisita !== estadoVisita;
+      const estadoCambio = anterior?.estadoVisita !== estado;
       if (actor?.id && estadoCambio) {
         await tx.registroAuditoria.create({
           data: {
@@ -3597,7 +3663,7 @@ export class RoutesService {
               rutaId,
               clienteId,
               fechaVisita: fechaKey,
-              estadoVisita,
+              estadoVisita: estado,
               notas: notasFinales,
               origenGestion: origenGestion ?? null,
             },
@@ -3613,7 +3679,7 @@ export class RoutesService {
       accion: 'VISITA_REGISTRADA',
       rutaId,
       clienteId,
-      estadoVisita,
+      estadoVisita: estado,
       notasVisita: resultado.notas,
       fechaVisita: resultado.fechaVisita,
     });

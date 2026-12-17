@@ -5455,6 +5455,28 @@ export class AccountingService {
       if (existente) return existente;
     }
 
+    /*
+     * El abono solo existe para cancelar una deuda real. Sin esta guarda
+     * cualquier rol de oficina podia "pagar" la deuda de un usuario que no
+     * debe nada —o de uno que ni siquiera es de ruta— y el sistema registraba
+     * un INGRESO en caja y un credito a 1.4.1: plata que aparece de la nada
+     * en los reportes de recaudo y una cuenta por cobrar en negativo.
+     *
+     * El tope es la misma deuda que muestra `GET /deudas-cobradores` y que el
+     * modal del frontend ya respeta (`monto <= totalDeuda`); aqui se repite
+     * contra llamadas directas a la API.
+     */
+    const deudores = await this.getDeudoresCobrador();
+    const deudaPendiente =
+      deudores.find((d) => d.cobradorId === cobradorId)?.totalDeuda ?? 0;
+    if (!(deudaPendiente >= montoClean)) {
+      throw new BadRequestException(
+        deudaPendiente <= 0
+          ? 'Este usuario no tiene deuda pendiente que abonar'
+          : `El abono de ${formatCurrency(montoClean)} supera la deuda pendiente de ${formatCurrency(deudaPendiente)}`,
+      );
+    }
+
     // 1. Resolver caja destino (por defecto Caja Principal)
     let cajaDestino = null;
     if (cajaIdDestino) {
@@ -5463,13 +5485,18 @@ export class AccountingService {
       });
       if (!cajaDestino)
         throw new NotFoundException('Caja destino no encontrada');
+      // Un abono no puede engordar una caja apagada: el dinero tiene que
+      // entrar a una caja que opera.
+      if (!cajaDestino.activa) {
+        throw new BadRequestException('La caja destino no está activa');
+      }
     } else {
       cajaDestino = await this.prisma.caja.findFirst({
-        where: { codigo: 'CAJA-OFICINA' },
+        where: { codigo: 'CAJA-OFICINA', activa: true },
       });
       if (!cajaDestino) {
         cajaDestino = await this.prisma.caja.findFirst({
-          where: { codigo: 'CAJA-PRINCIPAL' },
+          where: { codigo: 'CAJA-PRINCIPAL', activa: true },
         });
       }
       if (!cajaDestino)
