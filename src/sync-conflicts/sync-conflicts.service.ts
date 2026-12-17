@@ -143,8 +143,24 @@ export class SyncConflictsService {
       where: { id },
     });
     if (!conflict) throw new BadRequestException('Conflicto no encontrado');
-    if (conflict.estadoResolucion !== 'PENDIENTE')
+
+    /*
+     * Un RESOLVIENDO viejo es un intento que murio a mitad del replay: el
+     * reclamo de abajo lo retoma pasado 1 minuto. Si aqui se rechazara todo
+     * lo que no sea PENDIENTE, ese conflicto quedaria atascado para siempre
+     * — «ya fue resuelto» sin haberse resuelto—. Por eso el chequeo temprano
+     * deja pasar al RESOLVIENDO rancio y decide el updateMany.
+     */
+    const haceUnMinuto = new Date(Date.now() - 60_000);
+    const esResolviendoRancio =
+      conflict.estadoResolucion === 'RESOLVIENDO' &&
+      conflict.actualizadoEn < haceUnMinuto;
+    if (
+      conflict.estadoResolucion !== 'PENDIENTE' &&
+      !esResolviendoRancio
+    ) {
       throw new BadRequestException('El conflicto ya fue resuelto');
+    }
 
     await this.assertCoordinadorAlcanzaConflicto(conflict, actor);
 
@@ -159,7 +175,6 @@ export class SyncConflictsService {
     // y el replay aplicaría la operación offline dos veces (pago duplicado).
     // RESOLVIENDO es un estado transitorio: si el proceso muere a mitad del
     // replay queda marcado, y pasado 1 minuto otro intento puede retomarlo.
-    const haceUnMinuto = new Date(Date.now() - 60_000);
     const reclamo = await this.prisma.syncConflict.updateMany({
       where: {
         id,

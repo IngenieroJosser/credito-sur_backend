@@ -24,7 +24,8 @@ const makePrisma = () => {
         clienteId: 'cliente-1',
         estado: 'ACTIVA',
       }),
-      update: jest.fn().mockResolvedValue({
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUniqueOrThrow: jest.fn().mockResolvedValue({
         id: 'alerta-1',
         estado: 'RESUELTA',
       }),
@@ -450,8 +451,8 @@ describe('AlertasClientesService', () => {
       makeActor(RolUsuario.ADMIN),
     );
 
-    expect(prisma._tx.alertaCliente.update).toHaveBeenCalledWith({
-      where: { id: 'alerta-1' },
+    expect(prisma._tx.alertaCliente.updateMany).toHaveBeenCalledWith({
+      where: { id: 'alerta-1', estado: { not: 'RESUELTA' } },
       data: expect.objectContaining({
         estado: 'RESUELTA',
         resueltoPorId: 'usuario-reportante-1',
