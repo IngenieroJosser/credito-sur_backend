@@ -506,6 +506,47 @@ async function verificarSinAprobacionesPendientes(
 }
 
 /**
+ * Reparto del abonado corregido entre capital e interés con la regla
+ * histórica (la misma de `partesPendientes` y de la importación): el
+ * dinero cubre primero el interés y luego el capital; la mora nunca.
+ * Solo aplica a cuotas sin DetallePago: con pagos reales la cobertura
+ * viene de los detalles y no se reescribe. Los totales del préstamo solo
+ * se mueven cuando el abonado fue parte de la corrección.
+ *
+ * `deltaPagado` se mide con el valor BRUTO enviado (no el `montoPagado`
+ * topado a la obligación): la parte que excede la cuota ya entra por
+ * `excedentes` y distribuirla dos veces inflaría el saldo. Las
+ * correcciones que solo tocan la obligación no mueven este delta: su
+ * excedente ya se deriva del `montoPagado` resultante.
+ */
+function calcularAjustesPagado(
+  cuotasCorregidas: readonly CuotaCorregida[],
+  pagadoInput: ReadonlyMap<string, number>,
+): { ajustesPagado: PlanEditado['ajustesPagado']; deltaPagado: number } {
+  const antesPorCuota = new Map(cuotasCorregidas.map((c) => [c.id, c.antes]));
+  const deltaPagado = [...pagadoInput].reduce(
+    (s, [cuotaId, pagado]) => s + pagado - (antesPorCuota.get(cuotaId)?.montoPagado ?? 0), 0);
+  const cubiertoHistorico = (pagado: number, capital: number, interes: number) => {
+    const i = Math.min(pagado, interes);
+    return { interes: i, capital: Math.min(Math.max(0, pagado - interes), capital) };
+  };
+  let dTotal = 0, dCapital = 0, dInteres = 0;
+  for (const c of cuotasCorregidas) {
+    const input = pagadoInput.get(c.id);
+    if (input === undefined || c.detalles > 0 || c.pagos.monto > 0) continue;
+    const antes = cubiertoHistorico(c.antes.montoPagado, c.antes.montoCapital, c.antes.montoInteres);
+    const despues = cubiertoHistorico(c.montoPagado, c.montoCapital, c.montoInteres);
+    dTotal += input - c.antes.montoPagado;
+    dCapital += despues.capital - antes.capital;
+    dInteres += despues.interes - antes.interes;
+  }
+  const ajustesPagado = dTotal !== 0 || dCapital !== 0 || dInteres !== 0
+    ? { total: dTotal, capital: dCapital, interes: dInteres }
+    : null;
+  return { ajustesPagado, deltaPagado };
+}
+
+/**
  * Cálculo puro del plan editado: corrección de obligaciones, proyección de
  * cuotas restantes, distribución del excedente, estado resultante e
  * instantáneas antes/después para la huella y la auditoría.
@@ -545,35 +586,7 @@ function construirPlanEditado(
     correcciones.filter((c) => c.montoPagado !== undefined)
       .map((c) => [c.cuotaId, c.montoPagado as number]),
   );
-  const antesPorCuota = new Map(cuotasCorregidas.map((c) => [c.id, c.antes]));
-  const deltaPagado = [...pagadoInput].reduce(
-    (s, [cuotaId, pagado]) => s + pagado - (antesPorCuota.get(cuotaId)?.montoPagado ?? 0), 0);
-  // Reparto del abonado corregido entre capital e interés con la regla
-  // histórica (la misma de `partesPendientes` y de la importación): el
-  // dinero cubre primero el interés y luego el capital; la mora nunca.
-  // Solo aplica a cuotas sin DetallePago: con pagos reales la cobertura
-  // viene de los detalles y no se reescribe. Los totales del préstamo solo
-  // se mueven cuando el abonado fue parte de la corrección.
-  const cubiertoHistorico = (pagado: number, capital: number, interes: number) => {
-    const i = Math.min(pagado, interes);
-    return { interes: i, capital: Math.min(Math.max(0, pagado - interes), capital) };
-  };
-  let ajustesPagado: PlanEditado['ajustesPagado'] = null;
-  if (pagadoInput.size) {
-    let dTotal = 0, dCapital = 0, dInteres = 0;
-    for (const c of cuotasCorregidas) {
-      const input = pagadoInput.get(c.id);
-      if (input === undefined || c.detalles > 0 || c.pagos.monto > 0) continue;
-      const antes = cubiertoHistorico(c.antes.montoPagado, c.antes.montoCapital, c.antes.montoInteres);
-      const despues = cubiertoHistorico(c.montoPagado, c.montoCapital, c.montoInteres);
-      dTotal += input - c.antes.montoPagado;
-      dCapital += despues.capital - antes.capital;
-      dInteres += despues.interes - antes.interes;
-    }
-    if (dTotal !== 0 || dCapital !== 0 || dInteres !== 0) {
-      ajustesPagado = { total: dTotal, capital: dCapital, interes: dInteres };
-    }
-  }
+  const { ajustesPagado, deltaPagado } = calcularAjustesPagado(cuotasCorregidas, pagadoInput);
   const montoEfectivo = correcciones.length ? Number(credito.monto) + deltaCapital : monto;
   const interesTotalEfectivo = correcciones.length ? Number(credito.interesTotal) + deltaInteres : interesTotal;
   const precioEfectivo = articulo && !e.editaPrecio && credito.precioVentaArticulo !== null
