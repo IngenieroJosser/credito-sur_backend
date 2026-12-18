@@ -184,6 +184,14 @@ interface PlanEditado {
   deltaCapital: number;
   deltaInteres: number;
   deltaObligacion: number;
+  /**
+   * Movimiento de los acumulados del préstamo por corrección del abonado
+   * (solo cuotas históricas sin DetallePago). `total` es el delta de
+   * `montoPagado`; `capital`/`interes` reparten ese dinero con la misma
+   * cascada de la importación (interés primero, capital después, mora
+   * nunca). Null cuando ninguna cuota corregida es histórica.
+   */
+  ajustesPagado: { total: number; capital: number; interes: number } | null;
   montoEfectivo: number;
   interesTotalEfectivo: number;
   precioEfectivo: number | null;
@@ -311,6 +319,11 @@ async function cargarYValidarEdicion(
   const articulo = credito.tipoPrestamo === 'ARTICULO';
   const correcciones = cambios.correccionesCuotas ?? [];
   const corrigeLiquidado = credito.estado === EstadoPrestamo.PAGADO && correcciones.length > 0;
+  if (correcciones.some((c) => c.montoPagado !== undefined) && !credito.cargaHistoricaEn) {
+    throw new BadRequestException(
+      'El abonado de una cuota solo se corrige en créditos importados; los pagos reales se revierten desde el historial de pagos.',
+    );
+  }
   validarReglasEstadoYArticulo(credito, cambios, articulo, corrigeLiquidado);
   validarCombinacionDeCambios(cambios, correcciones, corrigeLiquidado);
   const frecuencia = cambios.frecuenciaPago ?? credito.frecuenciaPago;
@@ -493,6 +506,47 @@ async function verificarSinAprobacionesPendientes(
 }
 
 /**
+ * Reparto del abonado corregido entre capital e interés con la regla
+ * histórica (la misma de `partesPendientes` y de la importación): el
+ * dinero cubre primero el interés y luego el capital; la mora nunca.
+ * Solo aplica a cuotas sin DetallePago: con pagos reales la cobertura
+ * viene de los detalles y no se reescribe. Los totales del préstamo solo
+ * se mueven cuando el abonado fue parte de la corrección.
+ *
+ * `deltaPagado` se mide con el valor BRUTO enviado (no el `montoPagado`
+ * topado a la obligación): la parte que excede la cuota ya entra por
+ * `excedentes` y distribuirla dos veces inflaría el saldo. Las
+ * correcciones que solo tocan la obligación no mueven este delta: su
+ * excedente ya se deriva del `montoPagado` resultante.
+ */
+function calcularAjustesPagado(
+  cuotasCorregidas: readonly CuotaCorregida[],
+  pagadoInput: ReadonlyMap<string, number>,
+): { ajustesPagado: PlanEditado['ajustesPagado']; deltaPagado: number } {
+  const antesPorCuota = new Map(cuotasCorregidas.map((c) => [c.id, c.antes]));
+  const deltaPagado = [...pagadoInput].reduce(
+    (s, [cuotaId, pagado]) => s + pagado - (antesPorCuota.get(cuotaId)?.montoPagado ?? 0), 0);
+  const cubiertoHistorico = (pagado: number, capital: number, interes: number) => {
+    const i = Math.min(pagado, interes);
+    return { interes: i, capital: Math.min(Math.max(0, pagado - interes), capital) };
+  };
+  let dTotal = 0, dCapital = 0, dInteres = 0;
+  for (const c of cuotasCorregidas) {
+    const input = pagadoInput.get(c.id);
+    if (input === undefined || c.detalles > 0 || c.pagos.monto > 0) continue;
+    const antes = cubiertoHistorico(c.antes.montoPagado, c.antes.montoCapital, c.antes.montoInteres);
+    const despues = cubiertoHistorico(c.montoPagado, c.montoCapital, c.montoInteres);
+    dTotal += input - c.antes.montoPagado;
+    dCapital += despues.capital - antes.capital;
+    dInteres += despues.interes - antes.interes;
+  }
+  const ajustesPagado = dTotal !== 0 || dCapital !== 0 || dInteres !== 0
+    ? { total: dTotal, capital: dCapital, interes: dInteres }
+    : null;
+  return { ajustesPagado, deltaPagado };
+}
+
+/**
  * Cálculo puro del plan editado: corrección de obligaciones, proyección de
  * cuotas restantes, distribución del excedente, estado resultante e
  * instantáneas antes/después para la huella y la auditoría.
@@ -522,6 +576,17 @@ function construirPlanEditado(
     ? cuotasCorregidas.reduce((s, c) => s + c.montoInteres - c.antes.montoInteres, 0) : 0;
   const deltaObligacion = correcciones.length
     ? cuotasCorregidas.reduce((s, c) => s + c.monto - c.antes.monto, 0) : 0;
+  // El abonado corregido mueve el pendiente en sentido contrario: más dinero
+  // registrado como pagado, menos saldo. Se mide con el valor BRUTO enviado
+  // (no el `montoPagado` topado a la obligación): la parte que excede la
+  // cuota ya entra por `excedentes` y distribuirla dos veces inflaría el saldo.
+  // Las correcciones que solo tocan la obligación no mueven este delta: su
+  // excedente ya se deriva del `montoPagado` resultante.
+  const pagadoInput = new Map(
+    correcciones.filter((c) => c.montoPagado !== undefined)
+      .map((c) => [c.cuotaId, c.montoPagado as number]),
+  );
+  const { ajustesPagado, deltaPagado } = calcularAjustesPagado(cuotasCorregidas, pagadoInput);
   const montoEfectivo = correcciones.length ? Number(credito.monto) + deltaCapital : monto;
   const interesTotalEfectivo = correcciones.length ? Number(credito.interesTotal) + deltaInteres : interesTotal;
   const precioEfectivo = articulo && !e.editaPrecio && credito.precioVentaArticulo !== null
@@ -537,7 +602,7 @@ function construirPlanEditado(
     interes: Number(credito.interesTotal) + deltaInteres,
     // El saldo base son las obligaciones pendientes tras la corrección:
     // el cambio de importe más el excedente que quedó sin obligación.
-    saldo: Number(credito.saldoPendiente) + deltaObligacion +
+    saldo: Number(credito.saldoPendiente) + deltaObligacion - deltaPagado +
       excedentes.reduce((s, exc) => s + exc.monto, 0),
     condonado: Number(credito.interesCondonado),
   }, {
@@ -563,7 +628,7 @@ function construirPlanEditado(
     cuotas, nuevas, cuotasCorregidas, correcciones, cambioArticulo, excedentes, excedenteResult, remanenteTotal,
   });
   return {
-    cuotasCorregidas, excedentes, deltaCapital, deltaInteres, deltaObligacion,
+    cuotasCorregidas, excedentes, deltaCapital, deltaInteres, deltaObligacion, ajustesPagado,
     montoEfectivo, interesTotalEfectivo, precioEfectivo,
     conservadas, futuras, nuevas, excedenteResult,
     excedenteAplicado, remanenteTotal, saldoFinal, fechaPrimerCobro, estado,
@@ -886,6 +951,14 @@ function datosActualizacionPrestamo(c: ConfirmacionEdicion, nuevas: readonly Cuo
     precioVentaArticulo,
     margenArticulo,
     saldoPendiente: plan.saldoFinal, interesTotal: plan.interesTotalEfectivo,
+    // Abonado corregido en cartera histórica: los acumulados del préstamo
+    // se mueven con él (la mora pagada nunca cambia: la histórica no la cubre).
+    totalPagado: plan.ajustesPagado?.total
+      ? Number(credito.totalPagado) + plan.ajustesPagado.total : undefined,
+    capitalPagado: plan.ajustesPagado?.capital
+      ? Number(credito.capitalPagado) + plan.ajustesPagado.capital : undefined,
+    interesPagado: plan.ajustesPagado?.interes
+      ? Number(credito.interesPagado) + plan.ajustesPagado.interes : undefined,
     interesCondonado: plan.excedenteResult.interesCondonadoAdicional > 0
       ? Number(credito.interesCondonado) + plan.excedenteResult.interesCondonadoAdicional : undefined,
     tasaInteres: cambios.tasaInteres, tipoAmortizacion: cambios.tipoAmortizacion,

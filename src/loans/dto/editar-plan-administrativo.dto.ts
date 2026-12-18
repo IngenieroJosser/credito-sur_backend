@@ -31,6 +31,17 @@ export class CorreccionCuotaDto {
   @Min(0)
   @Max(999_999_999)
   montoInteresMora?: number;
+
+  /**
+   * Abonado registrado en la cuota, corregido. Solo aplica a cuotas de
+   * cartera histórica importada (sin DetallePago detrás): los pagos reales
+   * se corrigen por reversión, nunca reescribiendo el abonado.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(999_999_999)
+  montoPagado?: number;
 }
 
 export class EditarPlanAdministrativoDto extends PickType(UpdateLoanDto, [
