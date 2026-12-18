@@ -347,7 +347,8 @@ async function aplicarCambiosCuotas(
     if (
       antes.monto === despues.monto &&
       antes.pagado === despues.pagado &&
-      antes.estado === despues.estado
+      antes.estado === despues.estado &&
+      antes.fechaPago === despues.fechaPago
     )
       continue;
     await tx.cuota.update({ // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
@@ -356,6 +357,9 @@ async function aplicarCambiosCuotas(
         monto: despues.monto,
         montoCapital: despues.capital,
         montoPagado: despues.pagado,
+        // La fecha del último abono informado sigue a la frontera del pool:
+        // si la corrección la movió de cuota, aquí queda donde corresponde.
+        fechaPago: despues.fechaPago ? new Date(despues.fechaPago) : null,
         estado:
           ESTADOS_CUOTA_CORRECCION[despues.estado] ?? EstadoCuota.VENCIDA,
       },

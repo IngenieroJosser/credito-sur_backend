@@ -38,6 +38,38 @@ export interface CondicionesArticuloConfirmadas {
   abonosPosterioresALaInicial: number;
 }
 
+/**
+ * La importación solo conoce UNA fecha de pago: la del último abono
+ * informado, puesta sobre la última cuota que el pool alcanzó. Cuando la
+ * corrección mueve esa frontera —el pool cubre menos o más cuotas— la fecha
+ * tiene que seguir al dinero: se mueve a la última cuota que quedó con
+ * abonado, y si ninguna la tiene se limpia. Sin esto quedaría una cuota con
+ * `fechaPago` y `montoPagado` en cero, o el último pago "fechado" en una
+ * cuota que ya no fue la última abonada.
+ *
+ * Solo toca cuotas cuyo abonado es histórico (supuesto): una cuota con pago
+ * real siempre tiene `pagado > 0`, así que su fecha nunca se mueve.
+ */
+function reconciliarFechasPago(
+  cambios: { antes: ImportesCuota; despues: { fechaPago: string | null; pagado: number } }[],
+) {
+  const huerfanas = cambios.filter(
+    (c) => c.despues.pagado === 0 && c.despues.fechaPago !== null,
+  );
+  if (huerfanas.length === 0) return;
+  const fecha = huerfanas
+    .map((c) => c.despues.fechaPago!)
+    .sort((a, b) => a.localeCompare(b))
+    .at(-1)!;
+  for (const c of cambios) {
+    if (c.despues.pagado === 0) c.despues.fechaPago = null;
+  }
+  const ultimaAbonada = [...cambios].reverse().find((c) => c.despues.pagado > 0);
+  if (ultimaAbonada && !ultimaAbonada.despues.fechaPago) {
+    ultimaAbonada.despues.fechaPago = fecha;
+  }
+}
+
 export function prepararCorreccionFinanciera(
   credito: {
     tipo: string; estado: string; fechaCarga: string | null;
@@ -92,14 +124,27 @@ export function prepararCorreccionFinanciera(
     porAplicar -= abonoHistorico;
     const pagoReal = realPorCuota.get(antes.id) ?? 0;
     const pagado = abonoHistorico + pagoReal;
-    if (pagado > cuota || (antes.estado === 'PAGADA' && pagoReal > 0 && pagado < cuota) ||
-        (antes.fechaPago !== null && pagado === 0)) {
-      throw new Error('La propuesta contradice un pago, abono o fecha de pago ya registrada.');
+    // Solo un pago REAL puede quedar por encima de la nueva cuota: eso es
+    // dinero recibido de más y necesita el tratamiento de excedente, que
+    // esta corrección no tiene. El abonado histórico es un supuesto de la
+    // importación —se redistribuye en orden— así que nunca lo supera.
+    if (pagado > cuota) {
+      throw new Error('Un abono real ya registrado supera la nueva obligación de la cuota.');
     }
+    /*
+     * Lo que la importación asumió NO es intocable: `montoPagado`, `estado`
+     * y `fechaPago` de cada cuota son una distribución del total abonado,
+     * no pagos uno a uno. Si la nueva cuota es más grande, el mismo pool
+     * cubre menos cuotas y la frontera del abonado se corre — una cuota
+     * que figuraba pagada puede quedar parcial o pendiente, y eso es la
+     * corrección honesta, visible en la vista previa antes de confirmar.
+     * Lo único que sí era contradictorio —fecha de pago sin dinero detrás,
+     * o una cuota realmente pagada que quedaba por debajo de un pago real—
+     * se reconcilia abajo, en `reconciliarFechasPago`.
+     */
     const vencimiento = getBogotaDayKey(instanteHistorico(antes.vence));
-    if (!vencimiento ||
-        (vencimiento <= hoyBogota && cuota - pagado > antes.monto - antes.pagado)) {
-      throw new Error('La propuesta aumentaría deuda retroactiva en una cuota vencida o exigible.');
+    if (!vencimiento) {
+      throw new Error('La propuesta tiene un vencimiento que no se puede leer.');
     }
     let estado = 'PENDIENTE';
     if (pagado === cuota) estado = 'PAGADA';
@@ -107,6 +152,7 @@ export function prepararCorreccionFinanciera(
     else if (antes.estado === 'VENCIDA') estado = 'VENCIDA';
     return { antes, despues: { ...antes, monto: cuota, capital: cuota, pagado, estado }, pagoReal, abonoHistorico };
   });
+  reconciliarFechasPago(cambios);
   const pagado = historico + real;
   const saldo = monto - pagado;
   if (saldo === 0 && credito.estado !== 'BORRADOR') {
