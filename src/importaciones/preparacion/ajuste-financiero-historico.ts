@@ -59,7 +59,7 @@ function reconciliarFechasPago(
   if (huerfanas.length === 0) return;
   const fecha = huerfanas
     .map((c) => c.despues.fechaPago!)
-    .sort()
+    .sort((a, b) => a.localeCompare(b))
     .at(-1)!;
   for (const c of cambios) {
     if (c.despues.pagado === 0) c.despues.fechaPago = null;
