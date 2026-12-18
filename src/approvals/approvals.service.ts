@@ -42,6 +42,7 @@ import {
 import { LedgerService } from '../accounting/ledger.service';
 import { resolverFechaEfectivaOperativa } from '../common/fecha-efectiva-operacion';
 import { aplicarCobro, aplicacionVigente } from '../payments/aplicacion-de-cobro';
+import { asegurarCuotaParaSaldoDescubierto } from '../payments/ampliacion-automatica';
 import { aplicarEfectosBajaPorPerdida } from '../loans/baja-por-perdida';
 import {
   cuotaVencidaEn,
@@ -2178,6 +2179,16 @@ export class ApprovalsService {
           'No se pudo determinar el cobrador de la ruta para este pago',
         );
       }
+
+      // Si el plan se agotó o el saldo quedó por encima de lo que las cuotas
+      // pendientes absorben, la cuota siguiente nace aquí —dentro de la
+      // transacción— para que la transferencia aprobada tenga dónde caer.
+      await asegurarCuotaParaSaldoDescubierto(
+        tx,
+        prestamoActual,
+        fechaPagoBogota,
+        montoTotal,
+      );
 
       const {
         detallesPago,

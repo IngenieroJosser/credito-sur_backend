@@ -194,7 +194,14 @@ const ACTOR_ADMIN = {
 function buildMockPrisma(overrides: Record<string, unknown> = {}) {
   const txMock = {
     pago: { create: jest.fn().mockResolvedValue(PAGO_CREADO) },
-    cuota: { update: jest.fn().mockResolvedValue({}) },
+    cuota: {
+      update: jest.fn().mockResolvedValue({}),
+      // La ampliación automática busca la última cuota y crea la siguiente.
+      findFirst: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockImplementation(({ data }) =>
+        Promise.resolve({ id: 'cuota-ampliada-1', ...data }),
+      ),
+    },
     prestamo: {
       findFirst: jest.fn().mockResolvedValue(PRESTAMO_ACTIVO),
       update: jest.fn().mockResolvedValue({}),
@@ -1108,6 +1115,120 @@ describe('PaymentsService', () => {
       expect(mockAuditService.create).toHaveBeenCalledWith(
         expect.objectContaining({ accion: 'REGISTRAR_PAGO' }),
       );
+    });
+  });
+
+  describe('create — ampliación automática del plan', () => {
+    const PRESTAMO_PLAN_AGOTADO = {
+      ...PRESTAMO_ACTIVO,
+      saldoPendiente: 210000,
+      totalPagado: 1020000,
+      capitalPagado: 1020000,
+      interesPagado: 0,
+      interesTotal: 0,
+      cantidadCuotas: 4,
+      cuotas: [],
+    };
+
+    it('crea la cuota siguiente con todo el saldo cuando el plan se agotó y aplica el pago', async () => {
+      prisma.prestamo.findFirst.mockResolvedValue(PRESTAMO_PLAN_AGOTADO);
+      prisma._txMock.prestamo.findFirst.mockResolvedValue(
+        PRESTAMO_PLAN_AGOTADO,
+      );
+      prisma._txMock.cuota.findFirst.mockResolvedValue({ numeroCuota: 4 });
+
+      const resultado = await service.create({
+        prestamoId: 'prestamo-1',
+        cobradorId: 'cobrador-1',
+        montoTotal: 50000,
+        tipoRegistro: 'ABONO',
+      });
+
+      // La cuota 5 nace con el saldo descubierto completo, todo capital
+      // (crédito de artículo sin interés), venciendo el día del pago.
+      expect(prisma._txMock.cuota.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            prestamoId: 'prestamo-1',
+            numeroCuota: 5,
+            monto: 210000,
+            montoCapital: 210000,
+            montoInteres: 0,
+            estado: EstadoCuota.PENDIENTE,
+            montoPagado: 0,
+          }),
+        }),
+      );
+      expect(prisma._txMock.prestamo.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            cantidadCuotas: { increment: 1 },
+          }),
+        }),
+      );
+      // El abono cae en la cuota recién creada.
+      expect(prisma._txMock.cuota.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'cuota-ampliada-1' },
+          data: expect.objectContaining({
+            montoPagado: 50000,
+            estado: EstadoCuota.PARCIAL,
+          }),
+        }),
+      );
+      expect(
+        (
+          pagoRegistrado(resultado).descomposicion as {
+            cuotaAmpliada?: { numeroCuota: number; monto: number };
+          }
+        ).cuotaAmpliada,
+      ).toEqual({ numeroCuota: 5, monto: 210000 });
+    });
+
+    it('no amplía el plan cuando el pago cabe en las cuotas pendientes', async () => {
+      // PRESTAMO_ACTIVO: saldo 600.000 pero solo 220.000 pendientes en cuotas;
+      // el pago de 110.000 cabe en la cuota vencida, así que no hay cuota nueva.
+      await service.create({
+        prestamoId: 'prestamo-1',
+        cobradorId: 'cobrador-1',
+        montoTotal: 110000,
+      });
+
+      expect(prisma._txMock.cuota.create).not.toHaveBeenCalled();
+    });
+
+    it('no amplía cuando el saldo descubierto existe pero el pago es menor que lo pendiente', async () => {
+      const prestamoConDescubierto = {
+        ...PRESTAMO_ACTIVO,
+        saldoPendiente: 900000,
+        cuotas: [
+          {
+            id: 'cuota-1',
+            numeroCuota: 1,
+            monto: 300000,
+            montoCapital: 280000,
+            montoInteres: 20000,
+            montoPagado: 0,
+            estado: EstadoCuota.PENDIENTE,
+            montoInteresMora: 0,
+          },
+        ],
+      };
+      prisma.prestamo.findFirst.mockResolvedValue(prestamoConDescubierto);
+      prisma._txMock.prestamo.findFirst.mockResolvedValue(
+        prestamoConDescubierto,
+      );
+
+      // Hay 580.000 de saldo sin cuota, pero el pago de 110.000 cabe en la
+      // cuota pendiente: el plan no se toca.
+      await service.create({
+        prestamoId: 'prestamo-1',
+        cobradorId: 'cobrador-1',
+        montoTotal: 110000,
+        tipoRegistro: 'ABONO',
+      });
+
+      expect(prisma._txMock.cuota.create).not.toHaveBeenCalled();
     });
   });
 

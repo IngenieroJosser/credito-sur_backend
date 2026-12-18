@@ -6,6 +6,11 @@ import {
   validarPagoOrdinario,
 } from './aplicacion-de-cobro';
 import {
+  asegurarCuotaParaSaldoDescubierto,
+  elPagoNecesitaCuotaNueva,
+  type CuotaAmpliada,
+} from './ampliacion-automatica';
+import {
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -1073,15 +1078,21 @@ export class PaymentsService {
         );
       }
 
-      if (paymentDto.tipoRegistro === 'PAGO') {
-        validarPagoOrdinario(
-          prestamo,
-          montoTotal,
-          paymentDto.cuotaId,
-          paymentDto.cuotaNumeroEsperada,
-        );
-      } else {
-        calcularAplicacionAbono(prestamo, montoTotal, fechaPagoBogota);
+      // Si el plan no tiene cuota donde aplicar el dinero pero el crédito
+      // aún debe saldo, la cuota siguiente se crea al aprobar el pago —la
+      // validación estricta de aquí rebotaría antes de llegar a eso.
+      const planSinCobertura = elPagoNecesitaCuotaNueva(prestamo, montoTotal);
+      if (!planSinCobertura) {
+        if (paymentDto.tipoRegistro === 'PAGO') {
+          validarPagoOrdinario(
+            prestamo,
+            montoTotal,
+            paymentDto.cuotaId,
+            paymentDto.cuotaNumeroEsperada,
+          );
+        } else {
+          calcularAplicacionAbono(prestamo, montoTotal, fechaPagoBogota);
+        }
       }
 
       // `let` capturado dentro del callback de $transaction pierde el
@@ -1248,6 +1259,17 @@ export class PaymentsService {
             'La ruta del crédito cambió. Vuelva a consultar el crédito antes de registrar el pago.',
           );
         }
+
+        // Si el plan se agotó o el saldo quedó por encima de lo que las
+        // cuotas pendientes pueden absorber, la cuota siguiente se crea
+        // aquí mismo —dentro de la transacción— para que este pago tenga
+        // dónde aplicarse. Cubre tanto efectivo de oficina como ruta.
+        const cuotaAmpliada = await asegurarCuotaParaSaldoDescubierto(
+          tx,
+          prestamoActual,
+          fechaPagoBogota,
+          montoTotal,
+        );
 
         // CIERRE_PENDIENTE es una regularización: puede cubrir varias cuotas
         // desde la objetivo hacia adelante, así que no se valida como pago
@@ -1546,6 +1568,7 @@ export class PaymentsService {
             saldoNuevo: saldoPendienteFinal,
             cuotasAfectadas: cuotasActualizarActuales.length,
             prestamoQuedaPagado,
+            cuotaAmpliada: cuotaAmpliada ?? null,
           },
         };
       })
@@ -1573,6 +1596,9 @@ export class PaymentsService {
               Number(resultado.descomposicion.capitalRecuperado || 0) -
               Number(resultado.descomposicion.interesRecuperado || 0),
           ),
+          ...(resultado.descomposicion.cuotaAmpliada
+            ? { cuotaAmpliada: resultado.descomposicion.cuotaAmpliada }
+            : {}),
         },
       });
     } catch (error) {
