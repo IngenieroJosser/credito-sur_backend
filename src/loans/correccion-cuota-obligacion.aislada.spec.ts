@@ -4,6 +4,7 @@ import { describeConBaseAislada } from '../common/testing/base-aislada';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
 import type {
   ConfirmarPlanAdministrativoDto,
+  CorreccionCuotaDto,
   EditarPlanAdministrativoDto,
 } from './dto/editar-plan-administrativo.dto';
 import { LedgerService } from '../accounting/ledger.service';
@@ -870,6 +871,15 @@ describeConBaseAislada(
       }
     });
 
+    /** Intento de corrección sin confirmación: para las pruebas de rechazo. */
+    const intentoCorreccion = (
+      m: Awaited<ReturnType<typeof montarCredito>>,
+      correccion: CorreccionCuotaDto,
+    ) => editarPlanAdministrativo(prisma, m.credito.id, {
+      version: m.credito.version,
+      correccionesCuotas: [correccion],
+    }, actorDe(m), calcular, { confirmar: undefined, ledger: ledger(), generarNumero: undefined });
+
     it('el abonado corregido no se mezcla con pagos reales ni con créditos nuevos', async () => {
       // Crédito nacido en el sistema: el dinero tiene DetallePago detrás.
       const m = await montarCredito({
@@ -883,13 +893,9 @@ describeConBaseAislada(
       });
       try {
         const cuota = m.credito.cuotas[0];
-        await expect(editarPlanAdministrativo(prisma, m.credito.id, {
-          version: m.credito.version,
-          correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 40000 },
-          ],
-        }, actorDe(m), calcular,{ confirmar: undefined, ledger: ledger(), generarNumero: undefined }))
-          .rejects.toThrow(/créditos importados/);
+        await expect(intentoCorreccion(m, {
+          cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 40000,
+        })).rejects.toThrow(/créditos importados/);
       } finally {
         await limpiar(m);
       }
@@ -907,13 +913,9 @@ describeConBaseAislada(
       });
       try {
         const cuota = m.credito.cuotas[0];
-        await expect(editarPlanAdministrativo(prisma, m.credito.id, {
-          version: m.credito.version,
-          correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 40000 },
-          ],
-        }, actorDe(m), calcular,{ confirmar: undefined, ledger: ledger(), generarNumero: undefined }))
-          .rejects.toThrow(/pagos o ajustes registrados/);
+        await expect(intentoCorreccion(m, {
+          cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 40000,
+        })).rejects.toThrow(/pagos o ajustes registrados/);
       } finally {
         await limpiar(m);
       }
@@ -930,13 +932,9 @@ describeConBaseAislada(
       });
       try {
         const cuota = m.credito.cuotas[0];
-        await expect(editarPlanAdministrativo(prisma, m.credito.id, {
-          version: m.credito.version,
-          correccionesCuotas: [
-            { cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 150000 },
-          ],
-        }, actorDe(m), calcular,{ confirmar: undefined, ledger: ledger(), generarNumero: undefined }))
-          .rejects.toThrow(/excedente/);
+        await expect(intentoCorreccion(m, {
+          cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 150000,
+        })).rejects.toThrow(/excedente/);
         const { cambios, simulacion } = await simularCorreccion(m, [
           { cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 150000 },
         ], 'SALDO_FAVOR');
