@@ -103,6 +103,10 @@ function buildPrismaMock(): PrismaDeAprobaciones {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       count: jest.fn().mockResolvedValue(0),
       findFirst: jest.fn().mockResolvedValue({ id: 'cuota-1' }),
+      // La ampliación automática del plan crea la cuota que falta.
+      create: jest.fn().mockImplementation(({ data }) =>
+        Promise.resolve({ id: 'cuota-ampliada-1', ...data }),
+      ),
     },
     extensionPago: {
       create: jest.fn().mockResolvedValue({ id: 'extension-1' }),
