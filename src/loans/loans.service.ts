@@ -4038,19 +4038,25 @@ export class LoansService implements OnModuleInit {
   private validarCorreccionFechaAbono(
     cuota: {
       fechaPago: Date | null;
+      montoPagado: unknown;
       _count: { detallesPago: number };
     },
     nuevaFechaAbono: Date,
   ) {
-    if (!cuota.fechaPago) {
-      throw new BadRequestException('La cuota no tiene un abono registrado que corregir.');
-    }
+    // La fecha del abono solo existe para cartera histórica importada:
+    // ahí `montoPagado` vive en la cuota sin DetallePago detrás, y la
+    // mayoría no conserva cuándo se recibió — por eso `fechaPago` suele
+    // venir null y la corrección también sirve para ASIGNARLA por primera
+    // vez, no solo para moverla.
     if (cuota._count.detallesPago > 0) {
       throw new BadRequestException(
         'Esta cuota tiene un pago real registrado: su fecha se corrige desde el historial de pagos.',
       );
     }
-    if (getBogotaDayKey(cuota.fechaPago) === getBogotaDayKey(nuevaFechaAbono)) {
+    if (Number(cuota.montoPagado) <= 0) {
+      throw new BadRequestException('La cuota no tiene un abono registrado que fechar o corregir.');
+    }
+    if (cuota.fechaPago && getBogotaDayKey(cuota.fechaPago) === getBogotaDayKey(nuevaFechaAbono)) {
       throw new BadRequestException('La fecha del abono indicada es igual a la actual.');
     }
   }

@@ -230,6 +230,7 @@ describeConBaseAislada(
       montoCapital: number;
       montoInteres: number;
       montoInteresMora?: number;
+      montoPagado?: number;
     };
     type TratamientoExcedente = 'VENCIDAS' | 'CAPITAL' | 'SALDO_FAVOR' | 'DEVOLUCION';
 
@@ -782,6 +783,171 @@ describeConBaseAislada(
         ).rejects.toMatchObject({ status: 409 });
         const cuota1 = (await cuotasDe(m.credito.id))[0];
         expect(Number(cuota1.monto)).toBe(105000);
+      } finally {
+        await limpiar(m);
+      }
+    });
+
+    it('cartera histórica: corrige el abonado de una cuota sin pago real', async () => {
+      const m = await montarCredito({
+        historico: true,
+        cuotas: [
+          { capital: 90000, interes: 15000 },
+          { capital: 100000, interes: 10000 },
+          { capital: 100000, interes: 10000 },
+        ],
+        fechas: ['2099-01-10', '2099-02-10', '2099-03-10'],
+      });
+      try {
+        // La importación deja los acumulados coherentes; la siembra del
+        // fixture no los calcula, así que se fijan a mano.
+        await prisma.prestamo.update({
+          where: { id: m.credito.id },
+          data: { totalPagado: 0, capitalPagado: 0, interesPagado: 0 },
+        });
+        const cuota = m.credito.cuotas[0];
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 30000 },
+        ]);
+        expect(simulacion.correccionesCuotas![0].despues).toMatchObject({
+          montoPagado: 30000,
+        });
+        expect(simulacion.saldoPendiente).toBe(295000);
+        await confirmarCorreccion(m, cambios, simulacion,
+          'El cliente abonó $30.000 a la primera cuota, no la canceló.');
+        const despues = await prisma.prestamo.findUniqueOrThrow({
+          where: { id: m.credito.id },
+          include: { cuotas: { orderBy: { numeroCuota: 'asc' } } },
+        });
+        const cuota1 = despues.cuotas[0];
+        expect(Number(cuota1.montoPagado)).toBe(30000);
+        expect(cuota1.estado).toBe('PARCIAL');
+        expect(Number(despues.saldoPendiente)).toBe(295000);
+        // La cobertura histórica es interés primero, capital después.
+        expect(Number(despues.totalPagado)).toBe(30000);
+        expect(Number(despues.interesPagado)).toBe(15000);
+        expect(Number(despues.capitalPagado)).toBe(15000);
+      } finally {
+        await limpiar(m);
+      }
+    });
+
+    it('cartera histórica: quitar el abonado reabre la cuota y devuelve el saldo', async () => {
+      const m = await montarCredito({
+        historico: true,
+        cuotas: [
+          { capital: 90000, interes: 15000, pagado: 50000, estado: 'PARCIAL' },
+          { capital: 100000, interes: 10000 },
+        ],
+        fechas: ['2099-01-10', '2099-02-10'],
+      });
+      try {
+        await prisma.prestamo.update({
+          where: { id: m.credito.id },
+          data: { totalPagado: 50000, capitalPagado: 35000, interesPagado: 15000 },
+        });
+        const cuota = m.credito.cuotas[0];
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 0 },
+        ]);
+        expect(simulacion.saldoPendiente).toBe(215000);
+        await confirmarCorreccion(m, cambios, simulacion,
+          'La cuota no tenía abono: quedó pendiente completa.');
+        const despues = await prisma.prestamo.findUniqueOrThrow({
+          where: { id: m.credito.id },
+          include: { cuotas: { orderBy: { numeroCuota: 'asc' } } },
+        });
+        const cuota1 = despues.cuotas[0];
+        expect(Number(cuota1.montoPagado)).toBe(0);
+        expect(cuota1.estado).toBe('PENDIENTE');
+        expect(cuota1.fechaPago).toBeNull();
+        expect(Number(despues.saldoPendiente)).toBe(215000);
+        expect(Number(despues.totalPagado)).toBe(0);
+        expect(Number(despues.capitalPagado)).toBe(0);
+        expect(Number(despues.interesPagado)).toBe(0);
+      } finally {
+        await limpiar(m);
+      }
+    });
+
+    it('el abonado corregido no se mezcla con pagos reales ni con créditos nuevos', async () => {
+      // Crédito nacido en el sistema: el dinero tiene DetallePago detrás.
+      const m = await montarCredito({
+        conDesembolso: true,
+        conPago: true,
+        cuotas: [
+          { capital: 90000, interes: 15000, pagado: 50000, estado: 'PARCIAL' },
+          { capital: 100000, interes: 10000 },
+        ],
+        fechas: ['2025-06-10', '2099-01-10'],
+      });
+      try {
+        const cuota = m.credito.cuotas[0];
+        await expect(editarPlanAdministrativo(prisma, m.credito.id, {
+          version: m.credito.version,
+          correccionesCuotas: [
+            { cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 40000 },
+          ],
+        }, actorDe(m), calcular,{ confirmar: undefined, ledger: ledger(), generarNumero: undefined }))
+          .rejects.toThrow(/créditos importados/);
+      } finally {
+        await limpiar(m);
+      }
+    });
+
+    it('el abonado corregido no toca una cuota que sí tiene DetallePago', async () => {
+      const m = await montarCredito({
+        historico: true,
+        conPago: true,
+        cuotas: [
+          { capital: 90000, interes: 15000, pagado: 50000, estado: 'PARCIAL' },
+          { capital: 100000, interes: 10000 },
+        ],
+        fechas: ['2099-01-10', '2099-02-10'],
+      });
+      try {
+        const cuota = m.credito.cuotas[0];
+        await expect(editarPlanAdministrativo(prisma, m.credito.id, {
+          version: m.credito.version,
+          correccionesCuotas: [
+            { cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 40000 },
+          ],
+        }, actorDe(m), calcular,{ confirmar: undefined, ledger: ledger(), generarNumero: undefined }))
+          .rejects.toThrow(/pagos o ajustes registrados/);
+      } finally {
+        await limpiar(m);
+      }
+    });
+
+    it('un abonado corregido por encima de la cuota exige tratar el excedente', async () => {
+      const m = await montarCredito({
+        historico: true,
+        cuotas: [
+          { capital: 90000, interes: 15000 },
+          { capital: 100000, interes: 10000 },
+        ],
+        fechas: ['2099-01-10', '2099-02-10'],
+      });
+      try {
+        const cuota = m.credito.cuotas[0];
+        await expect(editarPlanAdministrativo(prisma, m.credito.id, {
+          version: m.credito.version,
+          correccionesCuotas: [
+            { cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 150000 },
+          ],
+        }, actorDe(m), calcular,{ confirmar: undefined, ledger: ledger(), generarNumero: undefined }))
+          .rejects.toThrow(/excedente/);
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 150000 },
+        ], 'SALDO_FAVOR');
+        expect(simulacion.excedente!.total).toBe(45000);
+        await confirmarCorreccion(m, cambios, simulacion,
+          'El abono real fue mayor que la cuota pactada.');
+        const despues = await prisma.prestamo.findUniqueOrThrow({ where: { id: m.credito.id } });
+        // Queda la cuota 2 íntegra; los $45.000 extra son saldo a favor,
+        // no deuda.
+        expect(Number(despues.saldoPendiente)).toBe(110000);
+        expect(Number(despues.totalPagado)).toBe(150000);
       } finally {
         await limpiar(m);
       }
