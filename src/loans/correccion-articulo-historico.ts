@@ -188,9 +188,38 @@ function resolverCalendario(
   const conPago = new Set(
     credito.pagos.flatMap((p) => p.detalles.map((d) => d.cuotaId)),
   );
+  /*
+   * Un plan más corto elimina las cuotas que sobren: solo se puede quitar
+   * una cuota que no tenga pagos reales, prórroga, mora ni vencimiento ya
+   * cumplido. El abonado supuesto de la importación no protege: se
+   * redistribuye sobre las cuotas que quedan.
+   */
+  const conservadasPosibles = calendarioEntrada
+    ? Math.min(cantidad, credito.cuotas.length)
+    : credito.cuotas.length;
+  const eliminadas = credito.cuotas.slice(conservadasPosibles);
+  if (
+    calendarioEntrada &&
+    eliminadas.some(
+      (c) =>
+        conPago.has(c.id) ||
+        c.extensionId !== null ||
+        c.fechaVencimientoProrroga !== null ||
+        Number(c.montoInteresMora) !== 0 ||
+        (c.estado !== EstadoCuota.PENDIENTE &&
+          c.estado !== EstadoCuota.PAGADA &&
+          c.estado !== EstadoCuota.PARCIAL) ||
+        getBogotaDayKey(c.fechaVencimientoProrroga ?? c.fechaVencimiento) <=
+          hoy,
+    )
+  ) {
+    throw new BadRequestException(
+      'El plan no puede eliminar cuotas con pagos reales, prórrogas, mora o ya vencidas.',
+    );
+  }
   const calendario = calendarioEntrada
     ? proyectarCuotasRestantes(
-        credito.cuotas.map((c, i) => ({
+        credito.cuotas.slice(0, conservadasPosibles).map((c, i) => ({
           ...c,
           monto: plan.cambios[i].despues.monto,
           montoCapital: plan.cambios[i].despues.capital,
@@ -281,6 +310,7 @@ async function preparar(
         precio: condiciones.precio,
         inicial: condiciones.inicial,
         abonosPosterioresALaInicial: condiciones.abonosPosterioresALaInicial,
+        cuotas: condiciones.calendario?.cantidadCuotas,
       },
       hoy,
     );

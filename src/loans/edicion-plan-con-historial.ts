@@ -104,11 +104,8 @@ export function proyectarCuotasRestantes(
   }
   const conservadas = cuotas.slice(0, ultimaProtegida + 1);
   const cantidad = propuesta.cantidad - conservadas.length;
-  if (cantidad < 1 && !opciones?.permitirLiquidar) {
-    throw new BadRequestException('El nuevo plan debe conservar las cuotas protegidas y dejar al menos una cuota futura.');
-  }
   if (cantidad < 0) {
-    throw new BadRequestException('El nuevo plan debe conservar las cuotas protegidas y dejar al menos una cuota futura.');
+    throw new BadRequestException('El nuevo plan debe conservar las cuotas protegidas y no puede tener menos cuotas que ellas.');
   }
 
   const capital = centavos(propuesta.capital) - conservadas.reduce((s, c) => s + centavos(c.montoCapital), 0);
@@ -116,12 +113,13 @@ export function proyectarCuotasRestantes(
   const saldo = centavos(base.saldo) + centavos(propuesta.capital) - capitalAnterior +
     centavos(propuesta.interes) - condonado - interesAnterior;
   if (![capital, interes, saldo].every(Number.isSafeInteger) || capital < 0 || interes < 0 ||
+      (cantidad === 0 && (capital !== 0 || interes !== 0)) ||
       (saldo <= 0 && !opciones?.permitirLiquidar)) {
     throw new BadRequestException('La propuesta reduce el importe por debajo de lo protegido o requiere liquidar el crédito.');
   }
   // Las cuotas del sistema se cobran en pesos; el residuo exacto queda en la última.
-  const capitalBase = Math.floor(capital / cantidad / 100) * 100;
-  const interesBase = Math.floor(interes / cantidad / 100) * 100;
+  const capitalBase = cantidad > 0 ? Math.floor(capital / cantidad / 100) * 100 : 0;
+  const interesBase = cantidad > 0 ? Math.floor(interes / cantidad / 100) * 100 : 0;
   const ultima = conservadas.at(-1);
   const anteriores = cuotas.slice(conservadas.length);
   const fechaPiso = conservadas.reduce((piso, c) => {
