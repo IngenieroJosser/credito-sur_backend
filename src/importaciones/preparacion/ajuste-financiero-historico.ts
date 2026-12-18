@@ -90,14 +90,24 @@ export function prepararCorreccionFinanciera(
       monto <= 0 || historico > monto || base.cuotas.length < 1 || base.cuotas.length > 3600) {
     throw new Error('Las condiciones confirmadas no forman una obligación válida.');
   }
-  const anterior = construirTablaCuotas(TIPO_AMORTIZACION_POR_DEFECTO, base.ficha.monto, 0, base.cuotas.length);
-  const cuotasPorId = new Map(base.cuotas.map(c => [c.id, c]));
+  /*
+   * El plan persistido no tiene por qué ser el repartido "perfecto" en
+   * pesos: una edición administrativa previa puede haber movido montos de
+   * cuotas conservadas o futuro. Lo que sí debe cuadrar es la estructura:
+   * numeración corrida, capital = monto (artículo sin interés ni mora, ya
+   * validado arriba), abonado dentro de la obligación y la suma de las
+   * cuotas igual al capital del crédito. Sin esa última igualdad el pool
+   * de abonos no se podría reinterpretar sobre una base conocida.
+   */
+  const sumaCuotas = base.cuotas.reduce((s, c) => s + c.monto, 0);
   if (base.cuotas.some((c, i) => c.numero !== i + 1 ||
-      c.monto !== anterior[i].monto || c.capital !== c.monto ||
+      c.capital !== c.monto ||
       !Number.isSafeInteger(c.pagado) || c.pagado < 0 || c.pagado > c.monto ||
-      !['PENDIENTE', 'VENCIDA', 'PARCIAL', 'PAGADA'].includes(c.estado))) {
-    throw new Error('El plan persistido no coincide con el capital original; no se van a reinterpretar ajustes previos.');
+      !['PENDIENTE', 'VENCIDA', 'PARCIAL', 'PAGADA'].includes(c.estado)) ||
+      sumaCuotas !== base.ficha.monto) {
+    throw new Error('El plan persistido no concilia con el capital registrado; no se van a reinterpretar ajustes previos.');
   }
+  const cuotasPorId = new Map(base.cuotas.map(c => [c.id, c]));
   const realPorCuota = new Map<string, number>();
   for (const pago of base.pagos) {
     if (!pago.valido || pago.detalles.reduce((s, d) => s + d.capital, 0) !== pago.monto ||
