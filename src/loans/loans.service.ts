@@ -50,6 +50,7 @@ import {
 import { etiquetaTipoAmortizacion } from '../importaciones/interes-credito';
 import { calcularFechaVencimiento } from './utils/amortizacion.utils';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
+import { desglosePagosPorCuota } from './desglose-pagos-cuota';
 import { estadoDePlanEditado } from './edicion-plan-con-historial';
 import { recalcularResumenMoraCliente } from './mora.service';
 import {
@@ -2540,6 +2541,19 @@ export class LoansService implements OnModuleInit {
               confirmadoEn: true,
             },
           },
+          // Excedentes aplicados a cuotas: son dinero real con sus propios
+          // componentes; sin ellos el desglose del abonado supuesto los
+          // contaría dos veces.
+          ajustesCuota: {
+            where: { cuotaDestinoId: { not: null } },
+            select: {
+              cuotaDestinoId: true,
+              monto: true,
+              montoCapital: true,
+              montoInteres: true,
+              montoInteresMora: true,
+            },
+          },
           archivos: {
             where: { estado: 'ACTIVO' },
           },
@@ -2602,6 +2616,34 @@ export class LoansService implements OnModuleInit {
         prestamo.clienteId,
         prestamo.cuotas,
       );
+
+      /*
+       * Desglose de lo pagado por cuota para cartera histórica: los abonos
+       * supuestos de la importación no tienen DetallePago, pero su reparto
+       * interés → capital es derivable (misma regla de `avance-historico`).
+       * Solo aplica a créditos cargados históricamente: en los demás toda
+       * cuota pagada tiene su rastro real y el campo quedaría en cero.
+       */
+      if (prestamo.cargaHistoricaEn) {
+        const detalles = (prestamo.pagos || []).flatMap((p) =>
+          (p.detalles || []).map((d) => ({
+            cuotaId: d.cuotaId,
+            monto: Number(d.monto),
+            montoCapital: Number(d.montoCapital),
+            montoInteres: Number(d.montoInteres),
+            montoInteresMora: Number(d.montoInteresMora),
+          })),
+        );
+        const desglose = desglosePagosPorCuota(
+          prestamo.cuotas,
+          detalles,
+          prestamo.ajustesCuota || [],
+        );
+        prestamo.cuotas = prestamo.cuotas.map((c) => ({
+          ...c,
+          ...(desglose.get(c.id) ?? {}),
+        }));
+      }
 
       /**
        * El detalle también responde con los nombres que usa el LISTADO.
