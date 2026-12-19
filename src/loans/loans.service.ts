@@ -3926,6 +3926,7 @@ export class LoansService implements OnModuleInit {
           ...(nuevaFecha
             ? {
                 fechaVencimiento: resultado.cuota.fechaVencimiento,
+                fechaVencimientoProrroga: resultado.cuota.fechaVencimientoProrroga,
                 estadoCuota: resultado.cuota.estado,
                 estadoPrestamo: resultado.estadoPrestamo,
                 fechaFin: resultado.fechaFinNueva,
@@ -3964,7 +3965,10 @@ export class LoansService implements OnModuleInit {
       include: {
         cuotas: {
           orderBy: { numeroCuota: 'asc' },
-          include: { _count: { select: { detallesPago: true } } },
+          include: {
+            _count: { select: { detallesPago: true } },
+            extension: { select: { id: true, nuevaFechaVencimiento: true } },
+          },
         },
       },
     });
@@ -3982,15 +3986,31 @@ export class LoansService implements OnModuleInit {
       this.validarCorreccionFechaAbono(cuota, nuevaFechaAbono);
     }
 
+    /*
+     * La fecha que se corrige es la EFECTIVA — la que ve el plan de pagos:
+     * si la cuota tiene prórroga, el vencimiento visible es
+     * `fechaVencimientoProrroga` y escribir `fechaVencimiento` no movería
+     * nada en pantalla. Por eso la corrección cae sobre la prórroga (y su
+     * ExtensionPago, que la respalda) cuando existe.
+     */
+    const corregirProrroga = Boolean(nuevaFecha && cuota.fechaVencimientoProrroga);
     const cuotaActualizada = await tx.cuota.update({
       where: { id: cuotaId },
       data: {
         ...(nuevaFecha
-          ? { fechaVencimiento: nuevaFecha, estado: estadoCuota }
+          ? corregirProrroga
+            ? { fechaVencimientoProrroga: nuevaFecha, estado: estadoCuota }
+            : { fechaVencimiento: nuevaFecha, estado: estadoCuota }
           : {}),
         ...(nuevaFechaAbono ? { fechaPago: nuevaFechaAbono } : {}),
       },
     });
+    if (corregirProrroga && cuota.extension) {
+      await tx.extensionPago.update({
+        where: { id: cuota.extension.id },
+        data: { nuevaFechaVencimiento: nuevaFecha! },
+      });
+    }
 
     const vencidas =
       prestamo.cuotas.filter(
@@ -4006,12 +4026,15 @@ export class LoansService implements OnModuleInit {
      * `fechaVencimiento` de todas las cuotas — el número de cuota no
      * siempre coincide con el orden cronológico tras correcciones.
      */
-    const vencimientoCorregido = nuevaFecha ?? cuota.fechaVencimiento;
+    const vencimientoCorregido = nuevaFecha ?? (cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento);
     const fechaFinNueva = new Date(
       Math.max(
         vencimientoCorregido.getTime(),
         ...prestamo.cuotas.map((c) =>
-          (c.id === cuotaId ? vencimientoCorregido : c.fechaVencimiento).getTime(),
+          (c.id === cuotaId
+            ? vencimientoCorregido
+            : (c.fechaVencimientoProrroga ?? c.fechaVencimiento)
+          ).getTime(),
         ),
       ),
     );
@@ -4040,6 +4063,7 @@ export class LoansService implements OnModuleInit {
       cuotaAnterior: {
         numeroCuota: cuota.numeroCuota,
         fechaVencimiento: cuota.fechaVencimiento,
+        fechaVencimientoProrroga: cuota.fechaVencimientoProrroga,
         fechaPago: cuota.fechaPago,
         estado: cuota.estado,
       },
@@ -4061,7 +4085,14 @@ export class LoansService implements OnModuleInit {
     },
     nuevaFecha: Date,
   ): EstadoCuota {
-    if (getBogotaDayKey(cuota.fechaVencimiento) === getBogotaDayKey(nuevaFecha)) {
+    /*
+     * La fecha que ve el usuario es la efectiva (prórroga si la hay), así
+     * que la comparación «igual a la actual» y el estado resultante se
+     * calculan contra ella: tras la corrección la efectiva siempre queda
+     * en `nuevaFecha`.
+     */
+    const efectivaActual = cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento;
+    if (getBogotaDayKey(efectivaActual) === getBogotaDayKey(nuevaFecha)) {
       throw new BadRequestException('La fecha de vencimiento indicada es igual a la actual.');
     }
     if (
@@ -4071,8 +4102,7 @@ export class LoansService implements OnModuleInit {
     ) {
       return cuota.estado;
     }
-    return getBogotaDayKey(cuota.fechaVencimientoProrroga ?? nuevaFecha) <
-      getBogotaDayKey()
+    return getBogotaDayKey(nuevaFecha) < getBogotaDayKey()
       ? EstadoCuota.VENCIDA
       : EstadoCuota.PENDIENTE;
   }
@@ -4638,7 +4668,7 @@ export class LoansService implements OnModuleInit {
           eliminadoEn: null,
           ...alcance,
         },
-        select: { id: true, clienteId: true },
+        select: { id: true, clienteId: true, cargaHistoricaEn: true },
       });
       if (!prestamo?.id)
         throw new NotFoundException('Préstamo no encontrado');
@@ -4649,8 +4679,49 @@ export class LoansService implements OnModuleInit {
       });
 
       const conGestion = await this.agregarGestionRutaACuotas(prestamo.clienteId, cuotas);
+
+      /*
+       * El mismo desglose de `getLoanById`: sin él el expediente abierto
+       * desde el modal (`GET /loans/:id/cuotas`) mostraba el abonado
+       * supuesto de la importación histórica sin repartir en capital e
+       * interés, distinto de la ficha completa del crédito.
+       */
+      let cuotasConDesglose = conGestion;
+      if (prestamo.cargaHistoricaEn) {
+        const [pagos, ajustesCuota] = await Promise.all([
+          this.prisma.pago.findMany({
+            where: { prestamoId, reversion: null },
+            include: { detalles: true },
+          }),
+          this.prisma.ajusteCuota.findMany({
+            where: { prestamoId, cuotaDestinoId: { not: null } },
+            select: {
+              cuotaDestinoId: true,
+              monto: true,
+              montoCapital: true,
+              montoInteres: true,
+              montoInteresMora: true,
+            },
+          }),
+        ]);
+        const detalles = pagos.flatMap((p) =>
+          (p.detalles || []).map((d) => ({
+            cuotaId: d.cuotaId,
+            monto: Number(d.monto),
+            montoCapital: Number(d.montoCapital),
+            montoInteres: Number(d.montoInteres),
+            montoInteresMora: Number(d.montoInteresMora),
+          })),
+        );
+        const desglose = desglosePagosPorCuota(cuotasConDesglose, detalles, ajustesCuota);
+        cuotasConDesglose = cuotasConDesglose.map((c) => ({
+          ...c,
+          ...(desglose.get(c.id) ?? {}),
+        }));
+      }
+
       if ((actor?.rol !== RolUsuario.ADMIN && actor?.rol !== RolUsuario.SUPER_ADMINISTRADOR) ||
-          !cuotas.some(c => c.extensionId && Number(c.montoInteresMora) > 0)) return conGestion;
+          !cuotas.some(c => c.extensionId && Number(c.montoInteresMora) > 0)) return cuotasConDesglose;
 
       // Una prórroga puede abarcar varias cuotas, pero el cargo pertenece a una sola.
       const eventos = await this.prisma.registroAuditoria.findMany({
@@ -4671,7 +4742,7 @@ export class LoansService implements OnModuleInit {
           cargos.set(extensionId, { cuotaId: cuotaDelCargoId, monto: montoInteres });
         }
       }
-      return conGestion.map(c => {
+      return cuotasConDesglose.map(c => {
         const cargo = c.extensionId && !excluidas.has(c.extensionId) ? cargos.get(c.extensionId) : null;
         return cargo?.cuotaId === c.id ? { ...c, cargoProrroga: cargo.monto } : c;
       });
