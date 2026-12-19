@@ -48,7 +48,7 @@ import {
   PagoRow,
   PagosTotales,
 } from '../templates/exports/historial-pagos.template';
-import { CloudinaryService } from '../upload/cloudinary.service';
+import { StorageService } from '../upload/storage.service';
 import {
   formatBogotaFecha,
   formatBogotaOffsetIso,
@@ -392,7 +392,7 @@ export class PaymentsService {
     private notificacionesService: NotificacionesService,
     private auditService: AuditService,
     private notificacionesGateway: NotificacionesGateway,
-    private readonly cloudinaryService: CloudinaryService,
+    private readonly storageService: StorageService,
     private readonly ledgerService: LedgerService,
     private readonly moraService: MoraService,
     private readonly accountingService: AccountingService,
@@ -1189,7 +1189,7 @@ export class PaymentsService {
           .filter(Boolean)
           .join('-');
 
-        const cloudResult = await this.cloudinaryService.subirArchivo(
+        const storageResult = await this.storageService.subirArchivo(
           comprobante!,
           {
             folder: `clientes/${clientLabel}/comprobantes-transferencia`,
@@ -1203,12 +1203,12 @@ export class PaymentsService {
             entidad: 'APROBACION',
             tipoContenido: 'COMPROBANTE_TRANSFERENCIA',
             tipoArchivo: comprobante!.mimetype,
-            formato: cloudResult.formato,
+            formato: storageResult.formato,
             nombreOriginal: comprobante!.originalname,
-            nombreAlmacenamiento: cloudResult.publicId,
-            ruta: cloudResult.publicId,
-            url: cloudResult.url,
-            tamanoBytes: cloudResult.tamanoBytes,
+            nombreAlmacenamiento: storageResult.publicId,
+            ruta: storageResult.publicId,
+            url: storageResult.url,
+            tamanoBytes: storageResult.tamanoBytes,
             esPublico: false,
             esPrincipal: true,
             // Quien subio el archivo es quien esta registrando el pago, no el
