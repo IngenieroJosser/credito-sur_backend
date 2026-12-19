@@ -6738,7 +6738,11 @@ export class LoansService implements OnModuleInit {
     const rolNameText =
       usuarioSolicitante?.rol === 'SUPERVISOR'
         ? 'Supervisor'
-        : 'Cobrador Principal';
+        : usuarioSolicitante?.rol === 'COBRADOR'
+          ? 'Cobrador Principal'
+          : usuarioSolicitante?.rol === 'COORDINADOR'
+            ? 'Coordinador'
+            : 'Administración';
 
     // Notificar a aprobadores (ADMIN / COORDINADOR / SUPERVISOR).
     try {
@@ -6757,6 +6761,41 @@ export class LoansService implements OnModuleInit {
     } catch (error) {
       this.logger.warn(
         `Reprogramacion ${resultado.aprobacion.id} creada, pero falló notificación a aprobadores: ${(error as Error)?.message || error}`,
+      );
+    }
+
+    // Avisar al cobrador de la ruta cuando la reprogramación no la pidió él:
+    // la cuota cambia de fecha en el acto y él debe enterarse para su próxima
+    // visita, aunque la solicitud la haya hecho oficina o supervisión.
+    try {
+      const asignacionRuta = await this.prisma.asignacionRuta.findFirst({
+        where: { clienteId: prestamo.clienteId, activa: true },
+        select: {
+          cobradorId: true,
+          ruta: { select: { cobradorId: true } },
+        },
+      });
+      const cobradorId =
+        asignacionRuta?.cobradorId || asignacionRuta?.ruta?.cobradorId || null;
+      if (cobradorId && cobradorId !== data.solicitadoPorId) {
+        await this.notificacionesService.create({
+          usuarioId: cobradorId,
+          titulo: 'Cuota reprogramada',
+          mensaje: `La cuota ${cuota.numeroCuota} del cliente ${prestamo.cliente.nombres} ${prestamo.cliente.apellidos} fue movida al ${data.nuevaFecha}${data.motivo ? ` — Motivo: ${data.motivo}` : ''}. Pendiente de revisión.`,
+          tipo: 'REPROGRAMACION',
+          entidad: 'Prestamo',
+          entidadId: data.prestamoId,
+          metadata: {
+            tipoAprobacion: 'REPROGRAMACION_CUOTA',
+            prestamoId: data.prestamoId,
+            cuotaId: data.cuotaId || cuota.id,
+            aprobacionId: resultado.aprobacion.id,
+          },
+        });
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Reprogramacion ${resultado.aprobacion.id} creada, pero falló la notificación al cobrador: ${(error as Error)?.message || error}`,
       );
     }
 
