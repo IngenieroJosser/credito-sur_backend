@@ -3981,9 +3981,14 @@ export class LoansService implements OnModuleInit {
       : cuota.estado;
 
     // La fecha del abono solo existe para cartera histórica importada:
-    // una cuota con Pago real detrás se corrige en /payments/:id/fecha.
+    // una cuota con Pago real detrás se corrige en /payments/:id/fecha,
+    // salvo en históricos donde el abono importado no tiene Pago.
     if (nuevaFechaAbono) {
-      this.validarCorreccionFechaAbono(cuota, nuevaFechaAbono);
+      this.validarCorreccionFechaAbono(
+        cuota,
+        nuevaFechaAbono,
+        Boolean(prestamo.cargaHistoricaEn),
+      );
     }
 
     /*
@@ -4114,13 +4119,19 @@ export class LoansService implements OnModuleInit {
       _count: { detallesPago: number };
     },
     nuevaFechaAbono: Date,
+    esHistorica: boolean,
   ) {
     // La fecha del abono solo existe para cartera histórica importada:
     // ahí `montoPagado` vive en la cuota sin DetallePago detrás, y la
     // mayoría no conserva cuándo se recibió — por eso `fechaPago` suele
     // venir null y la corrección también sirve para ASIGNARLA por primera
     // vez, no solo para moverla.
-    if (cuota._count.detallesPago > 0) {
+    //
+    // Excepción histórica: la importación no crea Pago/DetallePago, así que
+    // el abono importado NO aparece en el historial de pagos y esta fecha es
+    // el único lugar donde corregirlo. Solo en créditos normales un
+    // DetallePago detrás manda la corrección a /payments/:id/fecha.
+    if (!esHistorica && cuota._count.detallesPago > 0) {
       throw new BadRequestException(
         'Esta cuota tiene un pago real registrado: su fecha se corrige desde el historial de pagos.',
       );
