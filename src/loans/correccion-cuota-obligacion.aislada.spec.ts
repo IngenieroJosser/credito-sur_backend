@@ -901,7 +901,7 @@ describeConBaseAislada(
       }
     });
 
-    it('el abonado corregido no toca una cuota que sí tiene DetallePago', async () => {
+    it('el abonado corregido también aplica en una cuota con DetallePago', async () => {
       const m = await montarCredito({
         historico: true,
         conPago: true,
@@ -913,9 +913,23 @@ describeConBaseAislada(
       });
       try {
         const cuota = m.credito.cuotas[0];
-        await expect(intentoCorreccion(m, {
-          cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 40000,
-        })).rejects.toThrow(/pagos o ajustes registrados/);
+        const saldoAntes = Number(m.credito.saldoPendiente);
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 40000 },
+        ]);
+        await confirmarCorreccion(m, cambios, simulacion,
+          'El abono real fue menor que el importado.');
+        const despues = await prisma.prestamo.findUniqueOrThrow({
+          where: { id: m.credito.id },
+          include: { cuotas: { orderBy: { numeroCuota: 'asc' } }, pagos: { include: { detalles: true } } },
+        });
+        // La cuota reconoce los $40.000 corregidos y el préstamo mueve sus
+        // totales; el DetallePago queda intacto como rastro del dinero.
+        expect(Number(despues.cuotas[0].montoPagado)).toBe(40000);
+        expect(Number(despues.saldoPendiente)).toBe(saldoAntes + 10000);
+        expect(Number(despues.totalPagado)).toBe(40000);
+        expect(despues.pagos).toHaveLength(1);
+        expect(despues.pagos[0].detalles).toHaveLength(1);
       } finally {
         await limpiar(m);
       }

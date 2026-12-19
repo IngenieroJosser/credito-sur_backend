@@ -195,13 +195,13 @@ function validarCorreccion(
     if (!Number.isSafeInteger(c.montoPagado) || c.montoPagado < 0) {
       throw new BadRequestException('El abonado corregido debe ser un peso entero positivo o cero.');
     }
-    // Con DetallePago o ajustes de excedente detrás, el dinero tiene un
-    // rastro propio: se corrige por reversión, no reescribiendo la cuota.
-    if (cuota.detalles > 0 || Number(cuota.pagos?.monto ?? 0) > 0) {
-      throw new BadRequestException(
-        'Esta cuota tiene pagos o ajustes registrados: el abonado no se corrige por aquí.',
-      );
-    }
+    /*
+     * El DetallePago no se toca nunca: es el rastro del dinero recibido.
+     * Corregir `montoPagado` aquí solo reescribe cuánto de ese dinero la
+     * cuota reconoce como abonado — igual que corregir el capital o el
+     * interés pactado. La distribución capital/interés del ajuste la hace
+     * `calcularAjustesPagado` con la misma regla del resto de correcciones.
+     */
   }
   return {
     capital: c.montoCapital, interes: c.montoInteres, mora,
