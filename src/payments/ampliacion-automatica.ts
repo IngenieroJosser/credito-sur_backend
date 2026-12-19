@@ -1,5 +1,6 @@
 import { EstadoCuota } from '@prisma/client';
 import type { TransaccionPrisma } from '../prisma/prisma.service';
+import { partesPendientes } from './aplicacion-de-cobro';
 
 /**
  * Ampliación automática del plan cuando el crédito aún debe saldo pero las
@@ -27,10 +28,8 @@ import type { TransaccionPrisma } from '../prisma/prisma.service';
 const trunc = (n: number) => Math.trunc(n + 0.0000001);
 const num = (v: unknown) => Number(v ?? 0);
 
-type CuotaDelPlan = {
+type CuotaDelPlan = Parameters<typeof partesPendientes>[0] & {
   numeroCuota: number;
-  monto: unknown;
-  montoPagado: unknown;
 };
 
 type PrestamoConPlan = {
@@ -98,10 +97,15 @@ export async function asegurarCuotaParaSaldoDescubierto(
   });
   const numeroCuota = (ultima?.numeroCuota ?? 0) + 1;
 
-  // El interés que falta por cobrar entero va en la cuota nueva: es la parte
-  // del saldo que no es capital. ARTICULO tiene interesTotal 0, así que ahí
-  // queda todo como capital sin caso especial.
-  const interesPendiente = Math.max(
+  /*
+   * El interés de la cuota nueva es el pendiente del crédito QUE TODAVÍA NO
+   * ESTÁ PROGRAMADO en las cuotas abiertas. `interesTotal - pagado -
+   * condonado` solo da el total por cobrar; si las cuotas pendientes ya
+   * cargan ese interés (lo normal: cada cuota trae su parte), tomarlo otra
+   * vez duplicaba la obligación y al pagarla `interesPagado` terminaba por
+   * encima de `interesTotal`. ARTICULO tiene interesTotal 0 → capital puro.
+   */
+  const interesPendienteDelCredito = Math.max(
     0,
     trunc(
       num(prestamo.interesTotal) -
@@ -109,7 +113,15 @@ export async function asegurarCuotaParaSaldoDescubierto(
         num(prestamo.interesCondonado),
     ),
   );
-  const montoInteres = Math.min(falta, interesPendiente);
+  const interesYaProgramado = (prestamo.cuotas || []).reduce(
+    (total, cuota) => total + partesPendientes(cuota).faltaInteres,
+    0,
+  );
+  const interesSinProgramar = Math.max(
+    0,
+    trunc(interesPendienteDelCredito - interesYaProgramado),
+  );
+  const montoInteres = Math.min(falta, interesSinProgramar);
   const montoCapital = falta - montoInteres;
 
   const creada = await tx.cuota.create({

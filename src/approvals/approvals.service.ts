@@ -1488,6 +1488,8 @@ export class ApprovalsService {
       rollbackData.origenGestion === 'CIERRE_PENDIENTE' &&
       fechaOperativaOriginal;
 
+    let autoConfirmada = false;
+
     await this.prisma.$transaction(async (tx) => {
       // La cuota se bloquea y se relee dentro de la transacción: un pago que
       // confirme en medio quedaría cobrada y esta reversión le restauraría la
@@ -1513,9 +1515,51 @@ export class ApprovalsService {
       });
 
       if (cuotaActual.estado === EstadoCuota.PAGADA) {
-        throw new BadRequestException(
-          'No se puede revertir una reprogramación de una cuota ya pagada',
+        /*
+         * La cuota ya se cobró con la fecha reprogramada: revertirla
+         * restauraría un vencimiento que el pago ya no respeta y falsearía el
+         * historial. Antes esto lanzaba y la solicitud quedaba PENDIENTE para
+         * siempre —ni se podía rechazar ni quedaba claro que aprobarla era la
+         * salida—. Como el efecto provisional ya surtió efecto real, la
+         * resolución correcta es confirmarlo: la reprogramación queda
+         * aprobada, auditada como automática y notificada como tal.
+         */
+        const claimedAuto = await tx.aprobacion.updateMany({
+          where: {
+            id: approval.id,
+            estado: EstadoAprobacion.PENDIENTE,
+          },
+          data: {
+            estado: EstadoAprobacion.APROBADO,
+            aprobadoPorId: rechazadoPorId || undefined,
+            comentarios:
+              'Confirmada automáticamente al rechazar: la cuota ya fue pagada y su fecha no se puede revertir.',
+            revisadoEn: new Date(),
+          },
+        });
+
+        if (claimedAuto.count !== 1) {
+          throw new BadRequestException(
+            'Esta solicitud ya fue tomada por otro usuario',
+          );
+        }
+
+        await this.confirmarEfectoProvisional(tx, efectoProvisional);
+
+        await this.auditarDecisionAprobacion(
+          approval,
+          'APROBADA',
+          rechazadoPorId,
+          {
+            autoConfirmadaPorCuotaPagada: true,
+            motivoRechazoIntentado: motivoRechazo ?? null,
+            via: 'reprogramacion_cuota',
+          },
+          tx,
         );
+
+        autoConfirmada = true;
+        return;
       }
 
       const textoFechaNueva = textoDeJson(rollbackData.fechaVencimientoNueva);
@@ -1657,49 +1701,58 @@ export class ApprovalsService {
       );
     });
 
-    try {
-      const datos =
-        typeof approval.datosSolicitud === 'string'
-          ? JSON.parse(approval.datosSolicitud)
-          : approval.datosSolicitud || {};
+    const datos =
+      typeof approval.datosSolicitud === 'string'
+        ? JSON.parse(approval.datosSolicitud)
+        : approval.datosSolicitud || {};
 
+    const clienteNombre = datos.clienteNombre || datos.cliente || '';
+    const accionCuota = autoConfirmada
+      ? 'REPROGRAMACION_APROBADA'
+      : 'REPROGRAMACION_RECHAZADA';
+
+    try {
       await this.notificacionesService.create({
         usuarioId: approval.solicitadoPorId,
-        titulo: 'Reprogramación rechazada',
-        mensaje: `La reprogramación de la cuota del cliente ${
-          datos.clienteNombre || datos.cliente || ''
-        } fue rechazada y revertida.${
-          motivoRechazo ? ` Motivo: ${motivoRechazo}` : ''
-        }`,
-        tipo: 'REPROGRAMACION_RECHAZADA',
+        titulo: autoConfirmada
+          ? 'Reprogramación confirmada'
+          : 'Reprogramación rechazada',
+        mensaje: autoConfirmada
+          ? `La reprogramación de la cuota del cliente ${clienteNombre} quedó confirmada: la cuota ya fue pagada con la nueva fecha y no se puede revertir.`
+          : `La reprogramación de la cuota del cliente ${clienteNombre} fue rechazada y revertida.${
+              motivoRechazo ? ` Motivo: ${motivoRechazo}` : ''
+            }`,
+        tipo: accionCuota,
         entidad: 'Aprobacion',
         entidadId: approval.id,
         metadata: {
           tipoAprobacion: 'REPROGRAMACION_CUOTA',
-          estadoAprobacion: 'RECHAZADO',
-          motivoRechazo: motivoRechazo || undefined,
+          estadoAprobacion: autoConfirmada ? 'APROBADO' : 'RECHAZADO',
+          ...(autoConfirmada
+            ? { autoConfirmadaPorCuotaPagada: true }
+            : { motivoRechazo: motivoRechazo || undefined }),
           prestamoId: rollbackData.prestamoId || datos.prestamoId,
           cuotaId: rollbackData.cuotaId || datos.cuotaId,
         },
       });
     } catch {
-      // No interrumpir el rechazo si falla la notificación
+      // No interrumpir la resolución si falla la notificación
     }
 
     this.notificacionesGateway.broadcastAprobacionesActualizadas({
-      accion: 'RECHAZAR',
+      accion: autoConfirmada ? 'APROBAR' : 'RECHAZAR',
       aprobacionId: approval.id,
       tipoAprobacion: approval.tipoAprobacion,
     });
 
     this.notificacionesGateway.broadcastRutasActualizadas({
-      accion: 'REPROGRAMACION_RECHAZADA',
+      accion: accionCuota,
       prestamoId: rollbackData.prestamoId,
       cuotaId: rollbackData.cuotaId || approval.referenciaId,
     });
 
     this.notificacionesGateway.broadcastPrestamosActualizados({
-      accion: 'REPROGRAMACION_RECHAZADA',
+      accion: accionCuota,
       prestamoId: rollbackData.prestamoId,
       cuotaId: rollbackData.cuotaId || approval.referenciaId,
     });
@@ -1710,7 +1763,9 @@ export class ApprovalsService {
 
     return {
       success: true,
-      message: 'Reprogramación rechazada y revertida',
+      message: autoConfirmada
+        ? 'La cuota ya fue pagada: la reprogramación quedó confirmada.'
+        : 'Reprogramación rechazada y revertida',
     };
   }
 
