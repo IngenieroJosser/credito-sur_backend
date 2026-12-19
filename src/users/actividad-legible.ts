@@ -56,6 +56,7 @@ export const FRASES: Record<string, string> = {
   RECONSTRUIR_PLAN_HISTORICO: 'Reconstruyó el plan de un crédito histórico',
   CORREGIR_ARTICULO_HISTORICO: 'Corrigió un crédito de artículo',
   CORREGIR_CALENDARIO_HISTORICO: 'Corrigió el calendario de un crédito histórico',
+  CORRECCION_PLAN_HISTORICO_MANUAL: 'Corrigió el plan de un crédito histórico',
 
   // Dinero
   REGISTRAR_PAGO: 'Registró un pago',
