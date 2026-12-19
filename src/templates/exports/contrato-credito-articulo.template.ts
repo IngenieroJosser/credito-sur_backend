@@ -241,7 +241,17 @@ export async function generarContratoPDF(
     .fontSize(12)
     .fillColor(C.NEGRO)
     .text(titulo, ML, y, { width: TW, align: 'center' });
-  y = doc.y + 14;
+  y = doc.y + 8;
+
+  doc
+    .font('Helvetica-Bold')
+    .fontSize(11)
+    .fillColor(C.AZUL_DARK)
+    .text(`N° ${data.numeroPrestamo || LINE}`, ML, y, {
+      width: TW,
+      align: 'center',
+    });
+  y = doc.y + 10;
 
   // ── Párrafo introductorio ────────────────────────────────────────────────────
   const esCredito = data.tipo !== 'CONTADO';
