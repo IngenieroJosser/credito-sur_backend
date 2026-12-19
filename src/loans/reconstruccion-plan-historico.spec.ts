@@ -180,6 +180,41 @@ describe('reconstruirPlanHistorico', () => {
     );
   });
 
+  it('persiste el plazo enviado y lo deriva de cuotas y frecuencia si no viene', async () => {
+    const { prisma: prismaExplicito, tx: txExplicito } = prismaDePrueba();
+    const simExplicito = await editarPlanAdministrativo(
+      prismaExplicito, 'prestamo-hist-1', { ...cambios, plazoMeses: 3 }, admin, calcularDosCuotas,
+    );
+    await editarPlanAdministrativo(
+      prismaExplicito, 'prestamo-hist-1', { ...cambios, plazoMeses: 3 }, admin, calcularDosCuotas,{ confirmar: {
+        ...cambios, plazoMeses: 3,
+        huella: simExplicito.huella,
+        motivo: 'Corregir plazo junto con la reconstrucción.',
+        tipoCambio: 'CORRECCION',
+        autorizaAjusteCartera: true,
+      }, ledger: undefined, generarNumero: undefined });
+    expect(txExplicito.prestamo.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ plazoMeses: 3 }) }),
+    );
+
+    const { prisma: prismaDerivado, tx: txDerivado } = prismaDePrueba();
+    const simDerivado = await editarPlanAdministrativo(
+      prismaDerivado, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,
+    );
+    await editarPlanAdministrativo(
+      prismaDerivado, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,{ confirmar: {
+        ...cambios,
+        huella: simDerivado.huella,
+        motivo: 'Corregir plazo junto con la reconstrucción.',
+        tipoCambio: 'CORRECCION',
+        autorizaAjusteCartera: true,
+      }, ledger: undefined, generarNumero: undefined });
+    // 2 cuotas semanales = 0,5 meses → se persiste redondeado como en el alta.
+    expect(txDerivado.prestamo.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ plazoMeses: 1 }) }),
+    );
+  });
+
   it('rechaza créditos que no son de carga histórica', async () => {
     const { prisma } = prismaDePrueba({ ...creditoHistorico, cargaHistoricaEn: null });
     await expect(
