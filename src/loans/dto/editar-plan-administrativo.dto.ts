@@ -87,6 +87,18 @@ export class EditarPlanAdministrativoDto extends PickType(UpdateLoanDto, [
   @IsBoolean()
   soloCalendario?: boolean;
 
+  /**
+   * Reconstrucción completa del plan en cartera histórica importada:
+   * reemplaza todas las cuotas por el plan recién calculado y redistribuye
+   * el abonado registrado en cascada, con la misma regla de la importación.
+   * Solo aplica cuando ninguna cuota tiene pagos reales, prórrogas, cargos
+   * de mora ni ajustes contables. No admite cambios de capital, precio,
+   * inicial, tasa, método ni plazo: esos se ajustan con la edición normal.
+   */
+  @IsOptional()
+  @IsBoolean()
+  reconstruirPlan?: boolean;
+
   /** Obligatorio cuando la corrección genera excedente a favor del cliente. */
   @IsOptional()
   @IsIn(['VENCIDAS', 'CAPITAL', 'SALDO_FAVOR', 'DEVOLUCION'])
