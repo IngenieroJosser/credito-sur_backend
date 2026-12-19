@@ -30,6 +30,7 @@ const mockNotifications = {
 
 const mockGateway = {
   broadcastAprobacionesActualizadas: jest.fn(),
+  broadcastRutasActualizadas: jest.fn(),
   broadcastPrestamosActualizados: jest.fn(),
   broadcastDashboardsActualizados: jest.fn(),
   broadcastClientesActualizados: jest.fn(),
@@ -103,6 +104,8 @@ function buildPrismaMock(): PrismaDeAprobaciones {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       count: jest.fn().mockResolvedValue(0),
       findFirst: jest.fn().mockResolvedValue({ id: 'cuota-1' }),
+      findUnique: jest.fn().mockResolvedValue(null),
+      findUniqueOrThrow: jest.fn().mockResolvedValue(null),
       // La ampliación automática del plan crea la cuota que falta.
       create: jest.fn().mockImplementation(({ data }) =>
         Promise.resolve({ id: 'cuota-ampliada-1', ...data }),
@@ -1603,6 +1606,79 @@ describe('ApprovalsService financial ledger controls', () => {
     expect(
       mockGateway.broadcastAprobacionesActualizadas,
     ).not.toHaveBeenCalled();
+  });
+
+  it('confirma la reprogramación al rechazarla si la cuota ya fue pagada', async () => {
+    const prisma = buildPrismaMock();
+    prisma.aprobacion.findUnique.mockResolvedValue(
+      aprobacion({
+        id: 'approval-reprogramacion-pagada',
+        tipoAprobacion: TipoAprobacion.REPROGRAMACION_CUOTA,
+        referenciaId: 'cuota-1',
+        tablaReferencia: 'cuotas',
+        solicitadoPorId: 'cobrador-1',
+        datosSolicitud: { cuotaId: 'cuota-1', clienteNombre: 'Cliente Uno' },
+      }),
+    );
+    prisma.efectoProvisional.findFirst.mockResolvedValue({
+      id: 'efecto-reprogramacion-1',
+      aprobacionId: 'approval-reprogramacion-pagada',
+      estado: 'PENDIENTE_REVISION',
+      rollbackData: {
+        cuotaId: 'cuota-1',
+        prestamoId: 'prestamo-1',
+        fechaVencimientoOriginal: '2026-01-01T12:00:00-05:00',
+        fechaVencimientoNueva: '2026-01-05T12:00:00-05:00',
+        estadoOriginal: 'VENCIDA',
+      },
+    });
+    // La cuota se cobró mientras la solicitud seguía pendiente: ya no se
+    // puede devolver la fecha original sin falsear el historial del pago.
+    prisma._tx.cuota.findUnique.mockResolvedValue({
+      prestamoId: 'prestamo-1',
+    });
+    prisma._tx.cuota.findUniqueOrThrow = jest.fn().mockResolvedValue({
+      id: 'cuota-1',
+      prestamoId: 'prestamo-1',
+      fechaVencimiento: new Date('2026-01-05T12:00:00-05:00'),
+      estado: EstadoCuota.PAGADA,
+    });
+
+    const resultado = await makeService(prisma).rejectItem(
+      'approval-reprogramacion-pagada',
+      TipoAprobacion.REPROGRAMACION_CUOTA,
+      'admin-1',
+      'El cliente no pidió prórroga',
+    );
+
+    // La solicitud se cierra como APROBADA —el efecto ya era real— en vez de
+    // quedar pendiente para siempre ni revertir una cuota cobrada.
+    expect(prisma._tx.aprobacion.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'approval-reprogramacion-pagada',
+        estado: EstadoAprobacion.PENDIENTE,
+      },
+      data: expect.objectContaining({
+        estado: EstadoAprobacion.APROBADO,
+        comentarios: expect.stringContaining('ya fue pagada'),
+      }),
+    });
+    expect(prisma._tx.efectoProvisional.update).toHaveBeenCalledWith({
+      where: { id: 'efecto-reprogramacion-1' },
+      data: expect.objectContaining({ estado: 'CONFIRMADO' }),
+    });
+    // La cuota no se toca: ni fecha ni estado.
+    expect(prisma._tx.cuota.update).not.toHaveBeenCalled();
+    expect(prisma._tx.registroAuditoria.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        accion: 'APROBACION_APROBADA',
+      }),
+    });
+    expect(mockNotifications.create).toHaveBeenCalledWith(
+      expect.objectContaining({ tipo: 'REPROGRAMACION_APROBADA' }),
+    );
+    expect(resultado.success).toBe(true);
+    expect(resultado.message).toContain('confirmada');
   });
 
   it('registra venta de artículo separando ingreso, costo, inventario y cuota inicial', async () => {
