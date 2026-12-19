@@ -4136,7 +4136,10 @@ export class LoansService implements OnModuleInit {
         'Esta cuota tiene un pago real registrado: su fecha se corrige desde el historial de pagos.',
       );
     }
-    if (Number(cuota.montoPagado) <= 0) {
+    // En cartera histórica la fecha del abono se puede asignar aunque la
+    // cuota no tenga monto abonado: el abono importado no aparece en el
+    // historial de pagos y esta es la única pantalla donde corregirlo.
+    if (!esHistorica && Number(cuota.montoPagado) <= 0) {
       throw new BadRequestException('La cuota no tiene un abono registrado que fechar o corregir.');
     }
     if (cuota.fechaPago && getBogotaDayKey(cuota.fechaPago) === getBogotaDayKey(nuevaFechaAbono)) {
