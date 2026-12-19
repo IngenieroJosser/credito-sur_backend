@@ -527,6 +527,12 @@ async function verificarSinAprobacionesPendientes(
  * `excedentes` y distribuirla dos veces inflaría el saldo. Las
  * correcciones que solo tocan la obligación no mueven este delta: su
  * excedente ya se deriva del `montoPagado` resultante.
+ *
+ * Las cuotas con DetallePago también entran: el abonado corregido es la
+ * cifra que la cuota reconoce y los totales del crédito deben moverse con
+ * ella. El detalle del pago no se reescribe — es el rastro del dinero—;
+ * el reparto capital/interés del ajuste usa la misma cobertura que el
+ * resto de correcciones.
  */
 function calcularAjustesPagado(
   cuotasCorregidas: readonly CuotaCorregida[],
@@ -542,7 +548,7 @@ function calcularAjustesPagado(
   let dTotal = 0, dCapital = 0, dInteres = 0;
   for (const c of cuotasCorregidas) {
     const input = pagadoInput.get(c.id);
-    if (input === undefined || c.detalles > 0 || c.pagos.monto > 0) continue;
+    if (input === undefined) continue;
     const antes = cubiertoHistorico(c.antes.montoPagado, c.antes.montoCapital, c.antes.montoInteres);
     const despues = cubiertoHistorico(c.montoPagado, c.montoCapital, c.montoInteres);
     dTotal += input - c.antes.montoPagado;
