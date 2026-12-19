@@ -4676,6 +4676,10 @@ export class LoansService implements OnModuleInit {
       const cuotas = await this.prisma.cuota.findMany({
         where: { prestamoId },
         orderBy: { numeroCuota: 'asc' },
+        // La pantalla lo usa para no ofrecer la fecha del abono en cuotas
+        // con pago real detrás: esa fecha se corrige en /payments/:id/fecha
+        // y el PATCH de cuota la rechaza.
+        include: { _count: { select: { detallesPago: true } } },
       });
 
       const conGestion = await this.agregarGestionRutaACuotas(prestamo.clienteId, cuotas);
