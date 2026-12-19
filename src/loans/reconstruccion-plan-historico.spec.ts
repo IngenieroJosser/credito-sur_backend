@@ -266,3 +266,322 @@ describe('reconstruirPlanHistorico', () => {
     ).rejects.toThrow(/cambió después de la simulación/);
   });
 });
+
+// Crédito EFECTIVO histórico con interés: 5 cuotas de $220.000
+// ($200.000 capital + $20.000 interés), abonado $600.000, saldo $500.000.
+const cuotaEfectivo = (
+  numeroCuota: number, estado: 'PAGADA' | 'PARCIAL' | 'PENDIENTE', montoPagado: number,
+) => ({
+  ...cuotaHistorica(numeroCuota, `2026-0${numeroCuota}-0${numeroCuota}`, estado, montoPagado),
+  monto: 220_000, montoCapital: 200_000, montoInteres: 20_000,
+});
+
+const creditoEfectivo = {
+  ...creditoHistorico,
+  id: 'prestamo-hist-ef',
+  tipoPrestamo: 'EFECTIVO',
+  monto: 1_000_000,
+  interesTotal: 100_000,
+  saldoPendiente: 500_000,
+  cantidadCuotas: 5,
+  tasaInteres: 10,
+  totalPagado: 600_000,
+  capitalPagado: 550_000,
+  interesPagado: 50_000,
+  precioVentaArticulo: null,
+  cuotaInicial: 0,
+  frecuenciaPago: 'MENSUAL' as const,
+  cuotas: [
+    cuotaEfectivo(1, 'PAGADA', 220_000),
+    cuotaEfectivo(2, 'PAGADA', 220_000),
+    cuotaEfectivo(3, 'PARCIAL', 160_000),
+    cuotaEfectivo(4, 'PENDIENTE', 0),
+    cuotaEfectivo(5, 'PENDIENTE', 0),
+  ],
+};
+
+// Plan nuevo de 2 cuotas de $550.000 ($500.000 capital + $50.000 interés).
+const calcularEfectivo = () => ({
+  monto: 1_000_000,
+  interesTotal: 100_000,
+  cantidad: 2,
+  plazoInteresMeses: 10,
+  cuotas: [1, 2].map(numeroCuota => ({
+    numeroCuota,
+    fechaVencimiento: dia(`2026-0${numeroCuota + 1}-15`),
+    monto: 550_000, montoCapital: 500_000, montoInteres: 50_000,
+    estado: 'PENDIENTE' as const, montoPagado: 0,
+  })),
+});
+
+describe('reconstruirPlanHistorico — lógica financiera', () => {
+  it('EFECTIVO con interés: la cascada paga interés antes que capital y mueve los acumulados', async () => {
+    const { prisma, tx } = prismaDePrueba(creditoEfectivo);
+    const sim = await editarPlanAdministrativo(
+      prisma, 'prestamo-hist-ef', { version: 5, cantidadCuotas: 2, reconstruirPlan: true },
+      admin, calcularEfectivo,
+    );
+    // Abonado $600.000: cuota 1 completa ($550.000) + $50.000 de la cuota 2
+    // (interés primero: $50.000 de interés, $0 de capital).
+    expect(sim.cuotas[0]).toEqual(expect.objectContaining({ montoPagado: 550_000 }));
+    expect(sim.cuotas[1]).toEqual(expect.objectContaining({ montoPagado: 50_000 }));
+    expect(sim.saldoPendiente).toBe(500_000);
+
+    await editarPlanAdministrativo(
+      prisma, 'prestamo-hist-ef', { version: 5, cantidadCuotas: 2, reconstruirPlan: true },
+      admin, calcularEfectivo,{ confirmar: {
+        version: 5, cantidadCuotas: 2, reconstruirPlan: true,
+        huella: sim.huella, motivo: 'Plan ficticio de importación.',
+        tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
+      }, ledger: undefined, generarNumero: undefined });
+
+    expect(tx.prestamo.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        // interés 50.000 + 50.000 = 100.000; capital 500.000 + 0
+        interesPagado: 100_000,
+        capitalPagado: 500_000,
+        totalPagado: 600_000,
+        saldoPendiente: 500_000,
+      }),
+    }));
+    // La reconstrucción no mueve dinero: ningún asiento contable.
+    const { prisma: prisma2 } = prismaDePrueba(creditoEfectivo);
+    const ledgerConEspias = {
+      registrarAjusteCartera: jest.fn(),
+      registrarAjusteVentaArticulo: jest.fn(),
+      registrarAjusteCostoArticulo: jest.fn(),
+      registrarExcedenteCuota: jest.fn(),
+    };
+    const sim2 = await editarPlanAdministrativo(
+      prisma2, 'prestamo-hist-ef', { version: 5, cantidadCuotas: 2, reconstruirPlan: true },
+      admin, calcularEfectivo,
+    );
+    await editarPlanAdministrativo(
+      prisma2, 'prestamo-hist-ef', { version: 5, cantidadCuotas: 2, reconstruirPlan: true },
+      admin, calcularEfectivo,{ confirmar: {
+        version: 5, cantidadCuotas: 2, reconstruirPlan: true,
+        huella: sim2.huella, motivo: 'Plan ficticio de importación.',
+        tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
+      }, ledger: ledgerConEspias as never, generarNumero: undefined });
+    for (const espia of Object.values(ledgerConEspias)) expect(espia).not.toHaveBeenCalled();
+  });
+
+  it('abono cero: todas las cuotas quedan pendientes y el estado sale de las fechas', async () => {
+    const sinAbono = {
+      ...creditoHistorico,
+      saldoPendiente: 1_280_000,
+      totalPagado: 0, capitalPagado: 0, interesPagado: 0,
+      cuotas: creditoHistorico.cuotas.map(c => ({ ...c, estado: 'PENDIENTE' as const, montoPagado: 0, fechaPago: null })),
+    };
+    const { prisma, tx } = prismaDePrueba(sinAbono);
+    const sim = await editarPlanAdministrativo(
+      prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,
+    );
+    expect(sim.cuotas.every(c => c.montoPagado === 0)).toBe(true);
+    expect(sim.saldoPendiente).toBe(1_280_000);
+    await editarPlanAdministrativo(
+      prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,{ confirmar: {
+        ...cambios, huella: sim.huella, motivo: 'Plan ficticio sin abonos.',
+        tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
+      }, ledger: undefined, generarNumero: undefined });
+    expect(tx.cuota.createMany).toHaveBeenCalledWith({
+      data: expect.arrayContaining([
+        expect.objectContaining({ estado: 'PENDIENTE', montoPagado: 0, fechaPago: null }),
+      ]),
+    });
+    expect(tx.prestamo.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ capitalPagado: 0, totalPagado: 0, interesPagado: 0 }),
+    }));
+  });
+
+  it('abono que no alcanza a cubrir la primera cuota nueva: queda PARCIAL', async () => {
+    const pocoAbono = {
+      ...creditoHistorico,
+      saldoPendiente: 1_230_000,
+      totalPagado: 50_000, capitalPagado: 50_000,
+      cuotas: [
+        cuotaHistorica(1, '2026-01-12', 'PARCIAL', 50_000, '2026-01-10'),
+        cuotaHistorica(2, '2026-01-19', 'PENDIENTE', 0),
+        cuotaHistorica(3, '2026-01-26', 'PENDIENTE', 0),
+        cuotaHistorica(4, '2026-02-02', 'PENDIENTE', 0),
+      ],
+    };
+    const { prisma } = prismaDePrueba(pocoAbono);
+    const sim = await editarPlanAdministrativo(
+      prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,
+    );
+    expect(sim.cuotas[0]).toEqual(expect.objectContaining({ montoPagado: 50_000 }));
+    expect(sim.cuotas[1].montoPagado).toBe(0);
+    expect(sim.saldoPendiente).toBe(1_230_000);
+  });
+
+  it('rechaza cuota PRORROGADA aunque le falte extensionId', async () => {
+    const credito = {
+      ...creditoHistorico,
+      cuotas: creditoHistorico.cuotas.map((c, i) =>
+        i === 0 ? { ...c, estado: 'PRORROGADA' as const } : c),
+    };
+    await expect(
+      editarPlanAdministrativo(
+        prismaDePrueba(credito).prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas),
+    ).rejects.toThrow(/prórroga/);
+  });
+
+  it('rechaza cuota con ajustes de excedente, mora, interés condonado o pago real', async () => {
+    const conAjuste = {
+      ...creditoHistorico,
+      cuotas: creditoHistorico.cuotas.map((c, i) =>
+        i === 0 ? { ...c, ajustesDestino: [{ monto: 1000 }] } : c),
+    };
+    await expect(
+      editarPlanAdministrativo(
+        prismaDePrueba(conAjuste).prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas),
+    ).rejects.toThrow(/ajustes de excedente/);
+
+    const conMora = {
+      ...creditoHistorico,
+      cuotas: creditoHistorico.cuotas.map((c, i) =>
+        i === 0 ? { ...c, montoInteresMora: 5000 } : c),
+    };
+    await expect(
+      editarPlanAdministrativo(
+        prismaDePrueba(conMora).prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas),
+    ).rejects.toThrow(/mora/);
+
+    await expect(
+      editarPlanAdministrativo(
+        prismaDePrueba({ ...creditoHistorico, interesCondonado: 10_000 }).prisma,
+        'prestamo-hist-1', cambios, admin, calcularDosCuotas),
+    ).rejects.toThrow(/condonado/);
+  });
+
+  it('rechaza combinación con correcciones de cuota, soloCalendario y campos de fecha', async () => {
+    const { prisma } = prismaDePrueba();
+    await expect(
+      editarPlanAdministrativo(
+        prisma, 'prestamo-hist-1',
+        { ...cambios, correccionesCuotas: [{ cuotaId: 'cuota-vieja-1', montoCapital: 1, montoInteres: 0 }] },
+        admin, calcularDosCuotas),
+    ).rejects.toThrow(/edición normal/);
+    await expect(
+      editarPlanAdministrativo(
+        prisma, 'prestamo-hist-1', { ...cambios, soloCalendario: true }, admin, calcularDosCuotas),
+    ).rejects.toThrow(/una sola corrección/);
+    await expect(
+      editarPlanAdministrativo(
+        prisma, 'prestamo-hist-1', { ...cambios, fechaSiguienteCuota: '2026-03-01' }, admin, calcularDosCuotas),
+    ).rejects.toThrow(/edición normal/);
+  });
+
+  it('rechaza rol sin permiso y versión desactualizada al confirmar', async () => {
+    const { prisma } = prismaDePrueba();
+    const cobrador: UsuarioAutenticado = { id: 'cob-1', rol: RolUsuario.COBRADOR };
+    await expect(
+      editarPlanAdministrativo(prisma, 'prestamo-hist-1', cambios, cobrador, calcularDosCuotas),
+    ).rejects.toThrow(/administración/);
+
+    const sim = await editarPlanAdministrativo(prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas);
+    await expect(
+      editarPlanAdministrativo(
+        prisma, 'prestamo-hist-1', { ...cambios, version: 99 }, admin, calcularDosCuotas,{ confirmar: {
+          ...cambios, version: 99, huella: sim.huella, motivo: 'Plan ficticio importado.',
+          tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
+        }, ledger: undefined, generarNumero: undefined }),
+    ).rejects.toThrow(/cambió/);
+  });
+
+  it('la confirmación no genera asientos contables y audita el detalle cuota a cuota', async () => {
+    const { prisma, tx } = prismaDePrueba();
+    const ledgerConEspias = {
+      registrarAjusteCartera: jest.fn(),
+      registrarAjusteVentaArticulo: jest.fn(),
+      registrarAjusteCostoArticulo: jest.fn(),
+      registrarExcedenteCuota: jest.fn(),
+    };
+    const sim = await editarPlanAdministrativo(prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas);
+    await editarPlanAdministrativo(
+      prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,{ confirmar: {
+        ...cambios, huella: sim.huella, motivo: 'Plan ficticio importado.',
+        tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
+      }, ledger: ledgerConEspias as never, generarNumero: undefined });
+
+    for (const espia of Object.values(ledgerConEspias)) expect(espia).not.toHaveBeenCalled();
+    const auditoria = tx.registroAuditoria.create.mock.calls[0][0].data;
+    expect(auditoria.accion).toBe('RECONSTRUIR_PLAN_HISTORICO');
+    expect(auditoria.cambios.cuotasAnteriores).toHaveLength(4);
+    expect(auditoria.cambios.cuotasAnteriores[2]).toEqual(expect.objectContaining({
+      numeroCuota: 3, estado: 'PARCIAL', montoPagado: 100_000,
+    }));
+    expect(auditoria.cambios.cuotasNuevas).toHaveLength(2);
+    // estadoSincronizacion queda pendiente para el sincronizador externo.
+    expect(tx.prestamo.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ estadoSincronizacion: 'PENDIENTE', version: { increment: 1 } }),
+    }));
+  });
+
+  it('el mismo plan simula siempre la misma huella; otro número de cuotas cambia la huella', async () => {
+    const { prisma } = prismaDePrueba();
+    const sim1 = await editarPlanAdministrativo(prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas);
+    const sim2 = await editarPlanAdministrativo(prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas);
+    expect(sim1.huella).toBe(sim2.huella);
+
+    const calcularTres = () => ({
+      ...calcularDosCuotas(),
+      cantidad: 3,
+      cuotas: [
+        { numeroCuota: 1, fechaVencimiento: dia('2026-01-11'), monto: 426_667, montoCapital: 426_667, montoInteres: 0, estado: 'PENDIENTE' as const, montoPagado: 0 },
+        { numeroCuota: 2, fechaVencimiento: dia('2026-01-18'), monto: 426_667, montoCapital: 426_667, montoInteres: 0, estado: 'PENDIENTE' as const, montoPagado: 0 },
+        { numeroCuota: 3, fechaVencimiento: dia('2026-01-25'), monto: 426_666, montoCapital: 426_666, montoInteres: 0, estado: 'PENDIENTE' as const, montoPagado: 0 },
+      ],
+    });
+    const sim3 = await editarPlanAdministrativo(
+      prisma, 'prestamo-hist-1', { ...cambios, cantidadCuotas: 3 }, admin, calcularTres);
+    expect(sim3.huella).not.toBe(sim1.huella);
+  });
+
+  it('permite reconstruir con la misma cantidad de cuotas (solo cambia la distribución)', async () => {
+    const calcularMismo = () => ({
+      ...calcularDosCuotas(),
+      cantidad: 4,
+      cuotas: creditoHistorico.cuotas.map((c, i) => ({
+        numeroCuota: i + 1, fechaVencimiento: c.fechaVencimiento,
+        monto: 320_000, montoCapital: 320_000, montoInteres: 0,
+        estado: 'PENDIENTE' as const, montoPagado: 0,
+      })),
+    });
+    const { prisma } = prismaDePrueba();
+    const sim = await editarPlanAdministrativo(
+      prisma, 'prestamo-hist-1', { ...cambios, cantidadCuotas: 4 }, admin, calcularMismo);
+    expect(sim.cuotas).toHaveLength(4);
+    expect(sim.saldoPendiente).toBe(540_000);
+  });
+
+  it('rechaza cuando el plan nuevo no puede absorber el abono registrado', async () => {
+    // Abono $700.000 sobre un plan nuevo de una sola cuota de $640.000:
+    // sobrarían $60.000 sin obligación que los explique.
+    const unaSola = () => ({
+      monto: 1_280_000, interesTotal: 0, cantidad: 1, plazoInteresMeses: null,
+      cuotas: [{
+        numeroCuota: 1, fechaVencimiento: dia('2026-06-01'), monto: 640_000,
+        montoCapital: 640_000, montoInteres: 0,
+        estado: 'PENDIENTE' as const, montoPagado: 0,
+      }],
+    });
+    const abonado700 = {
+      ...creditoHistorico,
+      saldoPendiente: 580_000,
+      totalPagado: 700_000, capitalPagado: 700_000,
+      cuotas: [
+        cuotaHistorica(1, '2026-01-12', 'PAGADA', 320_000, '2026-01-10'),
+        cuotaHistorica(2, '2026-01-19', 'PAGADA', 320_000, '2026-01-17'),
+        cuotaHistorica(3, '2026-01-26', 'PARCIAL', 60_000, '2026-01-24'),
+        cuotaHistorica(4, '2026-02-02', 'PENDIENTE', 0),
+      ],
+    };
+    const { prisma } = prismaDePrueba(abonado700);
+    await expect(
+      editarPlanAdministrativo(
+        prisma, 'prestamo-hist-1', { ...cambios, cantidadCuotas: 1 }, admin, unaSola),
+    ).rejects.toThrow(/supera el total del plan/);
+  });
+});

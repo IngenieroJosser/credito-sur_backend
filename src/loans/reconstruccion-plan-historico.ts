@@ -108,7 +108,8 @@ async function verificarCuotasReemplazables(
       'El plan tiene ajustes de excedente registrados: no se puede reconstruir.',
     );
   }
-  const conProrroga = credito.cuotas.find(c => c.extensionId || c.fechaVencimientoProrroga);
+  const conProrroga = credito.cuotas.find(c =>
+    c.extensionId || c.fechaVencimientoProrroga || c.estado === EstadoCuota.PRORROGADA);
   if (conProrroga) {
     throw new BadRequestException(
       `La cuota ${conProrroga.numeroCuota} tiene una prórroga registrada: no se puede reconstruir el plan.`,
