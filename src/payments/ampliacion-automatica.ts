@@ -38,8 +38,6 @@ type PrestamoConPlan = {
   interesTotal: unknown;
   interesPagado: unknown;
   interesCondonado: unknown;
-  /** Presente cuando el crédito viene de la carga histórica importada. */
-  cargaHistoricaEn?: Date | null;
   cuotas: CuotaDelPlan[];
 };
 
@@ -89,14 +87,6 @@ export async function asegurarCuotaParaSaldoDescubierto(
   fechaPago: Date,
   montoPago: number,
 ): Promise<CuotaAmpliada | null> {
-  /*
-   * Cartera histórica importada: el plan es el reflejo de la tarjeta
-   * física y no se amplía solo. Crear la cuota aquí escondía diferencias
-   * entre lo pactado y lo cobrado (caso Sarlin: una cuota sintética de
-   * $280.000 descuadró el plan y hubo que corregirlo a mano). Si el pago
-   * no cabe en las cuotas registradas, el plan se corrige primero.
-   */
-  if (prestamo.cargaHistoricaEn) return null;
   if (!elPagoNecesitaCuotaNueva(prestamo, montoPago)) return null;
   const falta = saldoSinCuotaQueLoCubra(prestamo);
 
