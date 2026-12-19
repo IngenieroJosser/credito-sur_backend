@@ -221,7 +221,7 @@ async function main() {
   console.log('Seed de usuarios y contabilidad finalizado correctamente');
 }
 
-async function seedRolesYPermisos() {
+export async function seedRolesYPermisos() {
   // 1. Definir Permisos alineados con el Frontend (permisosPorRol)
   // La 'accion' debe coincidir con el ID del módulo en el frontend
   const permisos = [
@@ -741,12 +741,18 @@ async function seedRolesYPermisos() {
 
 //  EJECUCIÓN
 
-main()
-  .catch((error) => {
-    console.error('Error ejecutando el seed:', error);
-    process.exit(1);
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-    await pool.end();
-  });
+// Solo corre cuando se invoca directamente (`npm run seed` / ts-node seed.ts);
+// los scripts que importan `seedRolesYPermisos` no disparan el seed completo.
+if (require.main === module) {
+  main()
+    .catch((error) => {
+      console.error('Error ejecutando el seed:', error);
+      process.exit(1);
+    })
+    .finally(async () => {
+      await prisma.$disconnect();
+      await pool.end();
+    });
+}
+
+export { prisma, pool };

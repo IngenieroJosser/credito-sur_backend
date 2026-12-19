@@ -193,6 +193,51 @@ function construirInstantaneasReconstruccion(
 }
 
 /**
+ * Las `fechaPago` del plan viejo son un dato que la reconstrucción no puede
+ * borrar: `aplicarAvanceHistorico` deja todas en null salvo la última,
+ * porque en la IMPORTACIÓN la única fecha real conocida es la del último
+ * abono. Pero aquí el plan viejo ya traía una fecha por cuota abonada y
+ * borrarlas todas se veía como «se quitaron las fechas de pago».
+ *
+ * El plan nuevo tiene otra forma (otro número de cuotas), así que no hay
+ * correspondencia cuota a cuota: se traduce por DINERO. Cada cuota nueva
+ * con abonado hereda la fecha de la cuota vieja cuyo acumulado de pagos
+ * cubre ese mismo tramo — es decir, «cuándo había llegado la plata que la
+ * pagó». Las cuotas viejas sin fecha propia heredan la última fecha
+ * conocida hacia adelante, así ninguna fecha registrada se pierde y la
+ * última abonada sigue llevando la fecha del último pago informado.
+ */
+function conservarFechasPagoDelPlanAnterior(
+  planCuotas: PlanCuota[],
+  cuotasViejas: CreditoEdicion['cuotas'],
+  fechaUltimoPago: Date | null,
+) {
+  let acumulado = 0;
+  let ultimaFecha: Date | null = null;
+  const marcas: { hasta: number; fecha: Date | null }[] = [];
+  for (const c of [...cuotasViejas].sort((a, b) => a.numeroCuota - b.numeroCuota)) {
+    acumulado += Number(c.montoPagado);
+    if (c.fechaPago) ultimaFecha = c.fechaPago;
+    marcas.push({ hasta: pesos(acumulado), fecha: ultimaFecha });
+  }
+  if (!marcas.length) return;
+
+  let acumuladoNuevo = 0;
+  let ultimaConAbono: PlanCuota | null = null;
+  for (const c of planCuotas) {
+    acumuladoNuevo += Number(c.montoPagado);
+    if (Number(c.montoPagado) <= 0) continue;
+    ultimaConAbono = c;
+    const hastaNuevo = pesos(acumuladoNuevo);
+    const marca = marcas.find((m) => m.hasta >= hastaNuevo) ?? marcas[marcas.length - 1];
+    c.fechaPago = marca.fecha;
+  }
+  if (fechaUltimoPago && ultimaConAbono) {
+    ultimaConAbono.fechaPago = fechaUltimoPago;
+  }
+}
+
+/**
  * Simula o confirma la reconstrucción. Devuelve el mismo resultado que la
  * edición administrativa para que el modal no distinga el origen del plan.
  */
@@ -251,6 +296,7 @@ export async function reconstruirPlanHistorico(
       'El dinero abonado supera el total del plan reconstruido: aumente el número de cuotas o concilie el abonado.',
     );
   }
+  conservarFechasPagoDelPlanAnterior(planCuotas, credito.cuotas, fechaUltimoPago);
   const totalPlan = pesos(planCuotas.reduce((s, c) => s + c.monto, 0));
   const saldoFinal = pesos(totalPlan - avance.totalPagado);
   if (saldoFinal !== pesos(Number(credito.saldoPendiente))) {
