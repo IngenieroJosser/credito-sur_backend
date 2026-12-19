@@ -20,7 +20,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { RolUsuario } from '@prisma/client';
-import { CloudinaryService } from './cloudinary.service';
+import { StorageService } from './storage.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 
@@ -50,7 +50,7 @@ import { RequestConUsuario } from '../common/types';
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class UploadController {
   constructor(
-    private readonly cloudinaryService: CloudinaryService,
+    private readonly storageService: StorageService,
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
   ) {}
@@ -64,7 +64,7 @@ export class UploadController {
     RolUsuario.COBRADOR,
   )
   @ApiOperation({
-    summary: 'Subir un archivo (imagen, video o PDF) a Cloudinary',
+    summary: 'Subir un archivo (imagen, video o PDF) al almacenamiento',
   })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
@@ -146,7 +146,7 @@ export class UploadController {
           ? 'videos'
           : 'documentos';
 
-    const result = await this.cloudinaryService.subirArchivo(file, {
+    const result = await this.storageService.subirArchivo(file, {
       folder: `clientes/${clientLabel}/${groupFolder}`,
     });
 
