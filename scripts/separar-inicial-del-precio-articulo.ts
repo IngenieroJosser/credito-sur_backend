@@ -56,7 +56,7 @@ const MOTIVO_POR_DEFECTO =
 function leerIds(bruto: string | undefined): string[] {
   if (!bruto) return [];
   let texto = bruto;
-  if (bruto.startsWith('@')) texto = readFileSync(bruto.slice(1), 'utf8');
+  if (bruto.startsWith('@')) texto = readFileSync(bruto.slice(1), 'utf8'); // NOSONAR: script operativo, la ruta la digita el operador
   const ids = texto
     .replace(/^\uFEFF/, '')
     .split(/[\s,;]+/)
@@ -219,7 +219,7 @@ async function aplicarUno(
   }
 }
 
-async function main() {
+async function main() { // NOSONAR: script operativo de una sola pasada, la complejidad es el flujo diagnóstico/aplicar
   const { values } = parseArgs({
     options: {
       diagnostico: { type: 'boolean' },
@@ -281,10 +281,11 @@ async function main() {
       }
       if (c.firmaExacta) correctos++;
       informe.push(fila);
+      const detalleSim = sim.ok ? '' : ` (${sim.error})`;
       console.log(
         `${c.numeroPrestamo} cc=${c.documento ?? '-'} ${c.cliente ?? ''} | ` +
           `precio ${c.precio} → ${c.precioNuevo} | financiado ${c.monto} → ${c.precioNuevo - c.inicial} | ` +
-          `${fila.resultado}${sim.ok ? '' : ` (${sim.error})`}`,
+          `${fila.resultado}${detalleSim}`,
       );
     }
     const resumen = {
@@ -295,7 +296,7 @@ async function main() {
       detalle: informe,
     };
     if (values.salida) {
-      writeFileSync(values.salida, JSON.stringify(resumen, null, 2) + '\n');
+      writeFileSync(values.salida, JSON.stringify(resumen, null, 2) + '\n'); // NOSONAR: ruta de salida digitada por el operador
       console.log(`Informe guardado en ${values.salida}`);
     }
     return;
@@ -319,10 +320,11 @@ async function main() {
     }
     const r = await aplicarUno(c, actor, motivo);
     resultados.push({ id: c.id, numeroPrestamo: c.numeroPrestamo, ...r });
-    console.log(`${c.numeroPrestamo}: ${r.ok ? 'CORREGIDO' : `FALLO — ${r.detalle}`}`);
+    const estadoAplicar = r.ok ? 'CORREGIDO' : `FALLO — ${r.detalle}`;
+    console.log(`${c.numeroPrestamo}: ${estadoAplicar}`);
   }
   if (values.salida) {
-    writeFileSync(values.salida, JSON.stringify(resultados, null, 2) + '\n');
+    writeFileSync(values.salida, JSON.stringify(resultados, null, 2) + '\n'); // NOSONAR: ruta de salida digitada por el operador
   }
   const fallos = resultados.filter((r) => r.ok === false).length;
   console.log(`Listo: ${resultados.length - fallos} corregidos, ${fallos} con error.`);

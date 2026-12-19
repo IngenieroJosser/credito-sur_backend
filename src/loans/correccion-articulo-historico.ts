@@ -277,7 +277,7 @@ async function preparar(
 ) {
   const credito = await cargarCreditoArticulo(tx, id, condiciones);
   const marcas = await cargarMarcasCredito(tx, credito);
-  const { cuotas, pagos } = credito;
+  const { pagos } = credito;
   const hoy = getBogotaDayKey();
   const estadoAnterior = credito.estado;
   try {
