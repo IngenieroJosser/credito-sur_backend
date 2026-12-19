@@ -11,6 +11,7 @@ describe('AccountingController', () => {
     const controller = new AccountingController(
       accountingService as unknown as AccountingService,
       {} as LedgerService,
+      {} as never,
     );
 
     await controller.registrarAbonoDeuda(

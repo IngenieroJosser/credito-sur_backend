@@ -15,9 +15,14 @@ import {
   HttpStatus,
   Res,
   BadRequestException,
+  UseInterceptors,
+  UploadedFile,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
 import { AccountingService } from './accounting.service';
 import { LedgerService } from './ledger.service';
+import { StorageService } from '../upload/storage.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { TipoCaja, TipoTransaccion, TipoAprobacion } from '@prisma/client';
 
@@ -34,6 +39,7 @@ export class AccountingController {
   constructor(
     private readonly accountingService: AccountingService,
     private readonly ledgerService: LedgerService,
+    private readonly storageService: StorageService,
   ) {}
 
   /**
@@ -501,6 +507,12 @@ export class AccountingController {
     RolUsuario.COORDINADOR,
     RolUsuario.SUPER_ADMINISTRADOR,
   )
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: 10 * 1024 * 1024 },
+    }),
+  )
   async registrarGasto(
     @Request() req: RequestConUsuario,
     @Body()
@@ -510,12 +522,13 @@ export class AccountingController {
       rutaId: string;
       cobradorId: string;
       categoriaId?: string;
-      esPersonal?: boolean;
+      esPersonal?: boolean | string;
       comprobanteUrl?: string;
       fotoRecibo?: string;
       idempotencyKey?: string;
       fechaEfectiva?: string;
     },
+    @UploadedFile() comprobante?: Express.Multer.File,
   ) {
     if (!req.user || !req.user.id) {
       throw new UnauthorizedException('Usuario no autenticado');
@@ -549,6 +562,21 @@ export class AccountingController {
       );
     }
 
+    // El comprobante llega como archivo (multipart, campo 'file' — el mismo
+    // nombre que usa la cola offline) o como URL ya subida. Si viene archivo
+    // se guarda en el almacenamiento y se pisa cualquier URL enviada.
+    // La cola offline convierte los `undefined` a la cadena 'undefined';
+    // aquí se normaliza para no guardar esa URL fantasma.
+    const urlLimpia = (v?: string) =>
+      v === 'undefined' || v === '' ? undefined : v;
+    let comprobanteUrl = urlLimpia(body.comprobanteUrl);
+    if (comprobante) {
+      const storageResult = await this.storageService.subirArchivo(comprobante, {
+        folder: `gastos/${body.rutaId}`,
+      });
+      comprobanteUrl = storageResult.url;
+    }
+
     return this.accountingService.registrarGasto({
       descripcion: body.descripcion,
       monto: valor,
@@ -556,10 +584,12 @@ export class AccountingController {
       cobradorId: body.cobradorId,
       solicitadoPorId: req.user.id,
       tipoAprobacion: TipoAprobacion.GASTO,
-      categoriaId: body.categoriaId,
-      esPersonal: body.esPersonal,
-      comprobanteUrl: body.comprobanteUrl,
-      fotoRecibo: body.fotoRecibo,
+      categoriaId: urlLimpia(body.categoriaId),
+      // Con multipart los booleanos llegan como 'true'/'false'.
+      esPersonal:
+        body.esPersonal === true || body.esPersonal === 'true' || undefined,
+      comprobanteUrl,
+      fotoRecibo: urlLimpia(body.fotoRecibo),
       idempotencyKey: body.idempotencyKey,
       fechaEfectiva: body.fechaEfectiva,
     });
