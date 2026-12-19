@@ -1,0 +1,471 @@
+[
+ {
+  "numeroPrestamo": "HIST-004dbe7db27d3661fcd8eb7c4680bd203f9087ad",
+  "id": "25029dc2-6f8d-4ef7-890d-c38c1e3640f5",
+  "precioBug": 3000000,
+  "inicial": 400000,
+  "cliente": "Yenny Patricia Hinestroza"
+ },
+ {
+  "numeroPrestamo": "HIST-0065ca1054024d62ee5c8379049dcead73b28183",
+  "id": "550e5606-1c90-4ab6-90ad-091c3364cef5",
+  "precioBug": 1340000,
+  "inicial": 100000,
+  "cliente": "Diego Perozo"
+ },
+ {
+  "numeroPrestamo": "HIST-08b42542e82c91a98bf3d7109efa675d3c44f5a7",
+  "id": "a327b242-5759-4f80-88b2-6a049ea95368",
+  "precioBug": 700000,
+  "inicial": 50000,
+  "cliente": "Kelly Johana Cañada"
+ },
+ {
+  "numeroPrestamo": "HIST-098e474a8c38c616e06371f72c7e498547a17eca",
+  "id": "1a90fb7b-7be3-49a1-9168-3bb7b590336b",
+  "precioBug": 3460000,
+  "inicial": 300000,
+  "cliente": "Sandra Cordoba Machado"
+ },
+ {
+  "numeroPrestamo": "HIST-0dc9c942bec93c9abe6b36893230e5fe1975a9f5",
+  "id": "45f2c00e-544a-42c3-b9d9-9ff836134682",
+  "precioBug": 4845000,
+  "inicial": 645000,
+  "cliente": "Lucy Doliana Pacheco"
+ },
+ {
+  "numeroPrestamo": "HIST-10ddddc16762009196e4e133b6aae90e15cff214",
+  "id": "17e2ca45-5363-47eb-a123-ec8a562ecc5c",
+  "precioBug": 2200000,
+  "inicial": 200000,
+  "cliente": "Yensy Dayana Cuesta Mena"
+ },
+ {
+  "numeroPrestamo": "HIST-111affb47130cc38ad94e0523afa20c2cc296ee7",
+  "id": "31cad716-63e5-41e7-9463-3297d71652ce",
+  "precioBug": 2680000,
+  "inicial": 180000,
+  "cliente": "Visitaciòn Ibarguen Arroyo"
+ },
+ {
+  "numeroPrestamo": "HIST-163be4e2fdc5e5a6d1d6bca0673b7d02880610dd",
+  "id": "a277bb78-7154-448e-aac8-ab2e00c423d5",
+  "precioBug": 1040000,
+  "inicial": 100000,
+  "cliente": "Alejandra del Pilar Vargas"
+ },
+ {
+  "numeroPrestamo": "HIST-1df5008ba97ceb7033ccb649344252e16e396caa",
+  "id": "d1ef72c7-a79d-4966-80b7-6319c9bc0c2d",
+  "precioBug": 1920000,
+  "inicial": 260000,
+  "cliente": "Francy Stivinth Moreno Ortiz"
+ },
+ {
+  "numeroPrestamo": "HIST-21c50a3af68ed16b7089c95ae3d9a9cb7c553a3e",
+  "id": "da078374-c6f2-47eb-8c94-d83222ee7106",
+  "precioBug": 2350000,
+  "inicial": 150000,
+  "cliente": "Diana Patricia Cuesta"
+ },
+ {
+  "numeroPrestamo": "HIST-21ec659fb9998af233bda7d9a7cc1f697f93b118",
+  "id": "ef54e15d-9c8c-4fba-bc7c-263b7bd6e577",
+  "precioBug": 3380000,
+  "inicial": 410000,
+  "cliente": "Kelly Johana Hurtado Moreno"
+ },
+ {
+  "numeroPrestamo": "HIST-236680a454d6b6d8233e2c284ba93edbd141787c",
+  "id": "0f0abdc3-62ca-42e1-b513-42f4f7a398d1",
+  "precioBug": 428000,
+  "inicial": 54000,
+  "cliente": "Juan Josè Ramirez Mena"
+ },
+ {
+  "numeroPrestamo": "HIST-247f9737587a69aab9f61330fb1a5eb49c8f1c94",
+  "id": "3988f372-42ef-4614-8de2-d06f21e448e4",
+  "precioBug": 1044000,
+  "inicial": 150000,
+  "cliente": "Heiler Yesid Cordoba"
+ },
+ {
+  "numeroPrestamo": "HIST-2588e35b9fb972591354ecc609bb34ce717318e2",
+  "id": "6ccebde9-9dfb-4b48-861d-d849598d5f2b",
+  "precioBug": 4320000,
+  "inicial": 520000,
+  "cliente": "Samaris Valencia Mosquera"
+ },
+ {
+  "numeroPrestamo": "HIST-27067870cce06f90cd4726ef59e146c80f14147f",
+  "id": "1122bd88-2bb6-476a-b7b7-55d16005b0c6",
+  "precioBug": 1826000,
+  "inicial": 225000,
+  "cliente": "Jhonier Moreno Asprilla"
+ },
+ {
+  "numeroPrestamo": "HIST-27c48de782d6e2b228ca188b5ef2adeaebb51e30",
+  "id": "2f20b9cd-5611-44dc-9208-713090b29332",
+  "precioBug": 2740000,
+  "inicial": 600000,
+  "cliente": "Aurelio Romaña Hinestroza"
+ },
+ {
+  "numeroPrestamo": "HIST-2b3302f246ea6d9b7e2234b87c16e9061bba7087",
+  "id": "7c8cc616-acce-40e1-9b9b-889eccdf37f2",
+  "precioBug": 4200000,
+  "inicial": 600000,
+  "cliente": "Fulgencio Cordoba Ortiz"
+ },
+ {
+  "numeroPrestamo": "HIST-2c92b23a464fa77d12806546095f9a9c828ae363",
+  "id": "9e3b2f27-9869-4e7a-ae1e-24e7b69d322b",
+  "precioBug": 2950000,
+  "inicial": 750000,
+  "cliente": "Adela Francisca Cordoba Caicedo"
+ },
+ {
+  "numeroPrestamo": "HIST-3031b6a0607ab0172276036ae7a76dd301831d09",
+  "id": "9c3d031d-d319-4539-b0ef-395307f998d2",
+  "precioBug": 1670000,
+  "inicial": 175000,
+  "cliente": "Keylianis Lopez Gil"
+ },
+ {
+  "numeroPrestamo": "HIST-312226327491e5d2e45829a06b4ca34abe1dee91",
+  "id": "032bd966-63a8-4c8c-9572-27d457a32aff",
+  "precioBug": 3700000,
+  "inicial": 500000,
+  "cliente": "Josefina Murillo Cordoba"
+ },
+ {
+  "numeroPrestamo": "HIST-32007c30973f8ac430d309adc7850151c5a6124b",
+  "id": "0cf6185b-6c25-44c3-926e-75ce5f679f38",
+  "precioBug": 1870000,
+  "inicial": 215000,
+  "cliente": "Luis Ferley Arias Arias"
+ },
+ {
+  "numeroPrestamo": "HIST-32dd700003c4f8f7cdaef1977eb148ad932ce4e7",
+  "id": "1118161c-00e6-4fa9-bcae-f1aff8f7dc49",
+  "precioBug": 1670000,
+  "inicial": 175000,
+  "cliente": "Keylianis Lopez Gil"
+ },
+ {
+  "numeroPrestamo": "HIST-3659eeba3d3ca498586680c5e2de0d213f22b65d",
+  "id": "465dee19-3f4f-4e64-be41-993922c0adec",
+  "precioBug": 3840000,
+  "inicial": 400000,
+  "cliente": "Luz Daris Mosquera Mena"
+ },
+ {
+  "numeroPrestamo": "HIST-373786c943bff5082e43bdd97a1df90ab86cb98c",
+  "id": "eed82e4d-3709-4dd3-ac4f-7e7d75624f07",
+  "precioBug": 1920000,
+  "inicial": 240000,
+  "cliente": "Edwin Arley Copete Renteria"
+ },
+ {
+  "numeroPrestamo": "HIST-377989141c7d77d1aadd1b2b7dd7f6908dd0ce41",
+  "id": "04f8d9b9-248b-4524-98d8-6a83527a23b9",
+  "precioBug": 2940000,
+  "inicial": 370000,
+  "cliente": "Cristian Esteban Palacios Mosquera"
+ },
+ {
+  "numeroPrestamo": "HIST-450fec7ec8bb8b13b1d2092edcad2dadeacc5882",
+  "id": "bc455114-fea2-4276-ac66-0560be4e6f09",
+  "precioBug": 3500000,
+  "inicial": 500000,
+  "cliente": "Jhon Fredy Martinez"
+ },
+ {
+  "numeroPrestamo": "HIST-492520dfbdcc95f74c0a7c0976f2af47434a55f8",
+  "id": "64f0ef6c-8ac5-4867-b794-293d96895d1b",
+  "precioBug": 4100000,
+  "inicial": 300000,
+  "cliente": "Jhader Jefferson Ubaldo"
+ },
+ {
+  "numeroPrestamo": "HIST-4ae4f209a0facd640d12e0b78bc921edcb0f69b4",
+  "id": "cea03fbb-12a8-44a7-9aac-ff4a07a9da50",
+  "precioBug": 9720000,
+  "inicial": 1200000,
+  "cliente": "Katy Alexandra Martinez"
+ },
+ {
+  "numeroPrestamo": "HIST-4ca3cb9ec5d2e0cc86d42795dbb3d7fd89cc0c83",
+  "id": "c1163182-38e0-4314-bbf3-dc6e5ee75af8",
+  "precioBug": 4360000,
+  "inicial": 1000000,
+  "cliente": "Victor Alonso Klinger Lozano"
+ },
+ {
+  "numeroPrestamo": "HIST-4fea0acf96b3161d12b29a330ec8e97be86c583b",
+  "id": "f95cdda7-3836-45a9-b001-241b0ae982dc",
+  "precioBug": 1920000,
+  "inicial": 240000,
+  "cliente": "Jesùs Martinez"
+ },
+ {
+  "numeroPrestamo": "HIST-5622e3a83e99e93eeaa8ad4c06112cdf0acd0543",
+  "id": "d99a5052-877a-4364-b2ee-518bd3c0d328",
+  "precioBug": 2200000,
+  "inicial": 200000,
+  "cliente": "Yariza Chaverra Palomeque"
+ },
+ {
+  "numeroPrestamo": "HIST-57e058c88385bd23faf8b40efe64abf0201ff78a",
+  "id": "594ba4f2-42c4-4049-8342-6644ae7b5c8b",
+  "precioBug": 1000000,
+  "inicial": 80000,
+  "cliente": "Heiny Yaneth Arboleda"
+ },
+ {
+  "numeroPrestamo": "HIST-57f74af8216fa5900c402f8f0c9e8ab3aec09d53",
+  "id": "0ae54f94-dff9-4876-a280-f82974361191",
+  "precioBug": 2600000,
+  "inicial": 400000,
+  "cliente": "Josè David Mena Ortiz"
+ },
+ {
+  "numeroPrestamo": "HIST-6015d2aafb1cea96d603135ec18102947e23beb0",
+  "id": "71322c2a-9a58-4639-9ae1-a77678106277",
+  "precioBug": 4200000,
+  "inicial": 400000,
+  "cliente": "Judith Garrido Robledo"
+ },
+ {
+  "numeroPrestamo": "HIST-615730876a1014e61d7746485cebd7e2fb3670be",
+  "id": "976c5362-c1fb-42bf-a10b-0d121aa822e7",
+  "precioBug": 3000000,
+  "inicial": 400000,
+  "cliente": "Karen Lizeth Moreno"
+ },
+ {
+  "numeroPrestamo": "HIST-628bf33bada6f7ebb5e203dbd6f0006b2fdadbf9",
+  "id": "58aca287-c8f4-45e5-83ab-d4c4f14cb350",
+  "precioBug": 1700000,
+  "inicial": 210000,
+  "cliente": "Yeison Nicolas Berrio Valoyes"
+ },
+ {
+  "numeroPrestamo": "HIST-632e5b4a87373f12e4a1adca648f6149f46af577",
+  "id": "e780d606-b597-45f5-91d7-bd4d2d29fdef",
+  "precioBug": 3000000,
+  "inicial": 500000,
+  "cliente": "Jhon Fredy Martinez"
+ },
+ {
+  "numeroPrestamo": "HIST-6eb2882aa414bea49f697cc0153e6ef208a60291",
+  "id": "3fdb6e6e-0e5a-405c-80cb-ce5f28ae34c8",
+  "precioBug": 460000,
+  "inicial": 70000,
+  "cliente": "Rosa Maria Rios Cuesta"
+ },
+ {
+  "numeroPrestamo": "HIST-724ea4e29faf060926d517c726655ba095e041dd",
+  "id": "d74d680a-a2b7-4f99-bb4a-7bf8a5550b17",
+  "precioBug": 2340000,
+  "inicial": 270000,
+  "cliente": "Ranulfo Palacios Rios"
+ },
+ {
+  "numeroPrestamo": "HIST-74627c0c19c9466127b792e6e2001283aba8fd98",
+  "id": "60fe4888-57b6-45cc-8e9b-4f172d4f6390",
+  "precioBug": 2300000,
+  "inicial": 300000,
+  "cliente": "Jhorman Andres Lemus Renteria"
+ },
+ {
+  "numeroPrestamo": "HIST-7770aada82daf62d71e4fefa0dd7869e929ce51e",
+  "id": "aae77976-f1bc-4deb-9000-1508dfb8b2bc",
+  "precioBug": 4200000,
+  "inicial": 600000,
+  "cliente": "Fulgencio Cordoba Ortiz"
+ },
+ {
+  "numeroPrestamo": "HIST-790d464b01a9c89a39f237783bf98a44e507a634",
+  "id": "5ccfebd1-4565-438b-978e-903fadb875ce",
+  "precioBug": 3160000,
+  "inicial": 230000,
+  "cliente": "Jason Enrique Palacios"
+ },
+ {
+  "numeroPrestamo": "HIST-8bdab3d817abeded4dc9bb2adf4d7e4ae296a17e",
+  "id": "c360192e-3e4e-41aa-96c2-ff04be3af50d",
+  "precioBug": 4200000,
+  "inicial": 400000,
+  "cliente": "Merlyn Cuesta Teheran"
+ },
+ {
+  "numeroPrestamo": "HIST-9830bc87ba763ab187cbdfcf9387ee8aab884244",
+  "id": "c9e2853e-e9ea-441b-ac2f-10d622dc8ce0",
+  "precioBug": 950000,
+  "inicial": 115000,
+  "cliente": "Jason Enrique Palacios"
+ },
+ {
+  "numeroPrestamo": "HIST-9a8d77603f3c3496685c1372a7b1e27c9f932ef2",
+  "id": "10dd088d-52cd-4b5a-a7ee-a0c97d2d2cdb",
+  "precioBug": 854000,
+  "inicial": 100000,
+  "cliente": "Diana Patricia Cuesta"
+ },
+ {
+  "numeroPrestamo": "HIST-9d28837e7c4e7e079a4e07f81ff2d4c9626688aa",
+  "id": "70449d57-c3b6-4f2c-a0e0-e2c235a5c7d2",
+  "precioBug": 2200000,
+  "inicial": 300000,
+  "cliente": "Teobaldo Josè Lopez"
+ },
+ {
+  "numeroPrestamo": "HIST-a4d1915262a2f03e1a9c49bc78b57ff988f149c2",
+  "id": "a9fdfa4a-b4ed-450a-8e7a-d4f2f463facf",
+  "precioBug": 1100000,
+  "inicial": 160000,
+  "cliente": "Jhon Fredy Palacios"
+ },
+ {
+  "numeroPrestamo": "HIST-a5dfb8ccb94ac8b888a782c570d8fa867f8eecd7",
+  "id": "a42dd2ef-8bc8-4395-8e9c-80d378a4c92d",
+  "precioBug": 910000,
+  "inicial": 130000,
+  "cliente": "Zamira Moreno"
+ },
+ {
+  "numeroPrestamo": "HIST-a61f5e973945b4533d54d9536a74795ccef5c141",
+  "id": "c23a295a-8d71-4ba0-91b1-f871449fdcdd",
+  "precioBug": 3500000,
+  "inicial": 500000,
+  "cliente": "Kevin Samir Lagarejo"
+ },
+ {
+  "numeroPrestamo": "HIST-a79146b1aa4fb5387ea63aaa280951f2e98275fd",
+  "id": "cfff0e1d-99c2-41ba-b2c4-1c04b0735d7b",
+  "precioBug": 4100000,
+  "inicial": 300000,
+  "cliente": "Jhader Jefferson Ubaldo"
+ },
+ {
+  "numeroPrestamo": "HIST-b1841d26d4c0d8f04ab5a12b00e9a5297d96ba5b",
+  "id": "2f087663-7d07-495d-afb5-dab6c00ecf9c",
+  "precioBug": 3900000,
+  "inicial": 300000,
+  "cliente": "Rosa Alvina"
+ },
+ {
+  "numeroPrestamo": "HIST-b5f4ab1f3839b2ebc1a236ee45dcde6c5a205d42",
+  "id": "f4e4ac2f-0354-4b25-a27d-ba025e53521e",
+  "precioBug": 680000,
+  "inicial": 70000,
+  "cliente": "Aidelisa Murillo Mosquera"
+ },
+ {
+  "numeroPrestamo": "HIST-b78ea9686cf3dcde25cf93b9c861ce6791fecb99",
+  "id": "0bf44327-1363-4292-9e90-9fc62586b4e4",
+  "precioBug": 2000000,
+  "inicial": 200000,
+  "cliente": "Margarita Usuga Lopez"
+ },
+ {
+  "numeroPrestamo": "HIST-b8a4ef47a4167df94a5b6e23ab2895aa702d7c25",
+  "id": "af954b00-0ff0-4071-bf39-be135f80d07b",
+  "precioBug": 3650000,
+  "inicial": 500000,
+  "cliente": "Johan Arroyo Rivas"
+ },
+ {
+  "numeroPrestamo": "HIST-b8e82ffcb8c65a87f0134e2efb392a74637f45e9",
+  "id": "2ab058e3-e7a8-446d-81fe-6601956ea4cb",
+  "precioBug": 942000,
+  "inicial": 70000,
+  "cliente": "Yirle Hinestroza Peñaloza"
+ },
+ {
+  "numeroPrestamo": "HIST-ba3f48c2e70622755831af9341e964ec4d1dcbe9",
+  "id": "118fb09c-eb86-432d-88a6-ceb0e0d2818a",
+  "precioBug": 920000,
+  "inicial": 100000,
+  "cliente": "Keimer Gilmarth Moreno"
+ },
+ {
+  "numeroPrestamo": "HIST-c15ae5d18e6e127a4df45066a3dab915ddd0c454",
+  "id": "8436ab17-5ecc-41a6-ade6-83f72491754f",
+  "precioBug": 1040000,
+  "inicial": 100000,
+  "cliente": "Daylester Amor Rivas"
+ },
+ {
+  "numeroPrestamo": "HIST-c2825b6b941326a020e4636ac4574bbd625735b5",
+  "id": "bd6c3af1-477b-4f73-9e15-1b13de064c74",
+  "precioBug": 776000,
+  "inicial": 100000,
+  "cliente": "Andrès Fernando Yepes"
+ },
+ {
+  "numeroPrestamo": "HIST-cbbe1b198e6573784275f0a08ce5ef422fad5c29",
+  "id": "81038787-7326-4f1b-a2d7-660f42f44706",
+  "precioBug": 2500000,
+  "inicial": 400000,
+  "cliente": "Paulino Perea Rivas"
+ },
+ {
+  "numeroPrestamo": "HIST-d11964ce118313dbc2445be4ce96f58b4c082bd4",
+  "id": "912e08d7-9757-4be2-a3b8-87145241bc3b",
+  "precioBug": 854000,
+  "inicial": 100000,
+  "cliente": "Diana Patricia Cuesta"
+ },
+ {
+  "numeroPrestamo": "HIST-d2b48415bf4ddc8b6984a1e21f5e138a93779c0a",
+  "id": "a42a7a6d-b42c-4e1e-a31f-264c1d02113f",
+  "precioBug": 2200000,
+  "inicial": 300000,
+  "cliente": "Cristian Camilo Hoyos Londoño"
+ },
+ {
+  "numeroPrestamo": "HIST-dc424f4342dc08b0c5412f8a6e27f554d2cb0237",
+  "id": "d8ae5c87-47e4-4ce2-ab9b-11643addbc96",
+  "precioBug": 1870000,
+  "inicial": 215000,
+  "cliente": "Luis Ferley Arias Arias"
+ },
+ {
+  "numeroPrestamo": "HIST-e226e8edc1b8bb8c7f4ee50437cde4ddb546500f",
+  "id": "49573dfc-3489-4e7c-8831-83ff6bb2fcad",
+  "precioBug": 220000,
+  "inicial": 30000,
+  "cliente": "Veronica Palacios Parra"
+ },
+ {
+  "numeroPrestamo": "HIST-e61520765ec037be700166fe7f4ad0a4a5782ef2",
+  "id": "76350af9-9b25-4114-93b1-3b6e6eb8914d",
+  "precioBug": 2700000,
+  "inicial": 150000,
+  "cliente": "Yuri Fernanda Renteria"
+ },
+ {
+  "numeroPrestamo": "HIST-e8a8773f97eac28d246b99988841d31d3df2b64e",
+  "id": "6214b8b0-c7ff-4a9f-b720-eceac90ab9ca",
+  "precioBug": 3572000,
+  "inicial": 372000,
+  "cliente": "Camila Andrea Pino Cordoba"
+ },
+ {
+  "numeroPrestamo": "HIST-eb6e3097bcd64f9bc4868bd3b3058ba278017e5e",
+  "id": "309f265d-1b16-4eab-aa42-b59f8b7a075b",
+  "precioBug": 1340000,
+  "inicial": 100000,
+  "cliente": "Josè Luis Suarez"
+ },
+ {
+  "numeroPrestamo": "HIST-f7693ad57cf11ced25cdc61acfb17c57ecaec3a4",
+  "id": "c1ea73e5-d159-4a4d-b2b2-f76611803159",
+  "precioBug": 2120000,
+  "inicial": 300000,
+  "cliente": "Jorge Ivan Serna"
+ }
+]

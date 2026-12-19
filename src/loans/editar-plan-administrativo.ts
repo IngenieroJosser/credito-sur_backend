@@ -283,9 +283,11 @@ function importesDeEdicion(credito: CreditoEdicion, cambios: EditarPlanAdministr
   const editaCapital = editaPrecio || (cambios.monto !== undefined && cambios.monto !== Number(credito.monto));
   const precioAnterior = credito.precioVentaArticulo === null ? null : Number(credito.precioVentaArticulo);
   const precio = cambios.precioPactado !== undefined ? Number(cambios.precioPactado) : precioAnterior;
-  if (articulo && editaCapital && precio == null) {
-    throw new BadRequestException('Informe el precio pactado para calcular el capital financiado.');
-  }
+  /*
+   * Artículo con precio pactado: el capital se deriva (precio − inicial).
+   * Sin precio registrado no hay de dónde derivarlo: se toma el capital
+   * explícito (`monto`) en vez de bloquear la edición.
+   */
   const monto = articulo && editaCapital && precio !== null ? precio - inicial : cambios.monto ?? Number(credito.monto);
   if (![monto, inicial].every(n => Number.isFinite(n) && n >= 0 && n < 10_000_000_000) ||
       (editaCapital && ![monto, inicial].every(Number.isSafeInteger))) {

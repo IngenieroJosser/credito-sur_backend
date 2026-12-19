@@ -241,22 +241,53 @@ describeConBaseAislada(
       ).rejects.toMatchObject({ status: 400 });
     });
 
-    it('rechaza créditos con prórrogas para revisión individual', async () => {
+    it('acepta créditos con prórrogas y las corre el mismo delta del vencimiento', async () => {
       const clave = randomUUID().slice(0, 12);
       const { usuario, credito } = await crearCreditoHistorico(clave, true);
-      await expect(
-        editarPlanAdministrativo(
-          prisma,
-          credito.id,
-          {
-            version: credito.version,
-            soloCalendario: true,
-            fechaPrimerCobro: '2025-04-15',
-          },
-          { id: usuario.id, rol: RolUsuario.ADMIN },
-          calcular,
-        ),
-      ).rejects.toMatchObject({ status: 400 });
+      const actor = { id: usuario.id, rol: RolUsuario.ADMIN };
+      const cambios: EditarPlanAdministrativoDto = {
+        version: credito.version,
+        soloCalendario: true,
+        fechaPrimerCobro: '2025-04-15',
+      };
+      const simulacion = await editarPlanAdministrativo(
+        prisma,
+        credito.id,
+        cambios,
+        actor,
+        calcular,
+      );
+      const confirmacion: ConfirmarPlanAdministrativoDto = {
+        ...cambios,
+        huella: simulacion.huella!,
+        motivo: 'Corrección del cronograma con prórroga vigente.',
+        tipoCambio: 'CORRECCION',
+      };
+      await editarPlanAdministrativo(
+        prisma,
+        credito.id,
+        cambios,
+        actor,
+        calcular,{ confirmar: confirmacion, ledger: undefined, generarNumero: undefined });
+
+      const despues = await prisma.prestamo.findUniqueOrThrow({
+        where: { id: credito.id },
+        include: { cuotas: { orderBy: { numeroCuota: 'asc' } } },
+      });
+      const prorrogada = despues.cuotas[3];
+      // La prórroga conserva su corrimiento: vencimiento 15→13 días menos
+      // respecto al cronograma viejo, la fecha efectiva se mueve igual.
+      const delta =
+        new Date(prorrogada.fechaVencimiento).getTime() -
+        new Date('2025-05-30T15:00:00.000Z').getTime();
+      expect(delta).toBeLessThan(0);
+      expect(
+        new Date(prorrogada.fechaVencimientoProrroga!).getTime() -
+          new Date('2026-01-10T15:00:00.000Z').getTime(),
+      ).toBe(delta);
+      // El resto del dinero quedó intacto.
+      expect(Number(despues.saldoPendiente)).toBe(260000);
+      expect(Number(prorrogada.monto)).toBe(105000);
     });
 
     it('rechaza cambiar el número de cuotas', async () => {

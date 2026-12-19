@@ -3,6 +3,7 @@ import { LoansController } from './loans.controller';
 import { LoansService } from './loans.service';
 import { MoraService } from './mora.service';
 import { LoansScheduler } from './loans.scheduler';
+import { CorreccionInicialArticuloArranque } from './correccion-inicial-articulo-arranque';
 import { PrismaModule } from '../prisma/prisma.module';
 import { PrismaService } from '../prisma/prisma.service';
 import { LoggerMiddleware } from '../common/middleware/logger.middleware';
@@ -24,7 +25,7 @@ import { AccountingModule } from '../accounting/accounting.module';
     AccountingModule,
   ],
   controllers: [LoansController],
-  providers: [LoansService, MoraService, PrismaService, LoansScheduler],
+  providers: [LoansService, MoraService, PrismaService, LoansScheduler, CorreccionInicialArticuloArranque],
   exports: [LoansService, MoraService],
 })
 export class LoansModule implements NestModule {

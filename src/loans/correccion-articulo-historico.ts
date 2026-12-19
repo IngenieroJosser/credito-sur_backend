@@ -48,7 +48,6 @@ async function cargarCreditoArticulo(
         orderBy: { id: 'asc' },
         include: { detalles: { orderBy: { id: 'asc' } } },
       },
-      extensiones: { select: { id: true }, take: 1 },
     },
   });
   if (!credito) throw new NotFoundException('Crédito no encontrado.');
@@ -73,7 +72,7 @@ async function cargarMarcasCredito(
   credito: CreditoArticulo,
 ) {
   const id = credito.id;
-  const [movimiento, asiento, reprogramacion] = await Promise.all([
+  const [movimiento, asiento] = await Promise.all([
     tx.transaccion.findFirst({
       where: { referenciaId: id },
       select: { id: true },
@@ -82,28 +81,15 @@ async function cargarMarcasCredito(
       where: { referenceId: id },
       select: { id: true },
     }),
-    tx.aprobacion.findFirst({
-      where: {
-        referenciaId: { in: [id, ...credito.cuotas.map((c) => c.id)] },
-        OR: [
-          {
-            tipoAprobacion: { in: ['PRORROGA_PAGO', 'REPROGRAMACION_CUOTA'] },
-            estado: { in: ['PENDIENTE', 'APROBADO'] },
-          },
-          { tipoAprobacion: 'PAGO_TRANSFERENCIA', estado: 'PENDIENTE' },
-        ],
-      },
-      select: { id: true },
-    }),
   ]);
-  return { movimiento, asiento, reprogramacion };
+  return { movimiento, asiento };
 }
 
 const num = (n: Prisma.Decimal | null) => (n === null ? null : Number(n));
 
 function contextoFinanciero(
   credito: CreditoArticulo,
-  marcas: { movimiento: unknown; asiento: unknown; reprogramacion: unknown },
+  marcas: { movimiento: unknown; asiento: unknown },
 ) {
   const { cuotas, pagos } = credito;
   return {
@@ -131,6 +117,7 @@ function contextoFinanciero(
       id: c.id,
       numero: c.numeroCuota,
       vence: c.fechaVencimiento.toISOString(),
+      prorroga: c.fechaVencimientoProrroga?.toISOString() ?? null,
       monto: Number(c.monto),
       capital: Number(c.montoCapital),
       pagado: Number(c.montoPagado),
@@ -277,7 +264,7 @@ function estadoNuevoDelPlan(
   return plan.cambios.some(
     (c) =>
       c.despues.pagado < c.despues.monto &&
-      getBogotaDayKey(new Date(c.despues.vence)) < hoy,
+      getBogotaDayKey(new Date(c.despues.prorroga ?? c.despues.vence)) < hoy,
   )
     ? EstadoPrestamo.EN_MORA
     : EstadoPrestamo.ACTIVO;
@@ -290,7 +277,7 @@ async function preparar(
 ) {
   const credito = await cargarCreditoArticulo(tx, id, condiciones);
   const marcas = await cargarMarcasCredito(tx, credito);
-  const { cuotas, pagos } = credito;
+  const { pagos } = credito;
   const hoy = getBogotaDayKey();
   const estadoAnterior = credito.estado;
   try {
@@ -299,11 +286,6 @@ async function preparar(
         tipo: credito.tipoPrestamo,
         estado: estadoAnterior,
         fechaCarga: credito.cargaHistoricaEn!.toISOString(),
-        ajustesConocidos: Boolean(
-          marcas.reprogramacion ||
-          credito.extensiones.length ||
-          cuotas.some((c) => c.extensionId || c.fechaVencimientoProrroga),
-        ),
       },
       contextoFinanciero(credito, marcas),
       {
@@ -364,6 +346,8 @@ const ESTADOS_CUOTA_CORRECCION: Record<string, EstadoCuota> = {
   PENDIENTE: EstadoCuota.PENDIENTE,
   PAGADA: EstadoCuota.PAGADA,
   PARCIAL: EstadoCuota.PARCIAL,
+  PRORROGADA: EstadoCuota.PRORROGADA,
+  VENCIDA: EstadoCuota.VENCIDA,
 };
 
 type PlanCorreccion = ReturnType<typeof prepararCorreccionFinanciera>;
