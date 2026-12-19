@@ -956,9 +956,28 @@ export class PaymentsService {
       );
     }
 
-    if (montoTotal > Number(prestamo.saldoPendiente)) {
+    /*
+     * Con cuota adicional la deuda nueva ya está autorizada: el tope sube en
+     * el valor de la cuota que se va a crear —`valorCuotaAdicional` o, si no
+     * viene, el de la última cuota pendiente— igual que en la transacción.
+     * Si ese valor no se puede determinar, la validación fina dentro del tx
+     * es la que responde con el motivo exacto.
+     */
+    let topeDelPago = Number(prestamo.saldoPendiente);
+    if (paymentDto.cuotaAdicional) {
+      const ultimaDelPlan = prestamo.cuotas.at(-1);
+      const valorPorDefecto = ultimaDelPlan
+        ? Number(ultimaDelPlan.montoCapital) +
+          Number(ultimaDelPlan.montoInteres)
+        : NaN;
+      const valorCuota = paymentDto.valorCuotaAdicional ?? valorPorDefecto;
+      if (Number.isSafeInteger(valorCuota) && valorCuota > 0) {
+        topeDelPago += valorCuota;
+      }
+    }
+    if (montoTotal > topeDelPago) {
       throw new BadRequestException(
-        `El monto del pago (${formatCurrency(montoTotal)}) no puede ser mayor al saldo pendiente del préstamo (${formatCurrency(Number(prestamo.saldoPendiente))})`,
+        `El monto del pago (${formatCurrency(montoTotal)}) no puede ser mayor al saldo pendiente del préstamo (${formatCurrency(topeDelPago)})`,
       );
     }
 

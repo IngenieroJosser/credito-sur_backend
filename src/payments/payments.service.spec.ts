@@ -1371,6 +1371,29 @@ describe('PaymentsService', () => {
       );
     });
 
+    it('acepta un pago mayor al saldo cuando la cuota adicional lo respalda', async () => {
+      // PRESTAMO_ACTIVO saldo = 600.000. Con cuotaAdicional de 700.000 el
+      // tope sube a 1.300.000: un pago de 650.000 supera el saldo original
+      // pero cabe en la cuota nueva, así que la validación temprana no
+      // debe frenarlo (la transacción sí valida el resto).
+      prisma._txMock.cuota.findFirst.mockResolvedValue({ numeroCuota: 2 });
+
+      await service.create(
+        pagoConCuotaAdicional({
+          montoTotal: 650000,
+          valorCuotaAdicional: 700000,
+        }),
+        undefined,
+        ACTOR_ADMIN,
+      );
+
+      expect(prisma._txMock.cuota.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ numeroCuota: 3, monto: 700000 }),
+        }),
+      );
+    });
+
     it('rechaza la cuota adicional a un cobrador de ruta', async () => {
       await expect(
         service.create(pagoConCuotaAdicional(), undefined, {
