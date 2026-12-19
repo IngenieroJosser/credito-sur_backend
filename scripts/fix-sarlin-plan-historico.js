@@ -2,19 +2,25 @@
  * Corrección única — crédito HIST-0e10f439da6f94da594bc5bbc4873c675494828a
  * (Sarlin Milan Palacios, DNI 1077437254, artículo TCL 32" código 119).
  *
- * La tarjeta física pactó 4 cuotas de $280.000 (financiado $1.120.000) y
- * registró estos abonos: inicial $110.000 + 280.000 + 280.000 + 150.000 +
- * 200.000 + 120.000 = $1.140.000 pagados → debe $90.000.
+ * La tarjeta física registró estos abonos: inicial $110.000 + 280.000 +
+ * 280.000 + 150.000 + 200.000 + 120.000 = $1.140.000 pagados → debe $90.000.
  *
- * El sistema fabricó una cuota 5 de $280.000 cuando oficina registró el último
- * abono de $120.000 (saldo sin cobertura → cuota automática), y con ella el
- * monto del préstamo quedó en $1.400.000. La tarjeta no tiene esa cuota: ese
- * dinero pertenece a la cuota 4.
+ * El sistema había dejado las 5 cuotas en $280.000 cada una (obligación
+ * $1.400.000) cuando la financiada real es $1.120.000. La corrección iguala
+ * el plan a la tarjeta: cada cuota conserva el abono físico que le
+ * corresponde y su obligación queda en lo que realmente se pactó por fila:
  *
- * Estado final (idéntico a la tarjeta):
- *   c1 $280.000 pagada · c2 $280.000 pagada · c3 $280.000 pagada
- *   c4 $280.000 abonado $190.000 → pendiente $90.000
- *   préstamo: monto $1.120.000 · 4 cuotas · saldo $90.000 · EN_MORA
+ *   c1 $280.000 abonado $280.000 → PAGADA
+ *   c2 $280.000 abonado $280.000 → PAGADA
+ *   c3 $150.000 abonado $150.000 → PAGADA
+ *   c4 $200.000 abonado $200.000 → PAGADA
+ *   c5 $210.000 abonado $120.000 → pendiente $90.000
+ *
+ * (280+280+150+200+210 = $1.120.000 financiados · abonado $1.030.000 →
+ *  resta $90.000, exactamente como la tarjeta.)
+ *
+ * El pago real de $120.000 de oficina NO se toca: ya está aplicado a la
+ * cuota 5, que es donde la tarjeta lo tiene.
  *
  * Uso (contra PRODUCCIÓN, con backup reciente):
  *   DATABASE_URL="postgresql://...neon..." node scripts/fix-sarlin-plan-historico.js --dry-run
@@ -33,12 +39,16 @@ const CUOTA_4_ID = '3dbfcf88-92c1-44af-9f1c-09a7f5473eac';
 const CUOTA_5_ID = 'f8542e99-0681-419f-baff-220180f27a2e';
 const DETALLE_PAGO_C5_ID = 'c5e36602-47db-498b-993a-ca75c2fa97f9';
 
-// Abonados reales según la tarjeta física.
-const ABONADO_C3 = 280_000; // pagos de 150.000 + 200.000 la cubrieron y sobraron 70.000
-const ABONADO_C4 = 190_000; // 70.000 sobrante de la 3 + 120.000 del último abono
-const TOTAL_ABONADO_CUOTAS = 1_030_000; // 280+280+280+190
+// Valores por cuota según la tarjeta física: obligación / abonado real.
+const CORRECCIONES = {
+  [CUOTA_3_ID]: { monto: 150_000, montoPagado: 150_000, estado: 'PAGADA' },
+  [CUOTA_4_ID]: { monto: 200_000, montoPagado: 200_000, estado: 'PAGADA' },
+  [CUOTA_5_ID]: { monto: 210_000, montoPagado: 120_000, estado: 'PARCIAL' },
+};
+
 const MONTO_FINANCIADO = 1_120_000;
-const CUOTAS_PACTADAS = 4;
+const CUOTAS_EN_PLAN = 5;
+const TOTAL_ABONADO_CUOTAS = 1_030_000; // 280+280+150+200+120
 const SALDO_ESPERADO = 90_000;
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
@@ -70,11 +80,12 @@ async function main() {
     }
     console.log(`  préstamo ${prestamo.numeroPrestamo}: monto $${prestamo.monto} · cuotas pactadas ${prestamo.cantidadCuotas} · saldo $${prestamo.saldoPendiente} · pagado $${prestamo.totalPagado} · ${prestamo.estado} · fechaFin ${prestamo.fechaFin?.toISOString?.().slice(0, 10)}`);
     console.log(`  DetallePago ${DETALLE_PAGO_C5_ID}: $${detalle?.monto} en cuota ${detalle?.cuotaId}`);
-    console.log('\nEl script aplicaría:');
-    console.log(`  · DetallePago → cuota ${CUOTA_4_ID}`);
-    console.log(`  · DELETE cuota ${CUOTA_5_ID}`);
-    console.log(`  · cuota3 abonado → ${ABONADO_C3} PAGADA · cuota4 abonado → ${ABONADO_C4} VENCIDA`);
-    console.log(`  · préstamo: monto → ${MONTO_FINANCIADO}, cantidadCuotas → ${CUOTAS_PACTADAS}, saldo → ${SALDO_ESPERADO}, pagado → ${TOTAL_ABONADO_CUOTAS}`);
+    console.log('\nEl script aplicaría (valores de la tarjeta física):');
+    for (const [id, corr] of Object.entries(CORRECCIONES)) {
+      console.log(`  · cuota ${id}: obligación → $${corr.monto} · abonado → $${corr.montoPagado} · ${corr.estado}`);
+    }
+    console.log(`  · préstamo: monto → ${MONTO_FINANCIADO}, cantidadCuotas → ${CUOTAS_EN_PLAN}, saldo → ${SALDO_ESPERADO}, pagado → ${TOTAL_ABONADO_CUOTAS}`);
+    console.log('  · el DetallePago de $120.000 NO se mueve: ya está en la cuota 5');
     return;
   }
 
@@ -84,22 +95,22 @@ async function main() {
       where: { prestamoId: PRESTAMO_ID },
       orderBy: { numeroCuota: 'asc' },
     });
-    const c3 = cuotas.find(c => c.id === CUOTA_3_ID);
-    const c4 = cuotas.find(c => c.id === CUOTA_4_ID);
-    const c5 = cuotas.find(c => c.id === CUOTA_5_ID);
+    const porId = new Map(cuotas.map(c => [c.id, c]));
+    const c3 = porId.get(CUOTA_3_ID);
+    const c4 = porId.get(CUOTA_4_ID);
+    const c5 = porId.get(CUOTA_5_ID);
     if (!c3 || !c4 || !c5) {
       throw new Error('No se encontraron las cuotas esperadas: abortando.');
     }
-    if (c5.numeroCuota !== 5) {
-      throw new Error(`La cuota "5" tiene numeroCuota=${c5.numeroCuota}: abortando.`);
-    }
-    if (cuotas.filter(c => c.id !== CUOTA_5_ID).length !== CUOTAS_PACTADAS) {
-      throw new Error(`Se esperaban ${CUOTAS_PACTADAS} cuotas reales + la fabricada: abortando.`);
+    if (cuotas.length !== CUOTAS_EN_PLAN || c5.numeroCuota !== 5) {
+      throw new Error(`Se esperaban ${CUOTAS_EN_PLAN} cuotas con la última de numeroCuota=5: abortando.`);
     }
 
+    // El pago real de $120.000 debe seguir en la cuota 5 — es donde la
+    // tarjeta lo tiene; el script no lo mueve ni lo revierte.
     const detalle = await tx.detallePago.findUnique({ where: { id: DETALLE_PAGO_C5_ID } });
     if (!detalle || detalle.cuotaId !== CUOTA_5_ID || Number(detalle.monto) !== 120_000) {
-      throw new Error('El DetallePago del abono de $120.000 no coincide con lo esperado: abortando.');
+      throw new Error('El DetallePago del abono de $120.000 no está donde se espera en la cuota 5: abortando.');
     }
 
     const prestamo = await tx.prestamo.findUniqueOrThrow({ where: { id: PRESTAMO_ID } });
@@ -107,42 +118,36 @@ async function main() {
       throw new Error('El préstamo no es el histórico esperado: abortando.');
     }
 
-    // 2. El pago real de $120.000 pasa a la cuota 4.
-    await tx.detallePago.update({
-      where: { id: DETALLE_PAGO_C5_ID },
-      data: { cuotaId: CUOTA_4_ID },
-    });
+    // 2. Cada cuota queda con la obligación y el abono de la tarjeta física.
+    for (const [cuotaId, corr] of Object.entries(CORRECCIONES)) {
+      await tx.cuota.update({
+        where: { id: cuotaId },
+        data: {
+          monto: corr.monto,
+          montoCapital: corr.monto,
+          montoPagado: corr.montoPagado,
+          estado: corr.estado,
+        },
+      });
+    }
 
-    // 3. Se elimina la cuota fabricada por la cuota automática.
-    await tx.cuota.delete({ where: { id: CUOTA_5_ID } });
-
-    // 4. Abonados reales por cuota (la 3 absorbe el excedente de sus pagos).
-    await tx.cuota.update({
-      where: { id: CUOTA_3_ID },
-      data: { montoPagado: ABONADO_C3, estado: 'PAGADA' },
-    });
-    await tx.cuota.update({
-      where: { id: CUOTA_4_ID },
-      data: { montoPagado: ABONADO_C4, estado: 'VENCIDA' },
-    });
-
-    // 5. El préstamo vuelve a la forma de la tarjeta: 4 cuotas, $1.120.000,
-    //    $1.030.000 abonado en cuotas y $90.000 de saldo.
+    // 3. El préstamo vuelve a la forma de la tarjeta: $1.120.000 financiados,
+    //    5 filas de plan, $1.030.000 abonado en cuotas y $90.000 de saldo.
     await tx.prestamo.update({
       where: { id: PRESTAMO_ID },
       data: {
         monto: MONTO_FINANCIADO,
-        cantidadCuotas: CUOTAS_PACTADAS,
+        cantidadCuotas: CUOTAS_EN_PLAN,
         totalPagado: TOTAL_ABONADO_CUOTAS,
         capitalPagado: TOTAL_ABONADO_CUOTAS,
         interesPagado: 0,
         saldoPendiente: SALDO_ESPERADO,
         estado: 'EN_MORA',
-        fechaFin: c4.fechaVencimiento,
+        fechaFin: c5.fechaVencimiento,
       },
     });
 
-    // 6. Auditoría del ajuste manual (rastro equivalente al de la edición admin).
+    // 4. Auditoría del ajuste manual (rastro equivalente al de la edición admin).
     await tx.registroAuditoria.create({
       data: {
         usuarioId: null,
@@ -151,18 +156,18 @@ async function main() {
         entidad: 'Prestamo',
         entidadId: PRESTAMO_ID,
         valoresNuevos: {
-          motivo: 'Plan ajustado a la tarjeta física: 4 cuotas de $280.000; el abono de $120.000 pertenece a la cuota 4 y la cuota automática N.°5 se eliminó.',
+          motivo: 'Plan ajustado a la tarjeta física: obligaciones 280.000/280.000/150.000/200.000/210.000 con los abonos reales 280.000/280.000/150.000/200.000/120.000; pendiente $90.000 en la cuota 5.',
           script: 'fix-sarlin-plan-historico.js',
-          cuota3Abonado: ABONADO_C3,
-          cuota4Abonado: ABONADO_C4,
-          cuota5Eliminada: CUOTA_5_ID,
-          detallePagoReasignado: DETALLE_PAGO_C5_ID,
+          cuota3: CORRECCIONES[CUOTA_3_ID],
+          cuota4: CORRECCIONES[CUOTA_4_ID],
+          cuota5: CORRECCIONES[CUOTA_5_ID],
+          detallePagoConservado: DETALLE_PAGO_C5_ID,
         },
         cambios: { diff: 'manual-script' },
       },
     });
 
-    // 7. Estado resultante para verificar dentro de la transacción.
+    // 5. Estado resultante para verificar dentro de la transacción.
     const despues = await tx.cuota.findMany({
       where: { prestamoId: PRESTAMO_ID },
       orderBy: { numeroCuota: 'asc' },
@@ -177,7 +182,8 @@ async function main() {
 
   console.log('\nResultado:');
   for (const c of estado.cuotas) {
-    console.log(`  cuota ${c.numeroCuota}: $${c.monto} abonado $${c.montoPagado} → ${c.estado}`);
+    const pend = Number(c.monto) - Number(c.montoPagado);
+    console.log(`  cuota ${c.numeroCuota}: obligación $${c.monto} · abonado $${c.montoPagado} · pendiente $${pend} → ${c.estado}`);
   }
   console.log(`  préstamo: monto $${estado.prestamo.monto} · ${estado.prestamo.cantidadCuotas} cuotas · saldo $${estado.prestamo.saldoPendiente} · pagado $${estado.prestamo.totalPagado} · ${estado.prestamo.estado}`);
 
