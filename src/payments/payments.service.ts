@@ -878,6 +878,19 @@ export class PaymentsService {
           'Solo la oficina puede registrar un pago sobre una cuota adicional.',
         );
       }
+      /*
+       * En cartera histórica importada el plan ES la tarjeta física: crear
+       * una cuota sintética esconde la diferencia entre lo pactado y lo
+       * cobrado (caso real: la cuota fabricada descuadró el plan de un
+       * histórico y hubo que corregirlo a mano). Si el pago no cabe en las
+       * cuotas registradas, primero se corrige el plan —no se inventa una
+       * cuota nueva.
+       */
+      if (prestamo.cargaHistoricaEn) {
+        throw new BadRequestException(
+          'Este crédito viene de la carga histórica: su plan refleja la tarjeta física y no admite cuotas nuevas. Corrija el plan del crédito antes de registrar este pago.',
+        );
+      }
       if ((paymentDto.metodoPago || MetodoPago.EFECTIVO) !== MetodoPago.EFECTIVO) {
         throw new BadRequestException(
           'La cuota adicional solo aplica a pagos en efectivo de oficina.',
@@ -1132,6 +1145,16 @@ export class PaymentsService {
       // aún debe saldo, la cuota siguiente se crea al aprobar el pago —la
       // validación estricta de aquí rebotaría antes de llegar a eso.
       const planSinCobertura = elPagoNecesitaCuotaNueva(prestamo, montoTotal);
+      /*
+       * Histórico importado: el plan es la tarjeta física y no se amplía
+       * solo ni a mano (cuotaAdicional). Si el pago no cabe en las cuotas
+       * registradas, primero se corrige el plan — no se fabrica una cuota.
+       */
+      if (planSinCobertura && prestamo.cargaHistoricaEn) {
+        throw new BadRequestException(
+          'Este crédito viene de la carga histórica y su plan no tiene dónde aplicar este pago. Corrija el plan del crédito antes de registrar el pago.',
+        );
+      }
       if (!planSinCobertura) {
         if (paymentDto.tipoRegistro === 'PAGO') {
           validarPagoOrdinario(
