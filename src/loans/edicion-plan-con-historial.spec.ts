@@ -38,9 +38,20 @@ it('no acepta un plan que borre una cuota con historial ni aumente deuda retroac
   const base = { capital: 200, interes: 20, saldo: 220, condonado: 0 };
   const propuesta = { capital: 200, interes: 20, cantidad: 1,
     frecuencia: 'MENSUAL' as const, cambiaFrecuencia: false };
-  expect(() => proyectarCuotasRestantes(cuotas, base, propuesta, '2026-12-10')).toThrow(/cuotas protegidas/);
+  expect(() => proyectarCuotasRestantes(cuotas, base, propuesta, '2026-12-10'))
+    .toThrow(/reduce el importe/);
   expect(() => proyectarCuotasRestantes(cuotas, base,
     { ...propuesta, cantidad: 2, primeraFutura: dia('2026-12-08') }, '2026-12-10')).toThrow(/posterior/);
+});
+
+it('permite un plan que termina en la última cuota protegida si no queda importe huérfano', () => {
+  const cuotas = [cuota(1, '2026-11-21', { estado: 'VENCIDA' }), cuota(2, '2026-12-21')];
+  const base = { capital: 200, interes: 20, saldo: 220, condonado: 0 };
+  const plan = proyectarCuotasRestantes(cuotas, base,
+    { capital: 100, interes: 10, cantidad: 1, frecuencia: 'MENSUAL', cambiaFrecuencia: false },
+    '2026-12-10');
+  expect(plan.conservadas).toEqual([cuotas[0]]);
+  expect(plan.futuras).toEqual([]);
 });
 
 it('no presume que un plan descuadrado refleja las obligaciones existentes', () => {

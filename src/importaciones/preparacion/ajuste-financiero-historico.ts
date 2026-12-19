@@ -36,6 +36,7 @@ export interface CondicionesArticuloConfirmadas {
   precio: number;
   inicial: number;
   abonosPosterioresALaInicial: number;
+  cuotas?: number;
 }
 
 /**
@@ -123,16 +124,30 @@ export function prepararCorreccionFinanciera(
       base.ficha.saldo !== base.ficha.monto - aplicadoAntes) {
     throw new Error('Los acumulados existentes no concilian con los pagos y las cuotas; no se reescribieron.');
   }
-  const plan = construirTablaCuotas(TIPO_AMORTIZACION_POR_DEFECTO, monto, 0, base.cuotas.length);
+  /*
+   * El plan pedido puede ser más corto que el persistido: las cuotas que
+   * sobren se eliminan (el calendario verifica antes que no tengan
+   * historial) y el capital se reparte solo entre las que quedan.
+   */
+  const totalCuotas = Number.isInteger(condiciones.cuotas) && condiciones.cuotas! >= 1
+    ? Math.min(condiciones.cuotas!, base.cuotas.length)
+    : base.cuotas.length;
+  const plan = construirTablaCuotas(TIPO_AMORTIZACION_POR_DEFECTO, monto, 0, totalCuotas);
   if (plan.some(c => c.monto <= 0 || c.monto > 99_999_999)) {
     throw new Error('El plan propuesto no cabe en cuotas válidas en pesos.');
   }
   let porAplicar = historico;
   const cambios = base.cuotas.map((antes, i) => {
-    const cuota = plan[i].monto;
+    const propuesto = plan[i];
+    const pagoReal = realPorCuota.get(antes.id) ?? 0;
+    if (!propuesto) {
+      // La cuota queda fuera del plan acortado: se conserva el antes para
+      // que el calendario la elimine; el dinero real nunca se pierde aquí.
+      return { antes, despues: { ...antes, pagado: pagoReal, fechaPago: null }, pagoReal, abonoHistorico: 0 };
+    }
+    const cuota = propuesto.monto;
     const abonoHistorico = Math.min(cuota, porAplicar);
     porAplicar -= abonoHistorico;
-    const pagoReal = realPorCuota.get(antes.id) ?? 0;
     const pagado = abonoHistorico + pagoReal;
     // Solo un pago REAL puede quedar por encima de la nueva cuota: eso es
     // dinero recibido de más y necesita el tratamiento de excedente, que
