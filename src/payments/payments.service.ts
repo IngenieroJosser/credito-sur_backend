@@ -2,6 +2,7 @@ import { formatCurrency } from '../utils/date-utils';
 import {
   aplicarCobro,
   calcularAplicacionAbono,
+  calcularAplicacionPago,
   aplicacionVigente,
   validarPagoOrdinario,
 } from './aplicacion-de-cobro';
@@ -863,6 +864,41 @@ export class PaymentsService {
       );
     }
 
+    /*
+     * Cuota adicional: la tarjeta física llevaba una cuota más de las que
+     * el plan registra y el pago corresponde a esa cuota nueva. Solo la
+     * oficina la crea —es deuda nueva que aumenta el capital—, solo en
+     * efectivo (la transferencia queda sujeta a verificación y no pasa por
+     * esta transacción) y solo en artículos, donde la cuota es capital puro
+     * y no hay que inventar reparto capital/interés.
+     */
+    if (paymentDto.cuotaAdicional) {
+      if (!esRolDeOficina(rolActor)) {
+        throw new ForbiddenException(
+          'Solo la oficina puede registrar un pago sobre una cuota adicional.',
+        );
+      }
+      if ((paymentDto.metodoPago || MetodoPago.EFECTIVO) !== MetodoPago.EFECTIVO) {
+        throw new BadRequestException(
+          'La cuota adicional solo aplica a pagos en efectivo de oficina.',
+        );
+      }
+      if (prestamo.tipoPrestamo !== 'ARTICULO') {
+        throw new BadRequestException(
+          'La cuota adicional solo está disponible para créditos de artículo.',
+        );
+      }
+      if (
+        paymentDto.valorCuotaAdicional !== undefined &&
+        (!Number.isSafeInteger(paymentDto.valorCuotaAdicional) ||
+          paymentDto.valorCuotaAdicional < 1)
+      ) {
+        throw new BadRequestException(
+          'valorCuotaAdicional debe ser un entero positivo.',
+        );
+      }
+    }
+
     const esCobroEnOficina =
       esRolDeOficina(rolActor) &&
       paymentDto.metodoPago === MetodoPago.EFECTIVO &&
@@ -1248,6 +1284,79 @@ export class PaymentsService {
           );
         }
 
+        /*
+         * Cuota adicional: nace aquí, dentro de la transacción y con el
+         * préstamo ya bloqueado. La cuota toma el valor de la última del
+         * plan —`montoCapital + montoInteres`, sin la mora que pueda tener
+         * cargada— o `valorCuotaAdicional` si la tarjeta física quedó en
+         * otro valor. La deuda es nueva: sube el capital y el saldo en el
+         * valor de la cuota, y el pago se aplicará desde ella en adelante
+         * para no tocar el saldo que las anteriores conservan.
+         */
+        const saldoAntesDelPago = Number(prestamoActual.saldoPendiente);
+        let cuotaAdicional: (CuotaAmpliada & { id: string }) | null = null;
+        if (paymentDto.cuotaAdicional) {
+          const ultima = await tx.cuota.findFirst({
+            where: { prestamoId: prestamoIdVal },
+            orderBy: { numeroCuota: 'desc' },
+            select: { numeroCuota: true },
+          });
+          const numeroNueva = (ultima?.numeroCuota ?? 0) + 1;
+          const ultimaDelPlan = prestamoActual.cuotas.at(-1);
+          const valorPorDefecto = ultimaDelPlan
+            ? Number(ultimaDelPlan.montoCapital) +
+              Number(ultimaDelPlan.montoInteres)
+            : NaN;
+          const valorCuota =
+            paymentDto.valorCuotaAdicional ?? valorPorDefecto;
+          if (!Number.isSafeInteger(valorCuota) || valorCuota < 1) {
+            throw new BadRequestException(
+              'No se pudo determinar el valor de la cuota adicional. Indique valorCuotaAdicional.',
+            );
+          }
+          const creada = await tx.cuota.create({
+            data: {
+              prestamoId: prestamoIdVal,
+              numeroCuota: numeroNueva,
+              fechaVencimiento: fechaPagoBogota,
+              monto: valorCuota,
+              montoCapital: valorCuota,
+              montoInteres: 0,
+              montoInteresMora: 0,
+              estado: EstadoCuota.PENDIENTE,
+              montoPagado: 0,
+            },
+          });
+          await tx.prestamo.update({
+            where: { id: prestamoIdVal },
+            data: {
+              monto: { increment: valorCuota },
+              saldoPendiente: { increment: valorCuota },
+              cantidadCuotas: { increment: 1 },
+              fechaFin: creada.fechaVencimiento,
+              estadoSincronizacion: 'PENDIENTE',
+            },
+          });
+          prestamoActual.cuotas.push({
+            ...creada,
+            fechaVencimientoProrroga: null,
+            detallesPago: [],
+            ajustesDestino: [],
+          } as (typeof prestamoActual.cuotas)[number]);
+          prestamoActual.monto = new Prisma.Decimal(
+            Number(prestamoActual.monto) + valorCuota,
+          );
+          prestamoActual.saldoPendiente = new Prisma.Decimal(
+            Number(prestamoActual.saldoPendiente) + valorCuota,
+          );
+          prestamoActual.cantidadCuotas += 1;
+          cuotaAdicional = {
+            id: creada.id,
+            numeroCuota: numeroNueva,
+            monto: valorCuota,
+          };
+        }
+
         if (montoTotal > Number(prestamoActual.saldoPendiente)) {
           throw new BadRequestException(
             `El monto del pago (${formatCurrency(montoTotal)}) no puede ser mayor al saldo pendiente del préstamo (${formatCurrency(Number(prestamoActual.saldoPendiente))})`,
@@ -1283,12 +1392,22 @@ export class PaymentsService {
           interesTotal: interesTotalActual,
           moraTotal: moraTotalActual,
           interesCondonado: interesCondonadoActual,
-        } = aplicarCobro(prestamoActual, montoTotal, fechaPagoBogota, {
-          tipo: esCierrePendiente ? undefined : paymentDto.tipoRegistro,
-          cuotaId: paymentDto.cuotaId,
-          numeroEsperado: paymentDto.cuotaNumeroEsperada,
-          cierrePendiente: esCierrePendiente,
-        });
+        } = cuotaAdicional
+          ? // El dinero es de la cuota recién creada: se aplica desde ella
+            // en adelante y NO rellena el saldo que conservan las anteriores
+            // (una cuota 4 en PARCIAL sigue debiendo lo suyo).
+            calcularAplicacionPago(
+              prestamoActual,
+              montoTotal,
+              cuotaAdicional.id,
+              true,
+            )
+          : aplicarCobro(prestamoActual, montoTotal, fechaPagoBogota, {
+              tipo: esCierrePendiente ? undefined : paymentDto.tipoRegistro,
+              cuotaId: paymentDto.cuotaId,
+              numeroEsperado: paymentDto.cuotaNumeroEsperada,
+              cierrePendiente: esCierrePendiente,
+            });
 
         const interesTotalFinalActual = truncCop(interesTotalActual);
         const moraTotalFinalActual = truncCop(moraTotalActual);
@@ -1564,11 +1683,12 @@ export class PaymentsService {
             montoTotal,
             capitalRecuperado: capitalTotalActual,
             interesRecuperado: interesTotalActual,
-            saldoAnterior: Number(prestamoActual.saldoPendiente),
+            saldoAnterior: saldoAntesDelPago,
             saldoNuevo: saldoPendienteFinal,
             cuotasAfectadas: cuotasActualizarActuales.length,
             prestamoQuedaPagado,
             cuotaAmpliada: cuotaAmpliada ?? null,
+            cuotaAdicional,
           },
         };
       })
@@ -1598,6 +1718,9 @@ export class PaymentsService {
           ),
           ...(resultado.descomposicion.cuotaAmpliada
             ? { cuotaAmpliada: resultado.descomposicion.cuotaAmpliada }
+            : {}),
+          ...(resultado.descomposicion.cuotaAdicional
+            ? { cuotaAdicional: resultado.descomposicion.cuotaAdicional }
             : {}),
         },
       });

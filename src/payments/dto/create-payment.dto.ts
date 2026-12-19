@@ -6,6 +6,7 @@ import {
   IsDateString,
   IsIn,
   IsInt,
+  IsBoolean,
   Min,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
@@ -93,4 +94,29 @@ export class CreatePaymentDto {
   @IsOptional()
   @Transform(({ value }) => value?.toString().trim())
   rutaId?: string;
+
+  /**
+   * El dinero corresponde a una cuota que el plan no tiene: la tarjeta
+   * física llevaba una cuota más de las registradas (típico en artículos
+   * importados o corregidos a mano). El pago crea la cuota N+1 por el valor
+   * de la última del plan —o `valorCuotaAdicional` si difiere— y el dinero
+   * se aplica desde esa cuota en adelante, sin tocar el saldo de las
+   * anteriores. Solo oficina, solo efectivo y solo artículos.
+   */
+  @IsOptional()
+  @Transform(({ value }) =>
+    value === 'true' || value === '1' ? true : value === 'false' || value === '0' ? false : value,
+  )
+  @IsBoolean({ message: 'cuotaAdicional debe ser verdadero o falso' })
+  cuotaAdicional?: boolean;
+
+  @IsOptional()
+  @IsNumber({}, { message: 'valorCuotaAdicional debe ser un número válido' })
+  @Min(1, { message: 'valorCuotaAdicional debe ser mayor a 0' })
+  @Type(() => Number)
+  @Transform(({ value }) => {
+    if (typeof value === 'string') return parseFloat(value);
+    return value;
+  })
+  valorCuotaAdicional?: number;
 }
