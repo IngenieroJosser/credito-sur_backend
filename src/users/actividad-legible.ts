@@ -53,6 +53,7 @@ export const FRASES: Record<string, string> = {
   ELIMINAR_PRESTAMO: 'Eliminó un crédito',
   ELIMINAR_DEFINITIVO_PRESTAMO: 'Eliminó definitivamente un crédito',
   EDITAR_PLAN_ADMINISTRATIVO: 'Corrigió el plan de pago',
+  RECONSTRUIR_PLAN_HISTORICO: 'Reconstruyó el plan de un crédito histórico',
   CORREGIR_ARTICULO_HISTORICO: 'Corrigió un crédito de artículo',
   CORREGIR_CALENDARIO_HISTORICO: 'Corrigió el calendario de un crédito histórico',
 
