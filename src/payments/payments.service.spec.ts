@@ -15,7 +15,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { AuditService } from '../audit/audit.service';
 import { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
-import { CloudinaryService } from '../upload/cloudinary.service';
+import { StorageService } from '../upload/storage.service';
 import { LedgerService } from '../accounting/ledger.service';
 import { AccountingService } from '../accounting/accounting.service';
 import { MoraService } from '../loans/mora.service';
@@ -295,7 +295,7 @@ describe('PaymentsService', () => {
         { provide: NotificacionesService, useValue: mockNotificacionesService },
         { provide: AuditService, useValue: mockAuditService },
         { provide: NotificacionesGateway, useValue: mockNotificacionesGateway },
-        { provide: CloudinaryService, useValue: { subirArchivo: jest.fn() } },
+        { provide: StorageService, useValue: { subirArchivo: jest.fn() } },
         { provide: LedgerService, useValue: mockLedgerService },
         { provide: MoraService, useValue: mockMoraService },
         {

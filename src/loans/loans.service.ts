@@ -3437,8 +3437,8 @@ export class LoansService implements OnModuleInit {
 
   /**
    * Reemplazo de los archivos del préstamo: los activos se marcan ELIMINADOS
-   * y se crean los nuevos con la URL resuelta (directa o derivada de
-   * Cloudinary cuando solo viene la ruta de almacenamiento).
+   * y se crean los nuevos con la URL resuelta (directa o derivada del
+   * Cloudinary heredado cuando solo viene la ruta de almacenamiento).
    */
   private async reemplazarArchivosPrestamo(
     prestamoId: string,

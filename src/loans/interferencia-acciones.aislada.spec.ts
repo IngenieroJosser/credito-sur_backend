@@ -20,7 +20,7 @@ import type { NotificacionesService } from '../notificaciones/notificaciones.ser
 import type { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
 import type { PushService } from '../push/push.service';
 import type { ConfiguracionService } from '../configuracion/configuracion.service';
-import type { CloudinaryService } from '../upload/cloudinary.service';
+import type { StorageService } from '../upload/storage.service';
 import type { MetricasService } from '../common/metricas.service';
 
 /**
@@ -51,7 +51,7 @@ describeConBaseAislada(
     const gatewayFalso = cualquierMetodo() as NotificacionesGateway;
     const pushFalso = cualquierMetodo() as PushService;
     const configFalsa = cualquierMetodo() as ConfiguracionService;
-    const cloudinaryFalso = cualquierMetodo() as CloudinaryService;
+    const storageFalso = cualquierMetodo() as StorageService;
     const metricasFalsas = cualquierMetodo() as MetricasService;
 
     const ledger = new LedgerService(db as unknown as PrismaService);
@@ -73,7 +73,7 @@ describeConBaseAislada(
       notificacionesFalsas,
       auditFalso,
       gatewayFalso,
-      cloudinaryFalso,
+      storageFalso,
       ledger,
       mora,
       contabilidad,
