@@ -1230,6 +1230,87 @@ describe('PaymentsService', () => {
 
       expect(prisma._txMock.cuota.create).not.toHaveBeenCalled();
     });
+
+    it('no duplica el interés ya programado en las cuotas pendientes', async () => {
+      /*
+       * El caso real que se midió en la copia de producción: crédito en
+       * efectivo con una cuota vencida que YA carga todo el interés del
+       * crédito (120.000) y un saldo que la excede en 240.000. La cuota
+       * automática nacía con 120.000 de interés otra vez —el pendiente
+       * global del crédito— y al pagarla `interesPagado` quedaba en
+       * 200.000 sobre un `interesTotal` de 120.000.
+       *
+       * El interés sin programar es 0, así que la cuota nueva es capital
+       * puro y el interés recuperado no puede pasar del total del crédito.
+       */
+      const prestamoConInteresProgramado = {
+        ...PRESTAMO_ACTIVO,
+        tipoPrestamo: 'EFECTIVO',
+        monto: 600000,
+        saldoPendiente: 960000,
+        totalPagado: 0,
+        capitalPagado: 0,
+        interesPagado: 0,
+        interesCondonado: 0,
+        interesTotal: 120000,
+        cantidadCuotas: 1,
+        cuotas: [
+          {
+            id: 'cuota-1',
+            numeroCuota: 1,
+            fechaVencimiento: new Date('2026-01-15T00:00:00.000-05:00'),
+            monto: 720000,
+            montoCapital: 600000,
+            montoInteres: 120000,
+            montoPagado: 0,
+            estado: EstadoCuota.VENCIDA,
+            montoInteresMora: 0,
+          },
+        ],
+      };
+      prisma.prestamo.findFirst.mockResolvedValue(prestamoConInteresProgramado);
+      prisma._txMock.prestamo.findFirst.mockResolvedValue(
+        prestamoConInteresProgramado,
+      );
+      prisma._txMock.cuota.findFirst.mockResolvedValue({ numeroCuota: 1 });
+
+      const resultado = await service.create({
+        prestamoId: 'prestamo-1',
+        cobradorId: 'cobrador-1',
+        montoTotal: 800000,
+        tipoRegistro: 'ABONO',
+      });
+
+      // La cuota 2 cubre los 240.000 descubiertos, todo capital: el interés
+      // pendiente ya estaba dentro de la cuota 1.
+      expect(prisma._txMock.cuota.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            numeroCuota: 2,
+            monto: 240000,
+            montoCapital: 240000,
+            montoInteres: 0,
+          }),
+        }),
+      );
+
+      // El pago cubre la cuota 1 entera (120.000 de interés) y deja 80.000
+      // de capital en la cuota 2: el interés recuperado es exactamente el
+      // del crédito, nunca más.
+      const descomposicion = pagoRegistrado(resultado).descomposicion as {
+        interesRecuperado: number;
+        capitalRecuperado: number;
+      };
+      expect(descomposicion.interesRecuperado).toBe(120000);
+      expect(descomposicion.capitalRecuperado).toBe(680000);
+      expect(prisma._txMock.prestamo.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            interesPagado: 120000,
+          }),
+        }),
+      );
+    });
   });
 
   describe('create — cuota adicional (oficina, efectivo)', () => {
