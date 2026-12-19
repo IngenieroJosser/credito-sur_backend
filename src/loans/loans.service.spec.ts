@@ -4197,38 +4197,34 @@ describe('Corrección administrativa de la fecha de una cuota', () => {
     expect(resultado.cuota.fechaPago).toEqual(expect.any(Date));
   });
 
-  it('en cartera histórica asigna la fecha del abono aunque la cuota no tenga abono', async () => {
-    // La importación no crea Pago/DetallePago: el abono importado no sale en
-    // el historial y esta es la única pantalla donde fecharlo. Una cuota con
-    // montoPagado 0 y fechaPago null debe aceptar la fecha.
-    const cuotaSinAbono = {
-      ...cuotaBase,
-      fechaPago: null,
-      _count: { detallesPago: 0 },
-    };
-    const { prisma, tx } = prismaDeCuota([cuotaSinAbono], {
-      cargaHistoricaEn: new Date('2026-01-01T00:00:00-05:00'),
-    });
-    const resultado = await corregirFechaAbono(prisma);
-    expect(tx.cuota.update).toHaveBeenCalledWith({
-      where: { id: 'cuota-1' },
-      data: { fechaPago: expect.any(Date) },
-    });
-    expect(resultado.cuota.fechaPago).toEqual(expect.any(Date));
-  });
-
-  it('en cartera normal rechaza fechar el abono de una cuota sin abono', async () => {
-    // Sin cargaHistoricaEn la fecha del abono solo tiene sentido si hay
-    // dinero detrás; con montoPagado 0 no hay nada que fechar.
-    const cuotaSinAbono = {
-      ...cuotaBase,
-      fechaPago: null,
-      _count: { detallesPago: 0 },
-    };
-    const { prisma, tx } = prismaDeCuota([cuotaSinAbono]);
-    await expect(corregirFechaAbono(prisma)).rejects.toThrow(/abono/);
-    expect(tx.cuota.update).not.toHaveBeenCalled();
-  });
+  it.each([
+    ['histórica', { cargaHistoricaEn: new Date('2026-01-01T00:00:00-05:00') }, true],
+    ['normal', {}, false],
+  ])(
+    'fecha de abono en cuota sin abono, cartera %s',
+    async (_nombre, prestamoExtra, debeAceptar) => {
+      // En histórica el abono importado no sale en el historial y esta es la
+      // única pantalla donde fecharlo: montoPagado 0 y fechaPago null deben
+      // aceptar la fecha. En cartera normal no hay nada que fechar.
+      const cuotaSinAbono = {
+        ...cuotaBase,
+        fechaPago: null,
+        _count: { detallesPago: 0 },
+      };
+      const { prisma, tx } = prismaDeCuota([cuotaSinAbono], prestamoExtra);
+      if (debeAceptar) {
+        const resultado = await corregirFechaAbono(prisma);
+        expect(tx.cuota.update).toHaveBeenCalledWith({
+          where: { id: 'cuota-1' },
+          data: { fechaPago: expect.any(Date) },
+        });
+        expect(resultado.cuota.fechaPago).toEqual(expect.any(Date));
+      } else {
+        await expect(corregirFechaAbono(prisma)).rejects.toThrow(/abono/);
+        expect(tx.cuota.update).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it('recalcula el resumen de mora del cliente en la misma transacción', async () => {
     // La corrección mueve el vencimiento: si la mora del cliente solo se
