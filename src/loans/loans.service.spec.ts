@@ -4197,6 +4197,35 @@ describe('Corrección administrativa de la fecha de una cuota', () => {
     expect(resultado.cuota.fechaPago).toEqual(expect.any(Date));
   });
 
+  it.each([
+    ['histórica', { cargaHistoricaEn: new Date('2026-01-01T00:00:00-05:00') }, true],
+    ['normal', {}, false],
+  ])(
+    'fecha de abono en cuota sin abono, cartera %s',
+    async (_nombre, prestamoExtra, debeAceptar) => {
+      // En histórica el abono importado no sale en el historial y esta es la
+      // única pantalla donde fecharlo: montoPagado 0 y fechaPago null deben
+      // aceptar la fecha. En cartera normal no hay nada que fechar.
+      const cuotaSinAbono = {
+        ...cuotaBase,
+        fechaPago: null,
+        _count: { detallesPago: 0 },
+      };
+      const { prisma, tx } = prismaDeCuota([cuotaSinAbono], prestamoExtra);
+      if (debeAceptar) {
+        const resultado = await corregirFechaAbono(prisma);
+        expect(tx.cuota.update).toHaveBeenCalledWith({
+          where: { id: 'cuota-1' },
+          data: { fechaPago: expect.any(Date) },
+        });
+        expect(resultado.cuota.fechaPago).toEqual(expect.any(Date));
+      } else {
+        await expect(corregirFechaAbono(prisma)).rejects.toThrow(/abono/);
+        expect(tx.cuota.update).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('recalcula el resumen de mora del cliente en la misma transacción', async () => {
     // La corrección mueve el vencimiento: si la mora del cliente solo se
     // actualizara en el cron de las 6 a. m., el detalle quedaría viejo todo

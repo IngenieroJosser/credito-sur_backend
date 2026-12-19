@@ -1232,6 +1232,167 @@ describe('PaymentsService', () => {
     });
   });
 
+  describe('create — cuota adicional (oficina, efectivo)', () => {
+    /*
+     * La cuota adicional la crea la oficina cuando el cliente debía una cuota
+     * más de las que el plan registra. En EFECTIVO la cuota nueva reparte
+     * capital/interés con la proporción de las cuotas pendientes; en
+     * ARTICULO queda como capital puro. El pago se aplica desde la cuota
+     * recién creada sin tocar el saldo de las anteriores.
+     */
+    const pagoConCuotaAdicional = (extra: Record<string, unknown> = {}) => ({
+      prestamoId: 'prestamo-1',
+      cobradorId: 'cobrador-1',
+      montoTotal: 55000,
+      metodoPago: MetodoPago.EFECTIVO,
+      tipoRegistro: 'PAGO' as const,
+      cuotaAdicional: true,
+      valorCuotaAdicional: 55000,
+      ...extra,
+    });
+
+    /*
+     * El servicio crea la cuota dentro de la transacción y la empuja a
+     * `prestamoActual.cuotas` para que el reparto del pago la vea. Como el
+     * mock devuelve PRESTAMO_ACTIVO por referencia, esa cuota quedaría en el
+     * fixture y la "última del plan" del siguiente test sería la ampliada.
+     * Se restaura el fixture antes de cada caso.
+     */
+    const CUOTAS_ORIGINALES = PRESTAMO_ACTIVO.cuotas.map((c) => ({ ...c }));
+    beforeEach(() => {
+      PRESTAMO_ACTIVO.cuotas = CUOTAS_ORIGINALES.map((c) => ({ ...c }));
+      PRESTAMO_ACTIVO.monto = 1000000;
+      PRESTAMO_ACTIVO.interesTotal = 100000;
+      PRESTAMO_ACTIVO.saldoPendiente = 600000;
+    });
+
+    it('en EFECTIVO crea la cuota N+1 con reparto capital/interés del plan y aplica el pago desde ella', async () => {
+      // PRESTAMO_ACTIVO: dos cuotas pendientes de 110.000 (100.000 cap +
+      // 10.000 int) → proporción de interés 20.000/220.000 ≈ 9,09 %.
+      prisma._txMock.cuota.findFirst.mockResolvedValue({ numeroCuota: 2 });
+
+      await service.create(pagoConCuotaAdicional(), undefined, ACTOR_ADMIN);
+
+      // 55.000 × 20.000/220.000 = 5.000 de interés, 50.000 de capital.
+      expect(prisma._txMock.cuota.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            prestamoId: 'prestamo-1',
+            numeroCuota: 3,
+            monto: 55000,
+            montoCapital: 50000,
+            montoInteres: 5000,
+            estado: EstadoCuota.PENDIENTE,
+            montoPagado: 0,
+          }),
+        }),
+      );
+      // La deuda nueva sube el capital y el interés por separado; el saldo
+      // sube el valor entero de la cuota.
+      expect(prisma._txMock.prestamo.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            monto: { increment: 50000 },
+            interesTotal: { increment: 5000 },
+            saldoPendiente: { increment: 55000 },
+            cantidadCuotas: { increment: 1 },
+          }),
+        }),
+      );
+      // El dinero cae desde la cuota recién creada.
+      expect(prisma._txMock.cuota.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'cuota-ampliada-1' },
+          data: expect.objectContaining({ montoPagado: 55000 }),
+        }),
+      );
+    });
+
+    it('en ARTICULO la cuota adicional es capital puro y no toca interesTotal', async () => {
+      const prestamoArticulo = {
+        ...PRESTAMO_ACTIVO,
+        tipoPrestamo: 'ARTICULO',
+        interesTotal: 0,
+        cuotas: [
+          {
+            id: 'cuota-1',
+            numeroCuota: 1,
+            monto: 50000,
+            montoCapital: 50000,
+            montoInteres: 0,
+            montoPagado: 0,
+            estado: EstadoCuota.PENDIENTE,
+            montoInteresMora: 0,
+          },
+        ],
+      };
+      prisma.prestamo.findFirst.mockResolvedValue(prestamoArticulo);
+      prisma._txMock.prestamo.findFirst.mockResolvedValue(prestamoArticulo);
+      prisma._txMock.cuota.findFirst.mockResolvedValue({ numeroCuota: 1 });
+
+      await service.create(pagoConCuotaAdicional(), undefined, ACTOR_ADMIN);
+
+      expect(prisma._txMock.cuota.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            monto: 55000,
+            montoCapital: 55000,
+            montoInteres: 0,
+          }),
+        }),
+      );
+      expect(prisma._txMock.prestamo.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            monto: { increment: 55000 },
+            saldoPendiente: { increment: 55000 },
+          }),
+        }),
+      );
+      const llamada = prisma._txMock.prestamo.update.mock.calls.find(
+        (c) => c[0]?.data?.monto?.increment === 55000,
+      );
+      expect(llamada?.[0]?.data?.interesTotal).toBeUndefined();
+    });
+
+    it('sin valorCuotaAdicional usa el valor de la última cuota del plan', async () => {
+      prisma._txMock.cuota.findFirst.mockResolvedValue({ numeroCuota: 2 });
+
+      await service.create(
+        pagoConCuotaAdicional({ valorCuotaAdicional: undefined, montoTotal: 110000 }),
+        undefined,
+        ACTOR_ADMIN,
+      );
+
+      expect(prisma._txMock.cuota.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ numeroCuota: 3, monto: 110000 }),
+        }),
+      );
+    });
+
+    it('rechaza la cuota adicional a un cobrador de ruta', async () => {
+      await expect(
+        service.create(pagoConCuotaAdicional(), undefined, {
+          id: 'cobrador-1',
+          rol: RolUsuario.COBRADOR,
+        }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prisma._txMock.cuota.create).not.toHaveBeenCalled();
+    });
+
+    it('rechaza la cuota adicional en transferencia', async () => {
+      await expect(
+        service.create(
+          pagoConCuotaAdicional({ metodoPago: MetodoPago.TRANSFERENCIA }),
+          undefined,
+          ACTOR_ADMIN,
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma._txMock.cuota.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('findAll — alcance por rol', () => {
     it('limita la consulta de pagos del cobrador a su propio id', async () => {
       await service.findAll(

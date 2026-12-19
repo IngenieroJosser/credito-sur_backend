@@ -865,12 +865,12 @@ export class PaymentsService {
     }
 
     /*
-     * Cuota adicional: la tarjeta física llevaba una cuota más de las que
-     * el plan registra y el pago corresponde a esa cuota nueva. Solo la
-     * oficina la crea —es deuda nueva que aumenta el capital—, solo en
-     * efectivo (la transferencia queda sujeta a verificación y no pasa por
-     * esta transacción) y solo en artículos, donde la cuota es capital puro
-     * y no hay que inventar reparto capital/interés.
+     * Cuota adicional: el cliente debía una cuota más de las que el plan
+     * registra y el pago corresponde a esa cuota nueva. Solo la oficina la
+     * crea —es deuda nueva— y solo en efectivo (la transferencia queda
+     * sujeta a verificación y no pasa por esta transacción). En artículos
+     * la cuota es capital puro; en efectivo se reparte capital/interés con
+     * la misma proporción que traen las cuotas pendientes del plan.
      */
     if (paymentDto.cuotaAdicional) {
       if (!esRolDeOficina(rolActor)) {
@@ -881,11 +881,6 @@ export class PaymentsService {
       if ((paymentDto.metodoPago || MetodoPago.EFECTIVO) !== MetodoPago.EFECTIVO) {
         throw new BadRequestException(
           'La cuota adicional solo aplica a pagos en efectivo de oficina.',
-        );
-      }
-      if (prestamo.tipoPrestamo !== 'ARTICULO') {
-        throw new BadRequestException(
-          'La cuota adicional solo está disponible para créditos de artículo.',
         );
       }
       if (
@@ -1314,14 +1309,44 @@ export class PaymentsService {
               'No se pudo determinar el valor de la cuota adicional. Indique valorCuotaAdicional.',
             );
           }
+          /*
+           * Reparto capital/interés de la cuota nueva. En artículos la
+           * cuota es capital puro. En efectivo se usa la proporción que
+           * traen las cuotas aún pendientes del plan (interés ÷ monto);
+           * si el plan no tiene pendiente con interés, queda como capital.
+           */
+          let montoCapitalCuota = valorCuota;
+          let montoInteresCuota = 0;
+          if (prestamoActual.tipoPrestamo !== 'ARTICULO') {
+            const pendientes = prestamoActual.cuotas.filter(
+              (c) =>
+                Number(c.monto) - Number(c.montoPagado) > 0 &&
+                Number(c.montoInteres ?? 0) > 0,
+            );
+            const montoPendiente = pendientes.reduce(
+              (s, c) => s + (Number(c.monto) - Number(c.montoPagado)),
+              0,
+            );
+            const interesPendiente = pendientes.reduce(
+              (s, c) => s + Number(c.montoInteres ?? 0),
+              0,
+            );
+            if (montoPendiente > 0 && interesPendiente > 0) {
+              montoInteresCuota = Math.min(
+                valorCuota - 1,
+                Math.round((valorCuota * interesPendiente) / montoPendiente),
+              );
+              montoCapitalCuota = valorCuota - montoInteresCuota;
+            }
+          }
           const creada = await tx.cuota.create({
             data: {
               prestamoId: prestamoIdVal,
               numeroCuota: numeroNueva,
               fechaVencimiento: fechaPagoBogota,
               monto: valorCuota,
-              montoCapital: valorCuota,
-              montoInteres: 0,
+              montoCapital: montoCapitalCuota,
+              montoInteres: montoInteresCuota,
               montoInteresMora: 0,
               estado: EstadoCuota.PENDIENTE,
               montoPagado: 0,
@@ -1330,7 +1355,10 @@ export class PaymentsService {
           await tx.prestamo.update({
             where: { id: prestamoIdVal },
             data: {
-              monto: { increment: valorCuota },
+              monto: { increment: montoCapitalCuota },
+              interesTotal: prestamoActual.tipoPrestamo === 'ARTICULO'
+                ? undefined
+                : { increment: montoInteresCuota },
               saldoPendiente: { increment: valorCuota },
               cantidadCuotas: { increment: 1 },
               fechaFin: creada.fechaVencimiento,
@@ -1344,8 +1372,13 @@ export class PaymentsService {
             ajustesDestino: [],
           } as (typeof prestamoActual.cuotas)[number]);
           prestamoActual.monto = new Prisma.Decimal(
-            Number(prestamoActual.monto) + valorCuota,
+            Number(prestamoActual.monto) + montoCapitalCuota,
           );
+          if (prestamoActual.tipoPrestamo !== 'ARTICULO') {
+            prestamoActual.interesTotal = new Prisma.Decimal(
+              Number(prestamoActual.interesTotal ?? 0) + montoInteresCuota,
+            );
+          }
           prestamoActual.saldoPendiente = new Prisma.Decimal(
             Number(prestamoActual.saldoPendiente) + valorCuota,
           );
