@@ -13,6 +13,7 @@ import { getBogotaDayKey } from '../utils/date-utils';
 import type { ConfirmarPlanAdministrativoDto, EditarPlanAdministrativoDto } from './dto/editar-plan-administrativo.dto';
 import { estadoDePlanEditado, guardarCuotasFuturas, leerFechaDeEdicion, proyectarCuotasRestantes } from './edicion-plan-con-historial';
 import { editarSoloCalendario } from './editar-solo-calendario';
+import { reconstruirPlanHistorico } from './reconstruccion-plan-historico';
 import { recalcularResumenMoraCliente } from './mora.service';
 import { anexarSeguimientoPrestamo } from '../common/anexar-seguimiento';
 import {
@@ -20,12 +21,18 @@ import {
   type CuotaCorreccion, type CuotaCorregida, type ExcedenteOrigen, type ResultadoExcedente,
 } from './correccion-cuota-obligacion';
 
-type Calculadora = (prestamo: Prestamo, propuesta: UpdateLoanData) => {
+export type Calculadora = (prestamo: Prestamo, propuesta: UpdateLoanData) => {
   monto: number; interesTotal: number; cantidad: number; plazoInteresMeses: number | null;
-  cuotas: { fechaVencimiento: Date }[];
+  // La edición normal solo necesita la fecha; la reconstrucción del plan
+  // histórico requiere la fila completa y la valida en runtime.
+  cuotas: {
+    numeroCuota?: number; fechaVencimiento: Date; monto?: number;
+    montoCapital?: number; montoInteres?: number;
+    estado?: EstadoCuota; montoPagado?: number;
+  }[];
 };
 
-type CreditoEdicion = Prisma.PrestamoGetPayload<{
+export type CreditoEdicion = Prisma.PrestamoGetPayload<{
   include: {
     cuotas: {
       include: {
@@ -39,7 +46,7 @@ type CreditoEdicion = Prisma.PrestamoGetPayload<{
 
 type CorreccionesEdicion = NonNullable<EditarPlanAdministrativoDto['correccionesCuotas']>;
 
-type EntradaEdicion = {
+export type EntradaEdicion = {
   credito: CreditoEdicion;
   correcciones: CorreccionesEdicion;
   corrigeLiquidado: boolean;
@@ -110,7 +117,7 @@ type FilaCuotaTabla = {
   fechaVencimientoProrroga?: Date | null;
 };
 
-interface InstantaneaPlan {
+export interface InstantaneaPlan {
   monto: number;
   inicial: number;
   precio: number | null;
@@ -159,7 +166,7 @@ interface ExcedenteInfo {
   saldoAFavor: number;
 }
 
-interface ResultadoEdicionPlan {
+export interface ResultadoEdicionPlan {
   huella: string;
   interesTotal: number;
   devolucion: { cajaId: string; nombre: string; cuentaCaja: string } | null;
@@ -833,12 +840,26 @@ export async function editarPlanAdministrativo(
   // La corrección exclusivamente de calendario no reparte importes: tiene
   // su propio camino porque el plan protegido no admite redistribución.
   if (cambios.soloCalendario) {
+    if (cambios.reconstruirPlan) {
+      throw new BadRequestException('Elija una sola corrección: calendario o reconstrucción del plan.');
+    }
     return editarSoloCalendario(prisma, id, cambios, actor, confirmar);
   }
   try {
     return await prisma.$transaction(async tx => {
       const entrada = await cargarYValidarEdicion(tx, id, cambios, confirmar);
       const { credito, corrigeLiquidado } = entrada;
+      // La reconstrucción del plan histórico reemplaza todas las cuotas:
+      // no convive con la conservación de cuotas protegidas ni con ajustes
+      // de capital, así que tiene su propio camino dentro de la misma
+      // transacción, huella y motivo.
+      if (cambios.reconstruirPlan) {
+        await verificarSinAprobacionesPendientes(tx, id, credito);
+        const calculado = calcular(credito, { ...cambios, monto: entrada.monto });
+        return reconstruirPlanHistorico(tx, {
+          id, credito, entrada, cambios, calculado, actor, confirmar, hoy: entrada.hoy,
+        });
+      }
       const { ajusteCartera, ajusteVenta } = await resolverAjustesDeCapital(tx, entrada, cambios, ledger);
       const cambioArticulo = await resolverCambioDeArticulo(tx, credito, cambios);
       await verificarSinAprobacionesPendientes(tx, id, credito);
