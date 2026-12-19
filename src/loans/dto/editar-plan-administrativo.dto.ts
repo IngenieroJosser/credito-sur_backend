@@ -93,7 +93,9 @@ export class EditarPlanAdministrativoDto extends PickType(UpdateLoanDto, [
    * el abonado registrado en cascada, con la misma regla de la importación.
    * Solo aplica cuando ninguna cuota tiene pagos reales, prórrogas, cargos
    * de mora ni ajustes contables. No admite cambios de capital, precio,
-   * inicial, tasa, método ni plazo: esos se ajustan con la edición normal.
+   * inicial, tasa ni método: esos se ajustan con la edición normal. El
+   * plazo se admite y se persiste redondeado, derivado de cuotas y
+   * frecuencia cuando no se envía.
    */
   @IsOptional()
   @IsBoolean()

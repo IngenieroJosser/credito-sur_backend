@@ -6,6 +6,10 @@ import {
   resolverEstadoPrestamoImportado,
   type PlanCuota,
 } from '../importaciones/avance-historico';
+import {
+  derivarPlazoMeses,
+  plazoMesesPersistido,
+} from '../importaciones/interes-credito';
 import { anexarSeguimientoPrestamo } from '../common/anexar-seguimiento';
 import { pesos } from '../common/dinero.util';
 import { getBogotaDayKey } from '../utils/date-utils';
@@ -49,7 +53,7 @@ const ESTADO_POR_CUOTA: Record<PlanCuota['estado'], EstadoCuota> = {
 /** Campos que la reconstrucción no admite: el dinero del crédito no se toca. */
 const CAMPOS_PROHIBIDOS: (keyof EditarPlanAdministrativoDto)[] = [
   'monto', 'cuotaInicial', 'precioPactado', 'productoId', 'tasaInteres',
-  'tipoAmortizacion', 'plazoMeses', 'fechaInicio', 'fechaSiguienteCuota',
+  'tipoAmortizacion', 'fechaInicio', 'fechaSiguienteCuota',
   'correccionesCuotas', 'tratamientoExcedente',
 ];
 
@@ -68,8 +72,8 @@ function validarCamposDeReconstruccion(cambios: EditarPlanAdministrativoDto) {
   const prohibidos = CAMPOS_PROHIBIDOS.filter(campo => cambios[campo] !== undefined);
   if (prohibidos.length) {
     throw new BadRequestException(
-      'La reconstrucción del plan solo cambia el número de cuotas, la frecuencia y el primer vencimiento. ' +
-      'Capital, precio, inicial, tasa, método y plazo se ajustan con la edición normal del plan.',
+      'La reconstrucción del plan solo cambia el número de cuotas, la frecuencia, el plazo y el primer vencimiento. ' +
+      'Capital, precio, inicial, tasa y método se ajustan con la edición normal del plan.',
     );
   }
   if (cambios.cantidadCuotas === undefined) {
@@ -161,7 +165,7 @@ function filaInstantanea(c: {
 function construirInstantaneasReconstruccion(
   credito: CreditoEdicion,
   planCuotas: readonly PlanCuota[], estado: EstadoPrestamo, saldoFinal: number,
-  frecuencia: CreditoEdicion['frecuenciaPago'],
+  frecuencia: CreditoEdicion['frecuenciaPago'], plazoNuevo: number,
 ): { antes: InstantaneaPlan; despues: InstantaneaPlan } {
   const precio = credito.precioVentaArticulo === null ? null : Number(credito.precioVentaArticulo);
   const base = {
@@ -181,7 +185,7 @@ function construirInstantaneasReconstruccion(
     })),
   };
   const despues: InstantaneaPlan = {
-    ...base, saldo: saldoFinal, estado, frecuencia,
+    ...base, saldo: saldoFinal, estado, frecuencia, plazo: plazoNuevo,
     fechaPrimerCobro: planCuotas[0]?.fechaVencimiento,
     cuotas: planCuotas.map(c => filaInstantanea({
       numeroCuota: c.numeroCuota, monto: c.monto, montoCapital: c.montoCapital,
@@ -308,8 +312,15 @@ export async function reconstruirPlanHistorico(
     planCuotas, saldoFinal, new Date(`${hoy}T23:59:59-05:00`),
   ) as EstadoPrestamo;
 
+  // El plazo acompaña a la nueva forma del plan: si el usuario no lo envió
+  // explícito se deriva de cuotas y frecuencia, para que el registro no
+  // quede con el plazo viejo.
+  const plazoNuevo = plazoMesesPersistido(
+    cambios.plazoMeses ?? derivarPlazoMeses(planCuotas.length, frecuencia),
+  );
+
   const { antes, despues } = construirInstantaneasReconstruccion(
-    credito, planCuotas, estado, saldoFinal, frecuencia,
+    credito, planCuotas, estado, saldoFinal, frecuencia, plazoNuevo,
   );
   const huella = huellaSnapshot({
     id, version: credito.version, antes, despues,
@@ -373,6 +384,7 @@ export async function reconstruirPlanHistorico(
     data: {
       cantidadCuotas: planCuotas.length,
       frecuenciaPago: frecuencia,
+      plazoMeses: plazoNuevo,
       fechaPrimerCobro: planCuotas[0]?.fechaVencimiento,
       fechaFin: planCuotas.at(-1)?.fechaVencimiento ?? credito.fechaFin,
       saldoPendiente: saldoFinal,
