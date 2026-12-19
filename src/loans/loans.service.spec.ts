@@ -4150,20 +4150,25 @@ describe('Corrección administrativa de la fecha de una cuota', () => {
     expect(resultado.cuota.estado).toBe('PAGADA');
   });
 
-  it('corrige la fecha del abono histórico sin tocar el vencimiento', async () => {
-    // Cartera importada: la cuota tiene fechaPago pero ningún DetallePago real.
-    const historica = {
-      ...cuotaBase,
-      estado: 'PAGADA',
-      montoPagado: 100_000,
-      fechaPago: hace5,
-      _count: { detallesPago: 0 },
-    };
-    const { prisma, tx } = prismaDeCuota([historica]);
-    const resultado = await makeService(prisma).corregirFechaCuota('prestamo-1', 'cuota-1', 'admin-1', {
+  const cuotaConAbono = (detallesPago: number) => ({
+    ...cuotaBase,
+    estado: 'PAGADA',
+    montoPagado: 100_000,
+    fechaPago: hace5,
+    _count: { detallesPago },
+  });
+  const corregirFechaAbono = (
+    prisma: ReturnType<typeof prismaDeCuota>['prisma'],
+  ) =>
+    makeService(prisma).corregirFechaCuota('prestamo-1', 'cuota-1', 'admin-1', {
       nuevaFechaPago: hace10.toISOString(),
       motivo: 'El abono importado quedó con la fecha del día siguiente.',
     });
+
+  it('corrige la fecha del abono histórico sin tocar el vencimiento', async () => {
+    // Cartera importada: la cuota tiene fechaPago pero ningún DetallePago real.
+    const { prisma, tx } = prismaDeCuota([cuotaConAbono(0)]);
+    const resultado = await corregirFechaAbono(prisma);
     expect(tx.cuota.update).toHaveBeenCalledWith({
       where: { id: 'cuota-1' },
       data: { fechaPago: expect.any(Date) },
@@ -4172,20 +4177,8 @@ describe('Corrección administrativa de la fecha de una cuota', () => {
   });
 
   it('rechaza corregir la fecha del abono cuando la cuota tiene un pago real', async () => {
-    const conPagoReal = {
-      ...cuotaBase,
-      estado: 'PAGADA',
-      montoPagado: 100_000,
-      fechaPago: hace5,
-      _count: { detallesPago: 1 },
-    };
-    const { prisma, tx } = prismaDeCuota([conPagoReal]);
-    await expect(
-      makeService(prisma).corregirFechaCuota('prestamo-1', 'cuota-1', 'admin-1', {
-        nuevaFechaPago: hace10.toISOString(),
-        motivo: 'Intento de corregir un pago real desde la cuota.',
-      }),
-    ).rejects.toThrow(/pago real/);
+    const { prisma, tx } = prismaDeCuota([cuotaConAbono(1)]);
+    await expect(corregirFechaAbono(prisma)).rejects.toThrow(/pago real/);
     expect(tx.cuota.update).not.toHaveBeenCalled();
   });
 
@@ -4193,20 +4186,10 @@ describe('Corrección administrativa de la fecha de una cuota', () => {
     // El abono importado no genera Pago/DetallePago y no sale en el
     // historial: si la cuota además recibió un pago real posterior, la
     // fecha del abono importado solo se corrige aquí.
-    const historicaConPago = {
-      ...cuotaBase,
-      estado: 'PAGADA',
-      montoPagado: 100_000,
-      fechaPago: hace5,
-      _count: { detallesPago: 1 },
-    };
-    const { prisma, tx } = prismaDeCuota([historicaConPago], {
+    const { prisma, tx } = prismaDeCuota([cuotaConAbono(1)], {
       cargaHistoricaEn: new Date('2026-01-01T00:00:00-05:00'),
     });
-    const resultado = await makeService(prisma).corregirFechaCuota('prestamo-1', 'cuota-1', 'admin-1', {
-      nuevaFechaPago: hace10.toISOString(),
-      motivo: 'El abono importado quedó con la fecha del día siguiente.',
-    });
+    const resultado = await corregirFechaAbono(prisma);
     expect(tx.cuota.update).toHaveBeenCalledWith({
       where: { id: 'cuota-1' },
       data: { fechaPago: expect.any(Date) },
