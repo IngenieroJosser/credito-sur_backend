@@ -48,7 +48,6 @@ const creditoBase = {
   tipo: 'ARTICULO',
   estado: 'ACTIVO',
   fechaCarga: '2025-01-01T00:00:00.000Z',
-  ajustesConocidos: false,
 };
 
 describe('prepararCorreccionFinanciera con datos supuestos por la importación', () => {
@@ -85,6 +84,22 @@ describe('prepararCorreccionFinanciera con datos supuestos por la importación',
     );
     expect(plan.cambios[1].despues.fechaPago).toBe(FECHA_PAGO);
     expect(plan.cambios[1].despues.pagado).toBe(50_000);
+  });
+
+  it('conserva el estado PRORROGADA de una cuota que sigue debiendo', () => {
+    const base = baseConAbonoSupuesto();
+    base.cuotas[2].estado = 'PRORROGADA';
+    base.cuotas[2].prorroga = '2026-02-10T15:00:00.000Z';
+    const plan = prepararCorreccionFinanciera(
+      creditoBase,
+      base,
+      { precio: 400_000, inicial: 100_000, abonosPosterioresALaInicial: 150_000 },
+      '2026-12-10',
+    );
+    // La prórroga es estado de calendario: sobrevive a la redistribución del
+    // abonado aunque la cuota quede pendiente otra vez.
+    expect(plan.cambios[2].despues.estado).toBe('PRORROGADA');
+    expect(plan.cambios[2].despues.prorroga).toBe('2026-02-10T15:00:00.000Z');
   });
 
   it('una cuota pagada con pago real puede quedar parcial, pero nunca por encima de lo recibido', () => {

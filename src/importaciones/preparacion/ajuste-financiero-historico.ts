@@ -16,6 +16,8 @@ interface ImportesCuota {
   id: string;
   numero: number;
   vence: string;
+  /** Fecha efectiva de la prórroga registrada, si la cuota la tiene. */
+  prorroga?: string | null;
   monto: number;
   capital: number;
   pagado: number;
@@ -74,15 +76,21 @@ function reconciliarFechasPago(
 export function prepararCorreccionFinanciera(
   credito: {
     tipo: string; estado: string; fechaCarga: string | null;
-    ajustesConocidos: boolean;
   },
   base: BaseFinancieraHistorica,
   condiciones: CondicionesArticuloConfirmadas,
   hoyBogota: string,
 ) {
+  /*
+   * Las prórrogas y reprogramaciones ya no bloquean: son datos de fecha que
+   * la cuota conserva (`extensionId`, `fechaVencimientoProrroga`), no
+   * importes. Los bloques que quedan sí protegen dinero: contabilidad
+   * directa, interés o mora registrados (la redistribución no los carga) y
+   * la conciliación estructural de más abajo.
+   */
   if (credito.tipo !== 'ARTICULO' || !credito.fechaCarga ||
       !['BORRADOR', 'ACTIVO', 'EN_MORA'].includes(credito.estado) ||
-      credito.ajustesConocidos || base.tieneContabilidadDirecta || base.tieneInteresOMora) {
+      base.tieneContabilidadDirecta || base.tieneInteresOMora) {
     throw new Error('El crédito no admite un ajuste directo de importación: revise contrato, ajustes y contabilidad.');
   }
   const { precio, inicial, abonosPosterioresALaInicial: historico } = condiciones;
@@ -104,7 +112,7 @@ export function prepararCorreccionFinanciera(
   if (base.cuotas.some((c, i) => c.numero !== i + 1 ||
       c.capital !== c.monto ||
       !Number.isSafeInteger(c.pagado) || c.pagado < 0 || c.pagado > c.monto ||
-      !['PENDIENTE', 'VENCIDA', 'PARCIAL', 'PAGADA'].includes(c.estado)) ||
+      !['PENDIENTE', 'VENCIDA', 'PARCIAL', 'PAGADA', 'PRORROGADA'].includes(c.estado)) ||
       sumaCuotas !== base.ficha.monto) {
     throw new Error('El plan persistido no concilia con el capital registrado; no se van a reinterpretar ajustes previos.');
   }
@@ -173,6 +181,9 @@ export function prepararCorreccionFinanciera(
     }
     let estado = 'PENDIENTE';
     if (pagado === cuota) estado = 'PAGADA';
+    // La prórroga es un estado de calendario, no de pago: se conserva aunque
+    // la cuota siga debiendo (la extensión sigue apuntando a la misma cuota).
+    else if (antes.estado === 'PRORROGADA') estado = 'PRORROGADA';
     else if (pagado > 0) estado = 'PARCIAL';
     else if (antes.estado === 'VENCIDA') estado = 'VENCIDA';
     return { antes, despues: { ...antes, monto: cuota, capital: cuota, pagado, estado }, pagoReal, abonoHistorico };

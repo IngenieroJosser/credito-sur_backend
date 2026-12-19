@@ -40,29 +40,39 @@ import { calcularFechaVencimiento } from './utils/amortizacion.utils';
  * Este modo reescribe SOLO `fechaVencimiento` (y el `estado` derivado)
  * de cada cuota, conservando íntegros: numeración e identidad, capital,
  * intereses, abonos históricos, pagos reales, DetallePago, comprobantes,
- * prórrogas, saldos y cualquier otro dato financiero. No genera
+ * cargos de mora, saldos y cualquier otro dato financiero. No genera
  * asientos, transacciones ni movimientos de caja.
  *
- * Se excluyen los créditos con condiciones especiales (prórrogas,
- * cargos de mora, solicitudes pendientes) que requieren revisión
- * individual.
+ * Las prórrogas tampoco bloquean: `fechaVencimientoProrroga` y la fecha de
+ * la `ExtensionPago` se corren el mismo delta que el vencimiento, así la
+ * extensión conserva su corrimiento respecto a la cuota. Solo se excluyen
+ * las solicitudes de prórroga o reprogramación aún pendientes, porque
+ * escribirían fechas encima de las que este modo acaba de corregir.
  */
 
 type TxCliente = TransaccionPrisma;
 type CreditoParaCalendario = Prisma.PrestamoGetPayload<{
-  include: { cuotas: true };
+  include: {
+    cuotas: {
+      include: {
+        extension: { select: { id: true; nuevaFechaVencimiento: true } };
+      };
+    };
+  };
 }>;
 type CuotaCalendario = CreditoParaCalendario['cuotas'][number];
 interface CuotaCalendarioNueva {
   cuota: CuotaCalendario;
   fechaVencimiento: Date;
+  /** Prórroga corrida el mismo delta que el vencimiento (null si no tiene). */
+  fechaVencimientoProrroga: Date | null;
   estado: EstadoCuota;
 }
 
-/** Estado que corresponde a la cuota con su nueva fecha de vencimiento. */
+/** Estado que corresponde a la cuota con su nueva fecha efectiva. */
 function estadoDeCuotaCorreccion(
   estado: EstadoCuota,
-  fechaVencimiento: Date,
+  fechaEfectiva: Date,
   hoyKey: string,
 ): EstadoCuota {
   if (
@@ -72,7 +82,7 @@ function estadoDeCuotaCorreccion(
   ) {
     return estado;
   }
-  return getBogotaDayKey(fechaVencimiento) < hoyKey
+  return getBogotaDayKey(fechaEfectiva) < hoyKey
     ? EstadoCuota.VENCIDA
     : EstadoCuota.PENDIENTE;
 }
@@ -90,10 +100,25 @@ function construirCalendarioNuevo(
       indice + 1,
       frecuencia,
     );
+    /*
+     * La prórroga se corre el mismo delta que el vencimiento de SU cuota:
+     * la extensión conserva el corrimiento que el cliente ya tenía pactado
+     * (p. ej. "15 días después del vencimiento") en vez de quedar anclada a
+     * una fecha del cronograma viejo.
+     */
+    const delta = fechaVencimiento.getTime() - cuota.fechaVencimiento.getTime();
+    const fechaVencimientoProrroga = cuota.fechaVencimientoProrroga
+      ? new Date(cuota.fechaVencimientoProrroga.getTime() + delta)
+      : null;
     return {
       cuota,
       fechaVencimiento,
-      estado: estadoDeCuotaCorreccion(cuota.estado, fechaVencimiento, hoy),
+      fechaVencimientoProrroga,
+      estado: estadoDeCuotaCorreccion(
+        cuota.estado,
+        fechaVencimientoProrroga ?? fechaVencimiento,
+        hoy,
+      ),
     };
   });
 }
@@ -112,7 +137,14 @@ async function cargarYValidarCreditoCalendario(
     await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${id} FOR UPDATE`;
   const credito = await tx.prestamo.findFirst({
     where: { id, eliminadoEn: null },
-    include: { cuotas: { orderBy: { numeroCuota: 'asc' } } },
+    include: {
+      cuotas: {
+        orderBy: { numeroCuota: 'asc' },
+        include: {
+          extension: { select: { id: true, nuevaFechaVencimiento: true } },
+        },
+      },
+    },
   });
   if (!credito) throw new NotFoundException('Crédito no encontrado.');
   if (cambios.version !== credito.version) {
@@ -136,22 +168,13 @@ async function cargarYValidarCreditoCalendario(
   if (!credito.cuotas.length) {
     throw new BadRequestException('El crédito no tiene cuotas.');
   }
-  if (
-    credito.cuotas.some(
-      (c) => c.extensionId || c.fechaVencimientoProrroga,
-    )
-  ) {
-    throw new BadRequestException(
-      'El crédito tiene prórrogas o reprogramaciones: su calendario se corrige caso por caso desde el expediente.',
-    );
-  }
-  if (
-    credito.cuotas.some((c) => Number(c.montoInteresMora) !== 0)
-  ) {
-    throw new BadRequestException(
-      'El crédito tiene cargos de mora registrados: revise su calendario caso por caso.',
-    );
-  }
+  /*
+   * Los cargos de mora (`montoInteresMora`) son importes: este modo no los
+   * toca, así que no estorban. Las prórrogas sí se mueven con la cuota
+   * (ver `construirCalendarioNuevo`). Solo bloquean las solicitudes de
+   * prórroga o reprogramación aún pendientes: aprobarlas después escribiría
+   * fechas encima del calendario recién corregido.
+   */
   const revisionPendiente = await tx.aprobacion.findFirst({
     where: {
       estado: 'PENDIENTE',
@@ -192,10 +215,8 @@ const CLAVES_PROHIBIDAS = [
 ] as const;
 
 const TIPOS_REVISION_PENDIENTE = [
-  'PAGO_TRANSFERENCIA',
   'REPROGRAMACION_CUOTA',
   'PRORROGA_PAGO',
-  'BAJA_POR_PERDIDA',
 ] as const;
 
 export async function editarSoloCalendario(
@@ -269,6 +290,7 @@ const filaCuotaCalendario = (c: CuotaCalendario) => ({
 const filaCuotaNuevaCalendario = (n: CuotaCalendarioNueva) => ({
   ...filaCuotaCalendario(n.cuota),
   fechaVencimiento: n.fechaVencimiento.toISOString(),
+  fechaVencimientoProrroga: n.fechaVencimientoProrroga?.toISOString() ?? null,
   estado: n.estado,
 });
 
@@ -277,6 +299,8 @@ const fechaDeCuotaCambiada = (n: CuotaCalendarioNueva) => ({
   numeroCuota: n.cuota.numeroCuota,
   antes: n.cuota.fechaVencimiento.toISOString(),
   despues: n.fechaVencimiento.toISOString(),
+  prorrogaAntes: n.cuota.fechaVencimientoProrroga?.toISOString() ?? null,
+  prorrogaDespues: n.fechaVencimientoProrroga?.toISOString() ?? null,
   estadoAntes: n.cuota.estado,
   estadoDespues: n.estado,
 });
@@ -320,11 +344,13 @@ function evaluarCalendario(
       );
     }
   }
+  const cambiaFechaCuota = (n: CuotaCalendarioNueva) =>
+    getBogotaDayKey(n.fechaVencimiento) !==
+      getBogotaDayKey(n.cuota.fechaVencimiento) ||
+    (n.fechaVencimientoProrroga?.getTime() ?? null) !==
+      (n.cuota.fechaVencimientoProrroga?.getTime() ?? null);
   const fechasCambiadas = nuevas.filter(
-    (n) =>
-      getBogotaDayKey(n.fechaVencimiento) !==
-        getBogotaDayKey(n.cuota.fechaVencimiento) ||
-      n.estado !== n.cuota.estado,
+    (n) => cambiaFechaCuota(n) || n.estado !== n.cuota.estado,
   );
   if (!fechasCambiadas.length) {
     throw new BadRequestException(
@@ -335,11 +361,17 @@ function evaluarCalendario(
     (n) =>
       n.estado !== EstadoCuota.PAGADA &&
       Number(n.cuota.monto) > Number(n.cuota.montoPagado) &&
-      getBogotaDayKey(n.fechaVencimiento) < hoy,
+      getBogotaDayKey(
+        n.fechaVencimientoProrroga ?? n.fechaVencimiento,
+      ) < hoy,
   ).length;
   const estadoNuevo = estadoEfectivoCredito(credito.estado, vencidas);
   const fechaFin = new Date(
-    Math.max(...nuevas.map((n) => n.fechaVencimiento.getTime())),
+    Math.max(
+      ...nuevas.map(
+        (n) => (n.fechaVencimientoProrroga ?? n.fechaVencimiento).getTime(),
+      ),
+    ),
   );
 
   const cuotasAntes = credito.cuotas.map(filaCuotaCalendario);
@@ -456,15 +488,40 @@ async function persistirCorreccionCalendario(
   for (const n of nuevas) {
     const cambiaFecha =
       getBogotaDayKey(n.fechaVencimiento) !==
-      getBogotaDayKey(n.cuota.fechaVencimiento);
+        getBogotaDayKey(n.cuota.fechaVencimiento) ||
+      (n.fechaVencimientoProrroga?.getTime() ?? null) !==
+        (n.cuota.fechaVencimientoProrroga?.getTime() ?? null);
     if (!cambiaFecha && n.estado === n.cuota.estado) continue;
     await tx.cuota.update({ // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
       where: { id: n.cuota.id, prestamoId: id },
       data: {
-        ...(cambiaFecha ? { fechaVencimiento: n.fechaVencimiento } : {}),
+        ...(getBogotaDayKey(n.fechaVencimiento) !==
+        getBogotaDayKey(n.cuota.fechaVencimiento)
+          ? { fechaVencimiento: n.fechaVencimiento }
+          : {}),
+        ...(n.fechaVencimientoProrroga?.getTime() !==
+        n.cuota.fechaVencimientoProrroga?.getTime()
+          ? { fechaVencimientoProrroga: n.fechaVencimientoProrroga }
+          : {}),
         ...(n.estado !== n.cuota.estado ? { estado: n.estado } : {}),
       },
     });
+    /*
+     * La ExtensionPago guarda la fecha de la prórroga como dato propio:
+     * se corre el mismo delta para que el registro y la cuota sigan
+     * contando la misma historia.
+     */
+    if (
+      n.cuota.extension &&
+      n.fechaVencimientoProrroga &&
+      n.fechaVencimientoProrroga.getTime() !==
+        n.cuota.extension.nuevaFechaVencimiento.getTime()
+    ) {
+      await tx.extensionPago.update({ // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
+        where: { id: n.cuota.extension.id },
+        data: { nuevaFechaVencimiento: n.fechaVencimientoProrroga },
+      });
+    }
   }
   await tx.prestamo.update({
     where: { id, version: credito.version, eliminadoEn: null },
