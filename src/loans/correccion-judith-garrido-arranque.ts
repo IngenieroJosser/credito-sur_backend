@@ -2,6 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { RolUsuario } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { UsuarioAutenticado } from '../common/types';
+import { formatCurrency } from '../utils/date-utils';
 import { LoansService } from './loans.service';
 import {
   ConfirmarPlanAdministrativoDto,
@@ -221,7 +222,7 @@ export class CorreccionJudithGarridoArranque implements OnApplicationBootstrap {
       },
     });
     this.logger.log(
-      `${prestamo.numeroPrestamo}: crédito de Judith Garrido verificado (artículo $${PRECIO_REAL}, saldo $${SALDO_ESPERADO}). No volverá a corregirse.`,
+      `${prestamo.numeroPrestamo}: crédito de Judith Garrido verificado (artículo ${formatCurrency(PRECIO_REAL)}, saldo ${formatCurrency(SALDO_ESPERADO)}). No volverá a corregirse.`,
     );
   }
 
