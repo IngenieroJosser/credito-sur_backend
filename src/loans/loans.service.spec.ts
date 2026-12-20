@@ -4735,6 +4735,9 @@ describe('La reprogramacion del modal deja el rastro para revertir', () => {
         findMany: jest.fn().mockResolvedValue([]),
       },
       $queryRaw: jest.fn().mockResolvedValue([]),
+      extensionPago: {
+        update: jest.fn().mockResolvedValue({}),
+      },
       aprobacion: {
         create: jest.fn().mockResolvedValue({ id: 'aprobacion-1' }),
         findFirst: jest.fn().mockResolvedValue(null),
@@ -4807,5 +4810,52 @@ describe('La reprogramacion del modal deja el rastro para revertir', () => {
       FECHA_ORIGINAL.toISOString(),
     );
     expect(datos?.rollbackData?.cuotaId).toBe('cuota-1');
+  });
+
+  it('en una cuota prorrogada mueve la fecha de la prórroga, no la base', async () => {
+    const { tx, prisma } = hacerPrisma();
+    const FECHA_PRORROGA = new Date('2026-10-05T12:00:00.000-05:00');
+    prisma.prestamo.findUnique.mockResolvedValue({
+      id: 'prestamo-1',
+      clienteId: 'cliente-1',
+      frecuenciaPago: 'SEMANAL',
+      cliente: { id: 'cliente-1', nombres: 'Ana', apellidos: 'Rojas' },
+      cuotas: [
+        {
+          id: 'cuota-1',
+          numeroCuota: 3,
+          estado: 'PRORROGADA',
+          fechaVencimiento: FECHA_ORIGINAL,
+          fechaVencimientoProrroga: FECHA_PRORROGA,
+          extension: { id: 'ext-1', nuevaFechaVencimiento: FECHA_PRORROGA },
+        },
+      ],
+    });
+
+    await makeService(prisma).solicitarReprogramacion({
+      prestamoId: 'prestamo-1',
+      cuotaId: 'cuota-1',
+      nuevaFecha: diaBogotaMas(3),
+      motivo: 'El cliente no puede hoy',
+      solicitadoPorId: 'cobrador-1',
+    });
+
+    // El vencimiento EFECTIVO es el de la prórroga: escribir la base no
+    // movería nada en pantalla (la misma regla que corregirFechaCuota).
+    const actualizacion = tx.cuota.update.mock.calls[0][0]?.data;
+    expect(actualizacion?.fechaVencimientoProrroga).toBeInstanceOf(Date);
+    expect(actualizacion?.fechaVencimiento).toBeUndefined();
+    expect(tx.extensionPago.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { nuevaFechaVencimiento: expect.any(Date) },
+      }),
+    );
+
+    // Y la reversa sabe qué campo restaurar.
+    const datos = tx.efectoProvisional.create.mock.calls[0][0]?.data;
+    expect(datos?.rollbackData?.movioProrroga).toBe(true);
+    expect(datos?.rollbackData?.fechaVencimientoProrrogaOriginal).toBe(
+      FECHA_PRORROGA.toISOString(),
+    );
   });
 });

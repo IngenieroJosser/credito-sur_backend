@@ -6404,13 +6404,15 @@ export class LoansService implements OnModuleInit {
       where: { id: data.prestamoId },
       include: {
         cliente: true,
-        cuotas: data.cuotaId
-          ? { where: { id: data.cuotaId } }
-          : {
-              where: { estado: { not: 'PAGADA' } },
-              orderBy: { numeroCuota: 'asc' },
-              take: 1,
-            },
+        cuotas: {
+          where: data.cuotaId
+            ? { id: data.cuotaId }
+            : { estado: { not: 'PAGADA' } },
+          orderBy: { numeroCuota: 'asc' },
+          include: {
+            extension: { select: { id: true, nuevaFechaVencimiento: true } },
+          },
+        },
       },
     });
     if (!prestamo) throw new NotFoundException('Préstamo no encontrado');
@@ -6432,7 +6434,17 @@ export class LoansService implements OnModuleInit {
       );
     }
 
-    const cuota = prestamo.cuotas[0];
+    /*
+     * Sin `cuotaId` la vigente es la pendiente con vencimiento efectivo más
+     * temprano —la misma regla que «cuota actual» del expediente—, no la de
+     * menor número: tras una corrección administrativa el número de cuota y
+     * el orden cronológico pueden no coincidir.
+     */
+    const cuota = [...prestamo.cuotas].sort(
+      (a, b) =>
+        (a.fechaVencimientoProrroga ?? a.fechaVencimiento).getTime() -
+        (b.fechaVencimientoProrroga ?? b.fechaVencimiento).getTime(),
+    )[0];
     if (!cuota) throw new NotFoundException('Cuota no encontrada');
     if (cuota.estado === 'PAGADA') {
       throw new BadRequestException('La cuota ya fue pagada');
@@ -6569,15 +6581,63 @@ export class LoansService implements OnModuleInit {
           'La cuota ya fue pagada; no se puede reprogramar.',
         );
       }
+      /*
+       * La fecha que manda es la EFECTIVA: si la cuota tiene prórroga, el
+       * vencimiento visible es `fechaVencimientoProrroga` y escribir
+       * `fechaVencimiento` no movería nada en pantalla — la misma regla que
+       * `corregirFechaCuota`. La ExtensionPago que respalda la prórroga se
+       * actualiza con ella.
+       */
+      const mueveProrroga = Boolean(cuota.fechaVencimientoProrroga);
       const cuotaActualizada = await tx.cuota.update({
         where: { id: cuota.id },
         data: {
-          fechaVencimiento: nuevaFechaObj,
+          ...(mueveProrroga
+            ? { fechaVencimientoProrroga: nuevaFechaObj }
+            : { fechaVencimiento: nuevaFechaObj }),
           ...(cuotaBloqueada.estado === 'VENCIDA'
             ? { estado: 'PENDIENTE' }
             : {}),
         },
       });
+      if (mueveProrroga && cuota.extension) {
+        await tx.extensionPago.update({
+          where: { id: cuota.extension.id },
+          data: { nuevaFechaVencimiento: nuevaFechaObj },
+        });
+      }
+
+      /*
+       * `fechaFin` es el vencimiento general del crédito y sigue al máximo
+       * vencimiento efectivo de las cuotas (misma regla que
+       * `corregirFechaCuota`): mover la última cuota lo cambia y dejarlo
+       * viejo desalineaba el expediente.
+       */
+      const cuotasVencimientos = await tx.cuota.findMany({
+        where: { prestamoId: prestamo.id },
+        select: { fechaVencimiento: true, fechaVencimientoProrroga: true },
+      });
+      const fechaFinReprogramada = cuotasVencimientos.length
+        ? new Date(
+            Math.max(
+              ...cuotasVencimientos.map((c) =>
+                (c.fechaVencimientoProrroga ?? c.fechaVencimiento).getTime(),
+              ),
+            ),
+          )
+        : null;
+      if (
+        fechaFinReprogramada &&
+        fechaFinReprogramada.getTime() !== prestamo.fechaFin?.getTime()
+      ) {
+        await tx.prestamo.update({
+          where: { id: prestamo.id },
+          data: {
+            fechaFin: fechaFinReprogramada,
+            estadoSincronizacion: 'PENDIENTE',
+          },
+        });
+      }
 
       // La cuota pudo ser la única vencida del crédito: el estado del préstamo
       // y el riesgo del cliente se resincronizan aquí, no en la corrida de
@@ -6679,7 +6739,7 @@ export class LoansService implements OnModuleInit {
             frecuenciaPago: prestamo.frecuenciaPago,
             fechaGestionOriginal,
             fechaVencimientoOriginal: formatBogotaOffsetIso(
-              cuota.fechaVencimiento,
+              cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
             ),
             nuevaFecha: data.nuevaFecha,
             motivo: data.motivo,
@@ -6702,6 +6762,8 @@ export class LoansService implements OnModuleInit {
             cuota: {
               id: cuota.id,
               fechaVencimiento: cuota.fechaVencimiento.toISOString(),
+              fechaVencimientoProrroga:
+                cuota.fechaVencimientoProrroga?.toISOString() ?? null,
               estado: cuotaBloqueada.estado,
             },
             registroVisita: registroVisitaAnterior,
@@ -6710,6 +6772,8 @@ export class LoansService implements OnModuleInit {
             cuota: {
               id: cuotaActualizada.id,
               fechaVencimiento: cuotaActualizada.fechaVencimiento.toISOString(),
+              fechaVencimientoProrroga:
+                cuotaActualizada.fechaVencimientoProrroga?.toISOString() ?? null,
               estado: cuotaActualizada.estado,
             },
           },
@@ -6719,6 +6783,9 @@ export class LoansService implements OnModuleInit {
             prestamoId: prestamo.id,
             rutaIdOriginal,
             fechaVencimientoOriginal: cuota.fechaVencimiento.toISOString(),
+            fechaVencimientoProrrogaOriginal:
+              cuota.fechaVencimientoProrroga?.toISOString() ?? null,
+            movioProrroga: mueveProrroga,
             fechaVencimientoNueva: nuevaFechaObj.toISOString(),
             estadoOriginal: cuotaBloqueada.estado,
             fechaOperativaOriginal: fechaGestionOriginal,
