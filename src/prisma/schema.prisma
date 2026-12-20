@@ -445,10 +445,15 @@ model Cuota {
   fechaPago                DateTime?
   fechaVencimientoProrroga DateTime?
   extensionId              String?        @unique
+  /// Pago de oficina que creó esta cuota como «cuota adicional»: la deuda
+  /// nueva solo existe porque ese pago la autorizó, así que al reversarlo la
+  /// cuota se elimina con él (si nada más la tocó). NULL en cuotas del plan.
+  creadoPorPagoId          String?
   creadoEn                 DateTime       @default(now())
   actualizadoEn            DateTime       @updatedAt
   extension                ExtensionPago? @relation(fields: [extensionId], references: [id])
   prestamo                 Prestamo       @relation(fields: [prestamoId], references: [id])
+  creadoPorPago            Pago?          @relation("CuotasCreadasPorPago", fields: [creadoPorPagoId], references: [id], onDelete: SetNull)
   detallesPago             DetallePago[]
   ajustesOrigen            AjusteCuota[]  @relation("AjusteCuotaOrigen")
   ajustesDestino           AjusteCuota[]  @relation("AjusteCuotaDestino")
@@ -519,6 +524,7 @@ model Pago {
   archivos             Multimedia[]         @relation("MultimediaPago")
   recibo               Recibo?
   reversion            ReversionPago?
+  cuotasCreadas        Cuota[]              @relation("CuotasCreadasPorPago")
 
   @@index([numeroPago])
   @@index([clienteId])
