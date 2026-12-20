@@ -585,6 +585,7 @@ function construirPlanEditado(
   const { cuotas: cuotasCorregidas, excedentes } = correcciones.length
     ? aplicarCorreccionesCuotas(cuotas, correcciones)
     : { cuotas: cuotas as unknown as CuotaCorregida[], excedentes: [] as ExcedenteOrigen[] };
+  const idsProtegidos = new Set(correcciones.map(c => c.cuotaId));
   const deltaCapital = correcciones.length
     ? cuotasCorregidas.reduce((s, c) => s + c.montoCapital - c.antes.montoCapital, 0) : 0;
   const deltaInteres = correcciones.length
@@ -602,12 +603,55 @@ function construirPlanEditado(
       .map((c) => [c.cuotaId, c.montoPagado as number]),
   );
   const { ajustesPagado, deltaPagado } = calcularAjustesPagado(cuotasCorregidas, pagadoInput);
-  const montoEfectivo = correcciones.length ? Number(credito.monto) + deltaCapital : monto;
   const interesTotalEfectivo = correcciones.length ? Number(credito.interesTotal) + deltaInteres : interesTotal;
+  /*
+   * El precio del artículo es un dato fijo del bien: corregir el capital de
+   * las cuotas mueve la deuda (`montoEfectivo`) pero NO el precio pactado.
+   * Antes se le sumaba `deltaCapital` y cada corrección de cuota inflaba el
+   * valor del artículo (caso real: cartera histórica donde la cuota pactada
+   * se cargó entera en `montoCapital` y el precio se duplicó). El precio
+   * solo cambia cuando se edita explícitamente (`precioPactado`/`cuotaInicial`).
+   */
   const precioEfectivo = articulo && !e.editaPrecio && credito.precioVentaArticulo !== null
-    ? Number(credito.precioVentaArticulo) + deltaCapital
+    ? Number(credito.precioVentaArticulo)
     : precio;
-  const idsProtegidos = new Set(correcciones.map(c => c.cuotaId));
+  /*
+   * En artículos la deuda (`monto`) y el precio son datos del bien: las
+   * correcciones de cuota son solo calendario de pago y no los mueven.
+   * `monto` solo cambia cuando se editan explícitamente precio o inicial
+   * (precio − inicial). En EFECTIVO el capital sí es la suma de las cuotas.
+   */
+  const montoEfectivo = articulo
+    ? (e.editaCapital && precioEfectivo !== null
+        ? Math.max(0, precioEfectivo - inicial)
+        : Number(credito.monto))
+    : correcciones.length ? Number(credito.monto) + deltaCapital : monto;
+  /*
+   * Deuda restante del artículo para repartir entre las cuotas futuras:
+   * obligación del crédito (precio − inicial + interés) menos lo abonado,
+   * más la mora pendiente. Como el calendario puede divergir de la deuda,
+   * las cuotas nuevas cobran esto y no el remanente de la tabla.
+   */
+  const articuloDeuda = articulo && precioEfectivo !== null &&
+      credito.capitalPagado !== null && credito.interesPagado !== null
+    ? (() => {
+        const moraPendiente = cuotas.reduce((s, c) => s + Math.max(0,
+          Number(c.montoInteresMora ?? 0) - Number(c.pagos?.mora ?? 0)), 0);
+        const capitalPagado = Number(credito.capitalPagado) + (ajustesPagado?.capital ?? 0);
+        const interesPagado = Number(credito.interesPagado) + (ajustesPagado?.interes ?? 0);
+        const restante = Math.max(0, Math.round((
+          montoEfectivo + interesTotalEfectivo
+          - Number(credito.interesCondonado ?? 0)
+          - Number(credito.interesMoraPagado ?? 0)
+          - capitalPagado - interesPagado + moraPendiente
+        ) * 100) / 100);
+        return {
+          restante,
+          capital: Math.max(0, montoEfectivo - capitalPagado),
+          interes: Math.max(0, interesTotalEfectivo - Number(credito.interesCondonado ?? 0) - interesPagado),
+        };
+      })()
+    : undefined;
   let plan;
   if (soloProducto) {
     plan = { conservadas: cuotasCorregidas as PlanCuotasRestantes['conservadas'], futuras: [] as CuotaFuturaPlan[], saldo: Number(credito.saldoPendiente) };
@@ -621,12 +665,15 @@ function construirPlanEditado(
       excedentes.reduce((s, exc) => s + exc.monto, 0),
     condonado: Number(credito.interesCondonado),
   }, {
-    capital: montoEfectivo, interes: interesTotalEfectivo, frecuencia, cantidad: calculado.cantidad,
+    capital: correcciones.length ? Number(credito.monto) + deltaCapital : montoEfectivo,
+    interes: interesTotalEfectivo, frecuencia, cantidad: calculado.cantidad,
     cambiaFrecuencia: frecuencia !== credito.frecuenciaPago,
     primeraFutura: nuevaPrimera ?? (cambios.fechaInicio ? calculado.cuotas[0]?.fechaVencimiento : undefined),
   }, hoy, {
     idsProtegidos,
     permitirLiquidar: correcciones.length > 0,
+    articuloCalendario: articulo,
+    articuloDeuda,
   });
   }
   if (plan.conservadas.length && (cambios.fechaInicio !== undefined || cambios.fechaPrimerCobro)) {
@@ -636,7 +683,32 @@ function construirPlanEditado(
   const cierre = cerrarPlanConExcedente({
     credito, cambios, hoy, plan, excedentes, soloProducto, corrigeLiquidado: e.corrigeLiquidado,
   });
-  const { nuevas, excedenteResult, excedenteAplicado, remanenteTotal, saldoFinal, fechaPrimerCobro, estado } = cierre;
+  const { nuevas, excedenteResult, excedenteAplicado, remanenteTotal, fechaPrimerCobro } = cierre;
+  let { saldoFinal, estado } = cierre;
+  /*
+   * En artículos el saldo que debe el cliente lo manda el crédito, no las
+   * cuotas: obligación pactada (precio − inicial + interés − condonado −
+   * mora pagada) menos lo abonado (capital/interés/mora), más la mora
+   * pendiente. Las cuotas son el calendario de cobro; si su capital
+   * corregido supera lo financiado, la diferencia no es deuda del cliente.
+   * Aplica a toda edición del plan porque el calendario puede divergir de
+   * la deuda en cualquier momento.
+   */
+  if (articulo && precioEfectivo !== null &&
+      credito.capitalPagado !== null && credito.interesPagado !== null) {
+    const moraPendiente = nuevas.reduce((s, c) => s + Math.max(0,
+      Number(c.montoInteresMora ?? 0) - Number(c.pagos?.mora ?? 0)), 0);
+    const capitalPagado = Number(credito.capitalPagado) + (ajustesPagado?.capital ?? 0);
+    const interesPagado = Number(credito.interesPagado) + (ajustesPagado?.interes ?? 0);
+    saldoFinal = Math.max(0, Math.round((
+      montoEfectivo + interesTotalEfectivo
+      - Number(credito.interesCondonado ?? 0)
+      - Number(credito.interesMoraPagado ?? 0)
+      - capitalPagado - interesPagado + moraPendiente
+      - excedenteResult.interesCondonadoAdicional
+    ) * 100) / 100);
+    if (saldoFinal <= 0) estado = EstadoPrestamo.PAGADO;
+  }
   const { antes, despues, correccionesInfo, excedenteInfo } = construirInstantaneas({
     credito, cambios, entrada: e, frecuencia, inicial, precioAnterior,
     montoEfectivo, interesTotalEfectivo, precioEfectivo, saldoFinal, fechaPrimerCobro, estado,
@@ -795,21 +867,14 @@ async function resolverAjusteCorreccionContable(
     return { ajusteCorreccion: null, contabilizado };
   }
   if (e.articulo) {
-    if (plan.precioEfectivo === e.precioAnterior) return { ajusteCorreccion: null, contabilizado };
-    const venta = await tx.journalEntry.findFirst({
-      where: { referenceType: 'VENTA_ARTICULO', referenceId: id },
-      select: { id: true },
-    });
-    if (!venta) {
-      throw new BadRequestException('La corrección del capital de una venta de artículo contabilizada requiere un ajuste contable autorizado.');
-    }
-    return {
-      ajusteCorreccion: {
-        tipo: 'ARTICULO', diferenciaCapital: plan.deltaCapital,
-        precioAnterior: e.precioAnterior, precioNuevo: plan.precioEfectivo,
-      },
-      contabilizado,
-    };
+    /*
+     * En artículos la obligación de cuota es calendario de pago: corregir
+     * su capital no mueve la deuda del crédito (la manda el precio del
+     * artículo), así que no genera ajuste de cartera ni de venta. El único
+     * ajuste de artículo posible sería de precio, que no se combina con
+     * correcciones de cuota.
+     */
+    return { ajusteCorreccion: null, contabilizado };
   }
   if (plan.deltaCapital === 0) return { ajusteCorreccion: null, contabilizado };
   const desembolso = await tx.journalEntry.findFirst({

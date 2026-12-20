@@ -81,7 +81,7 @@ export function proyectarCuotasRestantes(
     cambiaFrecuencia: boolean; primeraFutura?: Date;
   },
   hoy: string,
-  opciones?: { idsProtegidos?: ReadonlySet<string>; permitirLiquidar?: boolean },
+  opciones?: { idsProtegidos?: ReadonlySet<string>; permitirLiquidar?: boolean; articuloCalendario?: boolean; articuloDeuda?: { restante: number; capital: number; interes: number } },
 ) {
   let ultimaProtegida = -1;
   let capitalAnterior = 0;
@@ -99,7 +99,13 @@ export function proyectarCuotasRestantes(
         getBogotaDayKey(efectivo(c)) <= hoy) ultimaProtegida = i;
   });
   const condonado = centavos(base.condonado);
-  if (capitalAnterior !== centavos(base.capital) || interesAnterior + condonado !== centavos(base.interes)) {
+  /*
+   * En artículos el capital/interés del calendario puede divergir de los
+   * totales del crédito (la deuda la mandan precio e inicial): la suma de
+   * las cuotas no tiene por qué conciliar con `base.capital`/`base.interes`.
+   */
+  if (!opciones?.articuloCalendario &&
+      (capitalAnterior !== centavos(base.capital) || interesAnterior + condonado !== centavos(base.interes))) {
     throw new BadRequestException('El plan no concilia con el capital o interés registrado. Revise los soportes antes de ajustar.');
   }
   const conservadas = cuotas.slice(0, ultimaProtegida + 1);
@@ -108,12 +114,38 @@ export function proyectarCuotasRestantes(
     throw new BadRequestException('El nuevo plan debe conservar las cuotas protegidas y no puede tener menos cuotas que ellas.');
   }
 
-  const capital = centavos(propuesta.capital) - conservadas.reduce((s, c) => s + centavos(c.montoCapital), 0);
-  const interes = centavos(propuesta.interes) - condonado - conservadas.reduce((s, c) => s + centavos(c.montoInteres), 0);
-  const saldo = centavos(base.saldo) + centavos(propuesta.capital) - capitalAnterior +
-    centavos(propuesta.interes) - condonado - interesAnterior;
-  if (![capital, interes, saldo].every(Number.isSafeInteger) || capital < 0 || interes < 0 ||
-      (cantidad === 0 && (capital !== 0 || interes !== 0)) ||
+  let capital: number;
+  let interes: number;
+  let saldo: number;
+  if (opciones?.articuloCalendario && opciones.articuloDeuda) {
+    /*
+     * Las cuotas futuras de un artículo cobran la deuda que queda por
+     * pagar — no el remanente del calendario, que puede divergir del
+     * crédito. `pendienteCons` es lo que ya cubren las cuotas protegidas;
+     * el resto se reparte entre las nuevas proporcional a la deuda.
+     */
+    const pendienteCons = conservadas.reduce((s, c) => s + Math.max(0,
+      centavos(c.monto) - centavos(c.montoPagado)), 0);
+    const aDistribuir = Math.max(0, centavos(opciones.articuloDeuda.restante) - pendienteCons);
+    const capRest = centavos(opciones.articuloDeuda.capital);
+    const intRest = centavos(opciones.articuloDeuda.interes);
+    const totalRest = capRest + intRest;
+    capital = totalRest > 0 ? Math.round(aDistribuir * capRest / totalRest) : aDistribuir;
+    interes = aDistribuir - capital;
+    saldo = centavos(base.saldo);
+  } else {
+    capital = centavos(propuesta.capital) - conservadas.reduce((s, c) => s + centavos(c.montoCapital), 0);
+    interes = centavos(propuesta.interes) - condonado - conservadas.reduce((s, c) => s + centavos(c.montoInteres), 0);
+    saldo = centavos(base.saldo) + centavos(propuesta.capital) - capitalAnterior +
+      centavos(propuesta.interes) - condonado - interesAnterior;
+  }
+  /*
+   * En créditos de artículo la deuda restante ya se calculó contra el
+   * crédito, así que las mismas protecciones aplican: ni capital/interés
+   * negativos ni deuda sin cuotas que la cobre.
+   */
+  const planImposible = capital < 0 || interes < 0 || (cantidad === 0 && (capital !== 0 || interes !== 0));
+  if (![capital, interes, saldo].every(Number.isSafeInteger) || planImposible ||
       (saldo <= 0 && !opciones?.permitirLiquidar)) {
     throw new BadRequestException('La propuesta reduce el importe por debajo de lo protegido o requiere liquidar el crédito.');
   }
