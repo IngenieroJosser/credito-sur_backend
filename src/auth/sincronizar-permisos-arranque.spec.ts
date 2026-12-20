@@ -1,5 +1,8 @@
 import { SincronizarPermisosArranque } from './sincronizar-permisos-arranque';
-import { CATALOGO_PERMISOS } from '../prisma/catalogo-permisos';
+import {
+  CATALOGO_PERMISOS,
+  PERMISOS_POR_ROL_DEFECTO,
+} from '../prisma/catalogo-permisos';
 
 /*
  * La sincronización de arranque es ADITIVA a propósito: en producción los
@@ -18,6 +21,9 @@ const hacerPrisma = () => ({
     upsert: jest.fn().mockImplementation(({ where }) =>
       Promise.resolve({ id: `rol-${where.nombre}`, nombre: where.nombre }),
     ),
+    // Sin roles en la comprobación previa: la base se considera incompleta
+    // y la sincronización corre.
+    findMany: jest.fn().mockResolvedValue([]),
   },
   rolPermiso: {
     findMany: jest.fn().mockResolvedValue([]),
@@ -77,5 +83,22 @@ describe('SincronizarPermisosArranque', () => {
       (c) => c[0].data.length === CATALOGO_PERMISOS.length,
     );
     expect(llamadaSuper).toBeDefined();
+  });
+
+  it('con el catálogo ya completo y los roles llenos no escribe nada', async () => {
+    const prisma = hacerPrisma();
+    // Todos los permisos del catálogo existen y cada rol tiene los suyos.
+    prisma.rol.findMany.mockResolvedValue(
+      Object.keys(PERMISOS_POR_ROL_DEFECTO).map((nombre) => ({
+        nombre,
+        permisos: CATALOGO_PERMISOS.map((p) => ({ permiso: { accion: p.accion } })),
+      })),
+    );
+
+    await ejecutar(new SincronizarPermisosArranque(prisma as never));
+
+    expect(prisma.permiso.upsert).not.toHaveBeenCalled();
+    expect(prisma.rolPermiso.createMany).not.toHaveBeenCalled();
+    expect(prisma.asignacionRolUsuario.upsert).not.toHaveBeenCalled();
   });
 });

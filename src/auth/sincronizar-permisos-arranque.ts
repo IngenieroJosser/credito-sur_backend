@@ -48,6 +48,40 @@ export class SincronizarPermisosArranque implements OnApplicationBootstrap {
   }
 
   private async ejecutar(): Promise<void> {
+    /*
+     * Verificación primero: si el catálogo ya está completo y cada rol de
+     * sistema ya tiene sus permisos, no se escribe NADA. Así la
+     * sincronización «corre una sola vez» en la práctica —los arranques
+     * siguientes solo leen— pero sigue siendo autosanable: una base nueva
+     * (despliegue desde cero) o un catálogo que crezca en el código vuelve a
+     * detectarse incompleto y se completa solo. Un marcador permanente no
+     * serviría: en una base nueva no existiría, y si el catálogo creciera
+     * quedaría obsoleto.
+     */
+    const yaEstan = await this.prisma.permiso.findMany({
+      select: { accion: true },
+    });
+    const accionesEnDb = new Set(yaEstan.map((p) => p.accion));
+    const catalogoCompleto = CATALOGO_PERMISOS.every((p) =>
+      accionesEnDb.has(p.accion),
+    );
+
+    if (catalogoCompleto) {
+      const roles = await this.prisma.rol.findMany({
+        where: { nombre: { in: Object.keys(PERMISOS_POR_ROL_DEFECTO) } },
+        include: { permisos: { select: { permiso: { select: { accion: true } } } } },
+      });
+      const completo = roles.every((rol) => {
+        const deseadas = PERMISOS_POR_ROL_DEFECTO[rol.nombre] ?? [];
+        const tiene = new Set(rol.permisos.map((rp) => rp.permiso.accion));
+        return deseadas.every((a) => a === 'all' || tiene.has(a));
+      });
+      if (completo && roles.length === Object.keys(PERMISOS_POR_ROL_DEFECTO).length) {
+        this.logger.log('Permisos ya sincronizados: nada que hacer.');
+        return;
+      }
+    }
+
     // 1. Permisos del catálogo: upsert por (modulo, accion), igual que el seed.
     for (const p of CATALOGO_PERMISOS) {
       await this.prisma.permiso.upsert({
