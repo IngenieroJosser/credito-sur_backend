@@ -626,6 +626,32 @@ function construirPlanEditado(
         ? Math.max(0, precioEfectivo - inicial)
         : Number(credito.monto))
     : correcciones.length ? Number(credito.monto) + deltaCapital : monto;
+  /*
+   * Deuda restante del artículo para repartir entre las cuotas futuras:
+   * obligación del crédito (precio − inicial + interés) menos lo abonado,
+   * más la mora pendiente. Como el calendario puede divergir de la deuda,
+   * las cuotas nuevas cobran esto y no el remanente de la tabla.
+   */
+  const articuloDeuda = articulo && precioEfectivo !== null &&
+      credito.capitalPagado !== null && credito.interesPagado !== null
+    ? (() => {
+        const moraPendiente = cuotas.reduce((s, c) => s + Math.max(0,
+          Number(c.montoInteresMora ?? 0) - Number(c.pagos?.mora ?? 0)), 0);
+        const capitalPagado = Number(credito.capitalPagado) + (ajustesPagado?.capital ?? 0);
+        const interesPagado = Number(credito.interesPagado) + (ajustesPagado?.interes ?? 0);
+        const restante = Math.max(0, Math.round((
+          montoEfectivo + interesTotalEfectivo
+          - Number(credito.interesCondonado ?? 0)
+          - Number(credito.interesMoraPagado ?? 0)
+          - capitalPagado - interesPagado + moraPendiente
+        ) * 100) / 100);
+        return {
+          restante,
+          capital: Math.max(0, montoEfectivo - capitalPagado),
+          interes: Math.max(0, interesTotalEfectivo - Number(credito.interesCondonado ?? 0) - interesPagado),
+        };
+      })()
+    : undefined;
   let plan;
   if (soloProducto) {
     plan = { conservadas: cuotasCorregidas as PlanCuotasRestantes['conservadas'], futuras: [] as CuotaFuturaPlan[], saldo: Number(credito.saldoPendiente) };
@@ -647,6 +673,7 @@ function construirPlanEditado(
     idsProtegidos,
     permitirLiquidar: correcciones.length > 0,
     articuloCalendario: articulo,
+    articuloDeuda,
   });
   }
   if (plan.conservadas.length && (cambios.fechaInicio !== undefined || cambios.fechaPrimerCobro)) {
@@ -659,14 +686,15 @@ function construirPlanEditado(
   const { nuevas, excedenteResult, excedenteAplicado, remanenteTotal, fechaPrimerCobro } = cierre;
   let { saldoFinal, estado } = cierre;
   /*
-   * En artículos el saldo que debe el cliente también lo manda el bien:
-   * obligación del artículo (precio + interés) menos lo abonado (inicial +
-   * capital/interés pagados), más la mora pendiente. Las cuotas son el
-   * calendario de cobro; si su capital corregido supera lo financiado, la
-   * diferencia no es deuda del cliente. Equivale al saldo de cartera en un
-   * crédito bien formado.
+   * En artículos el saldo que debe el cliente lo manda el crédito, no las
+   * cuotas: obligación pactada (precio − inicial + interés − condonado −
+   * mora pagada) menos lo abonado (capital/interés/mora), más la mora
+   * pendiente. Las cuotas son el calendario de cobro; si su capital
+   * corregido supera lo financiado, la diferencia no es deuda del cliente.
+   * Aplica a toda edición del plan porque el calendario puede divergir de
+   * la deuda en cualquier momento.
    */
-  if (articulo && precioEfectivo !== null && (correcciones.length > 0 || e.editaCapital) &&
+  if (articulo && precioEfectivo !== null &&
       credito.capitalPagado !== null && credito.interesPagado !== null) {
     const moraPendiente = nuevas.reduce((s, c) => s + Math.max(0,
       Number(c.montoInteresMora ?? 0) - Number(c.pagos?.mora ?? 0)), 0);
@@ -674,7 +702,10 @@ function construirPlanEditado(
     const interesPagado = Number(credito.interesPagado) + (ajustesPagado?.interes ?? 0);
     saldoFinal = Math.max(0, Math.round((
       montoEfectivo + interesTotalEfectivo
+      - Number(credito.interesCondonado ?? 0)
+      - Number(credito.interesMoraPagado ?? 0)
       - capitalPagado - interesPagado + moraPendiente
+      - excedenteResult.interesCondonadoAdicional
     ) * 100) / 100);
     if (saldoFinal <= 0) estado = EstadoPrestamo.PAGADO;
   }

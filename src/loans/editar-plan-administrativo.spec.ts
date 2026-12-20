@@ -233,6 +233,42 @@ describe('editarPlanAdministrativo', () => {
     expect(sim.ajusteCorreccion).toBeNull();
   });
 
+  it('en un artículo con calendario divergente de la deuda una edición posterior no se bloquea', async () => {
+    // Caso Judith: monto $1M pero las cuotas suman $1.36M de capital. Antes la
+    // validación "Σ cuotas == monto" bloqueaba CUALQUIER edición siguiente.
+    const creditoDivergente = {
+      ...creditoContabilizado,
+      tipoPrestamo: 'ARTICULO',
+      monto: 1_000_000,
+      cuotaInicial: 240_000,
+      precioVentaArticulo: 1_240_000, // precio − inicial = 1M = monto
+      costoArticulo: 900_000,
+      interesTotal: 0,
+      saldoPendiente: 660_000,
+      capitalPagado: 340_000,
+      interesPagado: 0,
+      numeroPrestamo: 'ART-JUD',
+      cuotas: [
+        { ...cuota(1, '2028-01-10'), monto: 340_000, montoCapital: 340_000, montoInteres: 0,
+          estado: 'PAGADA' as const, montoPagado: 340_000, fechaPago: dia('2028-01-10') },
+        ...[2, 3, 4].map((n) => ({
+          ...cuota(n, `2028-0${n}-10`), monto: 340_000, montoCapital: 340_000, montoInteres: 0,
+        })),
+      ],
+    };
+    const { prisma, tx } = prismaDePrueba();
+    tx.prestamo.findFirst.mockResolvedValue(creditoDivergente);
+    const sim = await editarPlanAdministrativo(prisma, 'prestamo-1',
+      { version: 3, fechaSiguienteCuota: '2029-01-10' }, admin, calcular,
+      { confirmar: undefined, ledger, generarNumero: undefined });
+    // La cuota 1 está protegida (pagada); las 3 futuras reparten la deuda
+    // restante ($660k), no el remanente del calendario ($1.02M).
+    expect(sim.saldoPendiente).toBe(660_000);
+    const capitalPlan = (sim.cuotas ?? []).reduce(
+      (s: number, c: { montoCapital?: number }) => s + Number(c.montoCapital ?? 0), 0);
+    expect(capitalPlan).toBe(1_000_000);
+  });
+
   it('una edición de calendario en artículo no reescribe monto ni saldo', async () => {
     const creditoDivergente = {
       ...creditoContabilizado,
