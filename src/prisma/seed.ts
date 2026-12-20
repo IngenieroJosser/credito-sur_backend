@@ -4,6 +4,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import * as argon2 from 'argon2';
 import { sembrarCatalogoContable } from './catalogo-contable';
+import { CATALOGO_PERMISOS, PERMISOS_POR_ROL_DEFECTO } from './catalogo-permisos';
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -222,323 +223,7 @@ async function main() {
 }
 
 export async function seedRolesYPermisos() {
-  // 1. Definir Permisos alineados con el Frontend (permisosPorRol)
-  // La 'accion' debe coincidir con el ID del módulo en el frontend
-  const permisos = [
-    // General
-    {
-      modulo: 'General',
-      accion: 'dashboard',
-      nombre: 'Dashboard',
-      descripcion: 'Panel Principal',
-      icono: 'LayoutDashboard',
-      ruta: '/admin',
-      orden: 0,
-      esNavegable: true,
-    },
-
-    // Operaciones
-    {
-      modulo: 'Operaciones',
-      accion: 'gestion-creditos',
-      nombre: 'Cr\u00e9ditos',
-      descripcion: 'Gesti\u00f3n de cr\u00e9ditos',
-      icono: 'CreditCard',
-      ruta: '/admin/creditos',
-      orden: 10,
-      esNavegable: true,
-    },
-    {
-      modulo: 'Operaciones',
-      accion: 'rutas',
-      nombre: 'Rutas',
-      descripcion: 'Gesti\u00f3n de rutas',
-      icono: 'Route',
-      ruta: '/admin/rutas',
-      orden: 11,
-      esNavegable: true,
-    },
-
-    // Gesti\u00f3n Clientes
-    {
-      modulo: 'Gesti\u00f3n Clientes',
-      accion: 'clientes',
-      nombre: 'Clientes',
-      descripcion: 'Directorio de clientes',
-      icono: 'Users',
-      ruta: '/admin/clientes',
-      orden: 20,
-      esNavegable: true,
-    },
-    {
-      modulo: 'Gesti\u00f3n Clientes',
-      accion: 'cuentas-mora',
-      nombre: 'Cuentas en mora',
-      descripcion: 'Gesti\u00f3n de mora',
-      icono: 'AlertCircle',
-      ruta: '/cuentas-mora',
-      orden: 21,
-      esNavegable: true,
-    },
-    {
-      modulo: 'Gesti\u00f3n Clientes',
-      accion: 'cuentas-vencidas',
-      nombre: 'Cuentas vencidas',
-      descripcion: 'Cartera castigada',
-      icono: 'FileX2',
-      ruta: '/cuentas-vencidas',
-      orden: 22,
-      esNavegable: true,
-    },
-    {
-      modulo: 'Gesti\u00f3n Clientes',
-      accion: 'archivados',
-      nombre: 'Archivados',
-      descripcion: 'Hist\u00f3ricos',
-      icono: 'Archive',
-      ruta: '/admin/archivados',
-      orden: 23,
-      esNavegable: true,
-    },
-
-    // Finanzas
-    {
-      modulo: 'Finanzas',
-      accion: 'contable',
-      nombre: 'Movimientos',
-      descripcion: 'Contabilidad',
-      icono: 'Calculator',
-      ruta: '/contable',
-      orden: 30,
-      esNavegable: true,
-    },
-    {
-      modulo: 'Finanzas',
-      accion: 'arqueo',
-      nombre: 'Arqueo de Caja',
-      descripcion: 'Cierre de caja',
-      icono: 'Landmark',
-      ruta: '/contable/cierre-caja',
-      orden: 31,
-      esNavegable: true,
-    },
-    {
-      modulo: 'Finanzas',
-      accion: 'articulos',
-      nombre: 'Art\u00edculos (Inventario)',
-      descripcion: 'Inventario',
-      icono: 'Package',
-      ruta: '/articulos',
-      orden: 32,
-      esNavegable: true,
-    },
-    {
-      modulo: 'Finanzas',
-      accion: 'reportes-financieros',
-      nombre: 'Reportes Financieros',
-      descripcion: 'Balances',
-      icono: 'BarChart3',
-      ruta: '/reportes/financieros',
-      orden: 33,
-      esNavegable: true,
-    },
-    {
-      modulo: 'Finanzas',
-      accion: 'pagos-historial',
-      nombre: 'Historial de Pagos y Gastos',
-      descripcion: 'Cobranza, pagos y gastos registrados',
-      icono: 'Banknote',
-      ruta: '/pagos/historial',
-      orden: 34,
-      esNavegable: true,
-    },
-
-    // Administraci\u00f3n
-    {
-      modulo: 'Administraci\u00f3n',
-      accion: 'usuarios',
-      nombre: 'Usuarios',
-      descripcion: 'Gesti\u00f3n de usuarios',
-      icono: 'User',
-      ruta: '/admin/users',
-      orden: 40,
-      esNavegable: true,
-    },
-    {
-      modulo: 'Administraci\u00f3n',
-      accion: 'auditoria',
-      nombre: 'Auditor\u00eda',
-      descripcion: 'Logs del sistema',
-      icono: 'FileText',
-      ruta: '/admin/auditoria',
-      orden: 41,
-      esNavegable: true,
-    },
-
-    // Sistema
-    {
-      modulo: 'Sistema',
-      accion: 'configuracion',
-      nombre: 'Configuraci\u00f3n',
-      descripcion: 'Ajustes globales',
-      icono: 'Settings',
-      ruta: '/admin/sistema/configuracion',
-      orden: 50,
-      esNavegable: true,
-    },
-    {
-      modulo: 'Sistema',
-      accion: 'sincronizacion',
-      nombre: 'Sincronizaci\u00f3n',
-      descripcion: 'Estado de sync',
-      icono: 'RefreshCw',
-      ruta: '/admin/sistema/sincronizacion',
-      orden: 51,
-      esNavegable: true,
-    },
-    {
-      modulo: 'Sistema',
-      accion: 'backups',
-      nombre: 'Backups',
-      descripcion: 'Copias de seguridad',
-      icono: 'HardDrive',
-      ruta: '/admin/sistema/backups',
-      orden: 52,
-      esNavegable: true,
-    },
-    {
-      modulo: 'Sistema',
-      accion: 'importaciones',
-      nombre: 'Importaciones',
-      descripcion: 'Carga masiva de clientes, créditos e inventario',
-      icono: 'Upload',
-      ruta: '/admin/sistema/importaciones',
-      orden: 53,
-      esNavegable: true,
-    },
-
-    // Reportes
-    {
-      modulo: 'Reportes',
-      accion: 'reportes-operativos',
-      nombre: 'Reportes Operativos',
-      descripcion: 'M\u00e9tricas',
-      icono: 'ClipboardList',
-      ruta: '/admin/reportes/operativos',
-      orden: 60,
-      esNavegable: true,
-    },
-
-    // Cobranza (App/Frontend specific)
-    {
-      modulo: 'Cobranza',
-      accion: 'prestamos-dinero',
-      nombre: 'Solicitar Cr\u00e9dito',
-      descripcion: 'Solicitudes',
-      icono: 'CreditCard',
-      ruta: '/cobranzas/prestamos/nuevo',
-      orden: 70,
-      esNavegable: true,
-    },
-    {
-      modulo: 'Cobranza',
-      accion: 'notificaciones',
-      nombre: 'Notificaciones',
-      descripcion: 'Alertas',
-      icono: 'Bell',
-      ruta: '/cobranzas/notificaciones',
-      orden: 71,
-      esNavegable: true,
-    },
-
-    // Cr\u00e9ditos Art\u00edculos
-    {
-      modulo: 'Supervisi\u00f3n',
-      accion: 'creditos-articulos',
-      nombre: 'Cr\u00e9ditos Art\u00edculos',
-      descripcion: 'Cr\u00e9ditos de art\u00edculos',
-      icono: 'ShoppingBag',
-      ruta: '/creditos-articulos',
-      orden: 15,
-      esNavegable: true,
-    },
-
-    // Solicitudes
-    {
-      modulo: 'Cobranza',
-      accion: 'solicitudes',
-      nombre: 'Solicitudes',
-      descripcion: 'Solicitudes pendientes',
-      icono: 'ClipboardList',
-      ruta: '/cobranzas/solicitudes',
-      orden: 72,
-      esNavegable: true,
-    },
-
-    // ── Permisos granulares (verificados por ProtectedPage en el frontend) ──
-    // Estos NO son navegables (no generan ítems de sidebar) pero son
-    // requeridos por <ProtectedPage permiso="..."> para acceso a páginas.
-    {
-      modulo: 'Contable',
-      accion: 'CONTABLE_VIEW',
-      nombre: 'Ver Módulo Contable',
-      descripcion: 'Permite acceder al módulo contable y financiero.',
-      icono: 'Calculator',
-      ruta: '/contable',
-      orden: 30,
-      esNavegable: false,
-    },
-    {
-      modulo: 'CuentasVencidas',
-      accion: 'CUENTAS_VENCIDAS_VIEW',
-      nombre: 'Ver Cuentas Vencidas',
-      descripcion: 'Permite acceder al módulo de cuentas vencidas.',
-      icono: 'FileX2',
-      ruta: '/cuentas-vencidas',
-      orden: 22,
-      esNavegable: false,
-    },
-    {
-      modulo: 'Articulos',
-      accion: 'ARTICULOS_VIEW',
-      nombre: 'Ver Artículos',
-      descripcion: 'Permite acceder al catálogo de artículos e inventario.',
-      icono: 'Package',
-      ruta: '/articulos',
-      orden: 32,
-      esNavegable: false,
-    },
-    {
-      modulo: 'Reportes',
-      accion: 'REPORTES_FINANCIEROS_VIEW',
-      nombre: 'Ver Reportes Financieros',
-      descripcion: 'Permite acceder a reportes financieros.',
-      icono: 'BarChart3',
-      ruta: '/reportes/financieros',
-      orden: 33,
-      esNavegable: false,
-    },
-    {
-      modulo: 'CreditosArticulos',
-      accion: 'CREDITOS_ARTICULOS_VIEW',
-      nombre: 'Ver Créditos de Artículos',
-      descripcion: 'Permite acceder al módulo de créditos de artículos.',
-      icono: 'ShoppingBag',
-      ruta: '/creditos-articulos',
-      orden: 15,
-      esNavegable: false,
-    },
-    {
-      modulo: 'Auditoria',
-      accion: 'AUDIT_VIEW',
-      nombre: 'Ver Auditoría',
-      descripcion: 'Permite acceder al módulo de auditoría.',
-      icono: 'FileText',
-      ruta: '/admin/auditoria',
-      orden: 41,
-      esNavegable: false,
-    },
-  ];
+  const permisos = CATALOGO_PERMISOS;
 
   // Upsert Permisos
   for (const p of permisos) {
@@ -557,123 +242,49 @@ export async function seedRolesYPermisos() {
       descripcion: 'Control total del sistema',
       esSistema: true,
       rutaDefault: '/admin',
-      permisos: ['all'],
+      
     },
     {
       nombre: 'ADMIN',
       descripcion: 'Administrador General',
       esSistema: true,
       rutaDefault: '/admin',
-      permisos: [
-        'dashboard',
-        'gestion-creditos',
-        'rutas',
-        'clientes',
-        'cuentas-mora',
-        'cuentas-vencidas',
-        'archivados',
-        'contable',
-        'arqueo',
-        'articulos',
-        'reportes-financieros',
-        'pagos-historial',
-        'auditoria',
-        'reportes-operativos',
-        // 'importaciones' NO va por defecto: ADMIN no debe tener todos los
-        // módulos. El superadmin se lo concede desde la matriz de permisos.
-        // Granulares (ProtectedPage)
-        'CONTABLE_VIEW',
-        'CUENTAS_VENCIDAS_VIEW',
-        'ARTICULOS_VIEW',
-        'REPORTES_FINANCIEROS_VIEW',
-        'AUDIT_VIEW',
-      ],
+      
     },
     {
       nombre: 'COORDINADOR',
       descripcion: 'Gesti\u00f3n operativa',
       esSistema: true,
       rutaDefault: '/coordinador',
-      permisos: [
-        'dashboard',
-        'gestion-creditos',
-        'rutas',
-        'clientes',
-        'cuentas-mora',
-        'cuentas-vencidas',
-        'archivados',
-        'articulos',
-        'pagos-historial',
-        'reportes-operativos',
-        // Granulares (ProtectedPage)
-        'CUENTAS_VENCIDAS_VIEW',
-        'ARTICULOS_VIEW',
-      ],
+      
     },
     {
       nombre: 'SUPERVISOR',
       descripcion: 'Supervisi\u00f3n de campo',
       esSistema: true,
       rutaDefault: '/supervisor',
-      permisos: [
-        'dashboard',
-        'rutas',
-        'clientes',
-        'cuentas-mora',
-        'creditos-articulos',
-        'reportes-operativos',
-        // Granulares (ProtectedPage)
-        'CREDITOS_ARTICULOS_VIEW',
-      ],
+      
     },
     {
       nombre: 'COBRADOR',
       descripcion: 'Operaciones de campo',
       esSistema: true,
       rutaDefault: '/cobranzas',
-      permisos: [
-        'dashboard',
-        'clientes',
-        'prestamos-dinero',
-        'notificaciones',
-        'solicitudes',
-      ],
+      
     },
     {
       nombre: 'CONTADOR',
       descripcion: 'Gesti\u00f3n financiera',
       esSistema: true,
       rutaDefault: '/contable',
-      permisos: [
-        'dashboard',
-        'cuentas-mora',
-        'cuentas-vencidas',
-        'contable',
-        'arqueo',
-        'articulos',
-        'reportes-financieros',
-        'pagos-historial',
-        // Granulares (ProtectedPage)
-        'CONTABLE_VIEW',
-        'CUENTAS_VENCIDAS_VIEW',
-        'ARTICULOS_VIEW',
-        'REPORTES_FINANCIEROS_VIEW',
-      ],
+      
     },
     {
       nombre: 'PUNTO_DE_VENTA',
       descripcion: 'Ventas de artículos (crédito y contado)',
       esSistema: true,
       rutaDefault: '/punto-de-venta',
-      permisos: [
-        'dashboard',
-        'creditos-articulos',
-        'articulos',
-        'clientes',
-        // Granulares (ProtectedPage)
-        'CREDITOS_ARTICULOS_VIEW',
-        'ARTICULOS_VIEW',
-      ],
+      
     },
   ];
 
@@ -696,12 +307,13 @@ export async function seedRolesYPermisos() {
       },
     });
 
+    const accionesRol = PERMISOS_POR_ROL_DEFECTO[r.nombre] ?? [];
     let permisosIds: string[] = [];
-    if (r.permisos.includes('all')) {
+    if (accionesRol.includes('all')) {
       permisosIds = allPermisos.map((p) => p.id);
     } else {
       permisosIds = allPermisos
-        .filter((p) => r.permisos.includes(p.accion))
+        .filter((p) => accionesRol.includes(p.accion))
         .map((p) => p.id);
     }
 
