@@ -4859,33 +4859,91 @@ describe('La reprogramacion del modal deja el rastro para revertir', () => {
     );
   });
 
-  it('rechaza reprogramar una cuota a una fecha anterior a su vencimiento', async () => {
-    const { prisma } = hacerPrisma();
-    // La cuota vence en 10 días pero se pide moverla a 3: eso la anticiparía
-    // y la colaría delante de las demás. Reprogramar es posponer.
+  it('sin cuotaId reprograma la última pendiente con abonos, no la primera', async () => {
+    const { tx, prisma } = hacerPrisma();
+    // Cartera histórica: todas las cuotas tienen abonos parciales. La vigente
+    // de cobro es la última con abonos — reprogramar la 1 no le sirve al que
+    // ya va en la 19.
     prisma.prestamo.findUnique.mockResolvedValue({
       id: 'prestamo-1',
       clienteId: 'cliente-1',
-      frecuenciaPago: 'SEMANAL',
+      frecuenciaPago: 'QUINCENAL',
       cliente: { id: 'cliente-1', nombres: 'Ana', apellidos: 'Rojas' },
       cuotas: [
         {
           id: 'cuota-1',
-          numeroCuota: 3,
+          numeroCuota: 1,
+          estado: 'PARCIAL',
+          montoPagado: 20000,
+          fechaPago: FECHA_ORIGINAL,
+          fechaVencimiento: FECHA_ORIGINAL,
+        },
+        {
+          id: 'cuota-2',
+          numeroCuota: 2,
           estado: 'PENDIENTE',
-          fechaVencimiento: new Date(`${diaBogotaMas(10)}T12:00:00.000-05:00`),
+          montoPagado: 0,
+          fechaPago: null,
+          fechaVencimiento: new Date('2026-10-01T12:00:00.000-05:00'),
+        },
+        {
+          id: 'cuota-3',
+          numeroCuota: 3,
+          estado: 'PARCIAL',
+          montoPagado: 5000,
+          fechaPago: FECHA_ORIGINAL,
+          fechaVencimiento: new Date('2026-11-01T12:00:00.000-05:00'),
         },
       ],
     });
 
-    await expect(
-      makeService(prisma).solicitarReprogramacion({
-        prestamoId: 'prestamo-1',
-        cuotaId: 'cuota-1',
-        nuevaFecha: diaBogotaMas(3),
-        motivo: 'El cliente no puede hoy',
-        solicitadoPorId: 'cobrador-1',
-      }),
-    ).rejects.toThrow(/anterior al vencimiento actual/);
+    await makeService(prisma).solicitarReprogramacion({
+      prestamoId: 'prestamo-1',
+      nuevaFecha: diaBogotaMas(3),
+      motivo: 'El cliente no puede hoy',
+      solicitadoPorId: 'cobrador-1',
+    });
+
+    const actualizacion = tx.cuota.update.mock.calls[0][0];
+    expect(actualizacion?.where?.id).toBe('cuota-3');
+  });
+
+  it('sin cuotaId ni abonos reprograma la pendiente de vencimiento más temprano', async () => {
+    const { tx, prisma } = hacerPrisma();
+    prisma.prestamo.findUnique.mockResolvedValue({
+      id: 'prestamo-1',
+      clienteId: 'cliente-1',
+      frecuenciaPago: 'QUINCENAL',
+      cliente: { id: 'cliente-1', nombres: 'Ana', apellidos: 'Rojas' },
+      cuotas: [
+        {
+          id: 'cuota-1',
+          numeroCuota: 2,
+          estado: 'PENDIENTE',
+          montoPagado: 0,
+          fechaPago: null,
+          fechaVencimiento: new Date('2026-11-01T12:00:00.000-05:00'),
+        },
+        {
+          id: 'cuota-2',
+          numeroCuota: 1,
+          estado: 'PENDIENTE',
+          montoPagado: 0,
+          fechaPago: null,
+          fechaVencimiento: new Date('2026-10-01T12:00:00.000-05:00'),
+        },
+      ],
+    });
+
+    await makeService(prisma).solicitarReprogramacion({
+      prestamoId: 'prestamo-1',
+      nuevaFecha: diaBogotaMas(3),
+      motivo: 'El cliente no puede hoy',
+      solicitadoPorId: 'cobrador-1',
+    });
+
+    // El número no manda: manda el vencimiento efectivo más temprano.
+    const actualizacion = tx.cuota.update.mock.calls[0][0];
+    expect(actualizacion?.where?.id).toBe('cuota-2');
   });
 });
