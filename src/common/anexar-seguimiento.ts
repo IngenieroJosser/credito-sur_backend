@@ -1,4 +1,4 @@
-import { getBogotaDayKey } from '../utils/date-utils'
+import { getBogotaDayKeyWithTime } from '../utils/date-utils'
 
 /**
  * Seguimiento del crédito como comentarios.
@@ -67,13 +67,13 @@ async function resolverAutor(
   return 'Sistema'
 }
 
-/** La línea tal como la desglosa el frontend: `[AAAA-MM-DD · Autor] texto`. */
+/** La línea tal como la desglosa el frontend: `[AAAA-MM-DD HH:mm · Autor] texto`. */
 export function lineaDeSeguimiento(
   autor: string,
   accion: string,
   detalle?: string | null,
 ): string {
-  const fecha = getBogotaDayKey(new Date())
+  const fecha = getBogotaDayKeyWithTime(new Date())
   const cola = detalle?.trim() ? `: ${detalle.trim()}` : ''
   return `[${fecha} · ${autor}] ${accion}${cola}`
 }

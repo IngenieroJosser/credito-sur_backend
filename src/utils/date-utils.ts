@@ -178,6 +178,23 @@ export function getBogotaDayKey(date: Date = new Date()): string {
   return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
+/**
+ * Día y hora de Bogotá como `YYYY-MM-DD HH:mm`.
+ *
+ * Para los sellos de seguimiento (`[fecha · autor] texto` en `Prestamo.notas`):
+ * dos operaciones el mismo día se distinguían solo por el orden en que se
+ * leyeron, y el operador no podía saber a qué hora se hizo cada una. La llave
+ * ISO primero para que `Date.parse` la siga ordenando; la hora en 24 h para
+ * que no haya ambigüedad entre la mañana y la tarde.
+ */
+export function getBogotaDayKeyWithTime(date: Date = new Date()): string {
+  const parts = getBogotaPartsIntl(date);
+  if (!parts) return '';
+  // Con hour12:false algunas versiones de ICU devuelven «24» para la medianoche.
+  const hour = parts.hour === '24' ? '00' : parts.hour;
+  return `${parts.year}-${parts.month}-${parts.day} ${hour}:${parts.minute}`;
+}
+
 export function parseBogotaDayKey(
   key: string,
 ): { year: number; month: number; day: number } | null {
