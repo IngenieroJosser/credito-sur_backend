@@ -7,6 +7,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { jwtConstants, JWT_SESSION_TTL } from './constants';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { AuditModule } from '../audit/audit.module';
+import { SincronizarPermisosArranque } from './sincronizar-permisos-arranque';
 
 @Module({
   imports: [
@@ -23,7 +24,7 @@ import { AuditModule } from '../audit/audit.module';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy],
+  providers: [AuthService, JwtStrategy, SincronizarPermisosArranque],
   exports: [AuthService],
 })
 export class AuthModule {}
