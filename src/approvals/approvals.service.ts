@@ -1510,6 +1510,7 @@ export class ApprovalsService {
           id: true,
           prestamoId: true,
           fechaVencimiento: true,
+          fechaVencimientoProrroga: true,
           estado: true,
         },
       });
@@ -1562,13 +1563,30 @@ export class ApprovalsService {
         return;
       }
 
+      /*
+       * La reprogramación escribe sobre el vencimiento EFECTIVO: la prórroga
+       * cuando existe, el vencimiento base si no. La reversa restaura el mismo
+       * campo que se movió (`movioProrroga` en rollbackData; ausente en
+       * solicitudes anteriores al cambio, que siempre movieron la base).
+       */
+      const movioProrroga = rollbackData.movioProrroga === true;
+      const fechaProrrogaOriginalTexto = textoDeJson(
+        rollbackData.fechaVencimientoProrrogaOriginal,
+      );
+      const fechaProrrogaOriginal = fechaProrrogaOriginalTexto
+        ? new Date(fechaProrrogaOriginalTexto)
+        : null;
+
       const textoFechaNueva = textoDeJson(rollbackData.fechaVencimientoNueva);
       const fechaNuevaEsperada = textoFechaNueva
         ? new Date(textoFechaNueva)
         : null;
 
       if (fechaNuevaEsperada && !Number.isNaN(fechaNuevaEsperada.getTime())) {
-        const actualMs = new Date(cuotaActual.fechaVencimiento).getTime();
+        const fechaMovida = movioProrroga
+          ? cuotaActual.fechaVencimientoProrroga
+          : cuotaActual.fechaVencimiento;
+        const actualMs = fechaMovida ? new Date(fechaMovida).getTime() : NaN;
         const esperadaMs = fechaNuevaEsperada.getTime();
 
         if (actualMs !== esperadaMs) {
@@ -1610,7 +1628,9 @@ export class ApprovalsService {
       await tx.cuota.update({
         where: { id: cuotaId },
         data: {
-          fechaVencimiento: fechaVencimientoOriginal,
+          ...(movioProrroga
+            ? { fechaVencimientoProrroga: fechaProrrogaOriginal }
+            : { fechaVencimiento: fechaVencimientoOriginal }),
           ...restaurarEstado,
         },
       });
