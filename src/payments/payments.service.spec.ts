@@ -369,9 +369,12 @@ describe('PaymentsService', () => {
         cuota: {
           fields: { montoPagado: 0 },
           findUnique: jest.fn().mockResolvedValue(cuota),
+          findMany: jest.fn().mockResolvedValue([]),
           count: jest.fn().mockResolvedValue(0),
           update: jest.fn(),
+          delete: jest.fn(),
         },
+        ajusteCuota: { count: jest.fn().mockResolvedValue(0) },
         detallePago: {
           findMany: jest.fn().mockResolvedValue([
             {
@@ -514,6 +517,131 @@ describe('PaymentsService', () => {
       );
       expect(tx.cuota.update).not.toHaveBeenCalled();
       expect(mockLedgerService.aplicarDeltaCajaSeguro).not.toHaveBeenCalled();
+    });
+
+    it('elimina la cuota adicional que creó el pago y restaura los contadores del crédito', async () => {
+      const tx = prepararReversa(true);
+      const fechaCuota = new Date('2027-01-15T12:00:00-05:00');
+      const fechaRestante = new Date('2026-12-01T12:00:00-05:00');
+      tx.detallePago.findMany.mockResolvedValueOnce([
+        {
+          cuotaId: 'cuota-adicional',
+          monto: 1000,
+          montoCapital: 1000,
+          montoInteres: 0,
+          montoInteresMora: 0,
+        },
+      ]);
+      tx.cuota.findUnique.mockResolvedValue({
+        id: 'cuota-adicional',
+        prestamoId: 'credito',
+        monto: new Prisma.Decimal(1000),
+        montoPagado: new Prisma.Decimal(1000),
+        estado: 'PAGADA',
+      });
+      tx.cuota.findMany
+        .mockResolvedValueOnce([
+          {
+            id: 'cuota-adicional',
+            creadoPorPagoId: 'pago',
+            extensionId: null,
+            monto: new Prisma.Decimal(1000),
+            montoCapital: new Prisma.Decimal(1000),
+            montoInteres: new Prisma.Decimal(0),
+            montoInteresMora: new Prisma.Decimal(0),
+            fechaVencimiento: fechaCuota,
+            fechaVencimientoProrroga: null,
+            detallesPago: [{ pagoId: 'pago' }],
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            fechaVencimiento: fechaRestante,
+            fechaVencimientoProrroga: null,
+          },
+        ]);
+      tx.prestamo.findUnique.mockResolvedValue({
+        saldoPendiente: new Prisma.Decimal(3000),
+        totalPagado: 2000,
+        capitalPagado: 2000,
+        interesPagado: 0,
+        interesMoraPagado: 0,
+        tipoPrestamo: 'EFECTIVO',
+        estado: EstadoPrestamo.ACTIVO,
+      });
+      await createModule({
+        $transaction: (cb: (t: typeof tx) => unknown) => cb(tx),
+      });
+      await service.revertPaymentForRepair(solicitud);
+      // La cuota y los detalles del pago sobre ella se van.
+      expect(tx.detallePago.deleteMany).toHaveBeenCalledWith({
+        where: { pagoId: 'pago', cuotaId: 'cuota-adicional' },
+      });
+      expect(tx.cuota.delete).toHaveBeenCalledWith({
+        where: { id: 'cuota-adicional' },
+      });
+      // Y el crédito recupera sus contadores: sin la cuota, el saldo no puede
+      // cargar sus $1000 de obligación fantasma.
+      expect(tx.prestamo.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            saldoPendiente: new Prisma.Decimal(3000),
+            monto: { decrement: new Prisma.Decimal(1000) },
+            cantidadCuotas: { decrement: 1 },
+            fechaFin: fechaRestante,
+          }),
+        }),
+      );
+    });
+
+    it('conserva la cuota adicional si otro pago vigente ya la tocó', async () => {
+      const tx = prepararReversa(true);
+      tx.detallePago.findMany.mockResolvedValueOnce([
+        {
+          cuotaId: 'cuota-adicional',
+          monto: 1000,
+          montoCapital: 1000,
+          montoInteres: 0,
+          montoInteresMora: 0,
+        },
+      ]);
+      tx.cuota.findUnique.mockResolvedValue({
+        id: 'cuota-adicional',
+        prestamoId: 'credito',
+        monto: new Prisma.Decimal(1000),
+        montoPagado: new Prisma.Decimal(1000),
+        estado: 'PAGADA',
+      });
+      tx.cuota.findMany.mockResolvedValueOnce([
+        {
+          id: 'cuota-adicional',
+          creadoPorPagoId: 'pago',
+          extensionId: null,
+          monto: new Prisma.Decimal(1000),
+          montoCapital: new Prisma.Decimal(1000),
+          montoInteres: new Prisma.Decimal(0),
+          montoInteresMora: new Prisma.Decimal(0),
+          fechaVencimiento: new Date('2027-01-15T12:00:00-05:00'),
+          fechaVencimientoProrroga: null,
+          // Otro pago vigente ya abonó sobre la misma cuota.
+          detallesPago: [{ pagoId: 'pago' }, { pagoId: 'pago-posterior' }],
+        },
+      ]);
+      await createModule({
+        $transaction: (cb: (t: typeof tx) => unknown) => cb(tx),
+      });
+      await service.revertPaymentForRepair(solicitud);
+      expect(tx.cuota.delete).not.toHaveBeenCalled();
+      expect(tx.prestamo.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            saldoPendiente: new Prisma.Decimal(4000),
+          }),
+        }),
+      );
+      const data = tx.prestamo.update.mock.calls[0][0].data;
+      expect(data.monto).toBeUndefined();
+      expect(data.cantidadCuotas).toBeUndefined();
     });
   });
 

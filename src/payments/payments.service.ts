@@ -1565,6 +1565,20 @@ export class PaymentsService {
           },
         });
 
+        /*
+         * La cuota adicional nace con este pago: si el pago se reversa, la
+         * cuota se elimina con él —la deuda nueva solo existía porque este
+         * pago la autorizó—. El marcador es lo único que distingue esta cuota
+         * de una del plan o de la ampliación automática (que sí representa
+         * deuda ya existente y debe quedarse).
+         */
+        if (cuotaAdicional) {
+          await tx.cuota.update({
+            where: { id: cuotaAdicional.id },
+            data: { creadoPorPagoId: pago.id },
+          });
+        }
+
         // 1.5. Limpiar estado de ausente si el cliente estaba marcado como ausente
         const fechaKey = this.parseFechaOperativaPagoKey(
           paymentDto.fechaOperativaRuta,
@@ -3255,6 +3269,79 @@ export class PaymentsService {
   }
 
   /**
+   * Elimina las cuotas que ESTE pago creó como «cuota adicional»
+   * (`Cuota.creadoPorPagoId`), cuando nada más las ha tocado. Devuelve lo que
+   * hay que descontar del crédito: su monto completo vuelve a ser obligación
+   * pendiente al revertir el pago, y al borrar la cuota esa obligación
+   * desaparece — el saldo no puede seguir cargándola.
+   *
+   * La cuota de la AMPLIACIÓN automática no entra aquí: representa deuda que
+   * ya existía sin cuota donde caer, no deuda nueva, así que se queda.
+   */
+  private async revertirCuotasAdicionalesDelPago(
+    tx: TransaccionPrisma,
+    pago: Prisma.PagoGetPayload<{}>,
+    detalles: Prisma.DetallePagoGetPayload<{}>[],
+  ) {
+    const cuotaIds = [...new Set(detalles.map((d) => d.cuotaId))];
+    if (!cuotaIds.length) return [];
+    const candidatas = await tx.cuota.findMany({
+      where: { id: { in: cuotaIds }, creadoPorPagoId: pago.id },
+      include: {
+        detallesPago: {
+          where: { pago: { reversion: null } },
+          select: { pagoId: true },
+        },
+      },
+    });
+
+    const eliminadas: {
+      monto: Prisma.Decimal;
+      montoCapital: Prisma.Decimal;
+      montoInteres: Prisma.Decimal;
+    }[] = [];
+
+    for (const cuota of candidatas) {
+      // Otro pago vigente, una prórroga, un cargo de mora o un ajuste del plan
+      // sobre la cuota → la deuda quedó legitimada por esa actividad: la cuota
+      // se conserva y los contadores del crédito no se tocan.
+      const otroPagoVigente = cuota.detallesPago.some(
+        (d) => d.pagoId !== pago.id,
+      );
+      if (
+        otroPagoVigente ||
+        cuota.extensionId ||
+        !cuota.montoInteresMora.isZero()
+      ) {
+        continue;
+      }
+      const ajustes = await tx.ajusteCuota.count({
+        where: {
+          OR: [
+            { cuotaOrigenId: cuota.id },
+            { cuotaDestinoId: cuota.id },
+          ],
+        },
+      });
+      if (ajustes > 0) continue;
+
+      // Los detalles de ESTE pago sobre la cuota se van con ella: la FK no
+      // deja borrar la cuota con hijos, y el detalle de un pago revertido ya
+      // no cuenta para nada (`desgloseVigente` filtra `pago.reversion: null`).
+      await tx.detallePago.deleteMany({
+        where: { pagoId: pago.id, cuotaId: cuota.id },
+      });
+      await tx.cuota.delete({ where: { id: cuota.id } });
+      eliminadas.push({
+        monto: cuota.monto,
+        montoCapital: cuota.montoCapital,
+        montoInteres: cuota.montoInteres,
+      });
+    }
+    return eliminadas;
+  }
+
+  /**
    * Recalcula el estado del crédito tras la reversión y actualiza sus
    * acumulados. Devuelve el saldo y el estado resultantes.
    */
@@ -3269,6 +3356,11 @@ export class PaymentsService {
       moraTotal: number;
       interesRestaurado: Prisma.Decimal;
     },
+    cuotasEliminadas: {
+      monto: Prisma.Decimal;
+      montoCapital: Prisma.Decimal;
+      montoInteres: Prisma.Decimal;
+    }[] = [],
   ) {
     const { startDate: inicioHoy } = getBogotaStartEndOfDayFromKey(
       getBogotaDayKey(new Date()),
@@ -3294,9 +3386,28 @@ export class PaymentsService {
         ],
       },
     });
+    /*
+     * Las cuotas adicionales eliminadas devuelven su obligación completa:
+     * al revertir el pago su `montoPagado` quedó en 0, así que su `monto`
+     * era saldo pendiente que ya no existe — hay que descontarlo o el saldo
+     * cargaría una deuda que ya no tiene cuota.
+     */
+    const montoCuotasEliminadas = cuotasEliminadas.reduce(
+      (s, c) => s.plus(c.monto),
+      new Prisma.Decimal(0),
+    );
+    const capitalCuotasEliminadas = cuotasEliminadas.reduce(
+      (s, c) => s.plus(c.montoCapital),
+      new Prisma.Decimal(0),
+    );
+    const interesCuotasEliminadas = cuotasEliminadas.reduce(
+      (s, c) => s.plus(c.montoInteres),
+      new Prisma.Decimal(0),
+    );
     const saldoDespues = prestamo.saldoPendiente
       .plus(pago.montoTotal)
-      .plus(totales.interesRestaurado);
+      .plus(totales.interesRestaurado)
+      .minus(montoCuotasEliminadas);
     const estadosProtegidos: readonly EstadoPrestamo[] = [
       EstadoPrestamo.INCUMPLIDO,
       EstadoPrestamo.PERDIDA,
@@ -3304,6 +3415,29 @@ export class PaymentsService {
     let estadoDespues: EstadoPrestamo = EstadoPrestamo.ACTIVO;
     if (estadosProtegidos.includes(prestamo.estado)) estadoDespues = prestamo.estado;
     else if (cuotasVencidas > 0) estadoDespues = EstadoPrestamo.EN_MORA;
+
+    /*
+     * Los contadores del crédito que la cuota adicional infló al nacer
+     * (`monto`, `interesTotal`, `cantidadCuotas`, `fechaFin`) se restauran
+     * junto con ella. `interesTotal` solo bajaba en créditos que no son
+     * ARTICULO — igual que al crearla.
+     */
+    let fechaFinRestaurada: Date | undefined;
+    if (cuotasEliminadas.length > 0) {
+      const restantes = await tx.cuota.findMany({
+        where: { prestamoId: pago.prestamoId },
+        select: {
+          fechaVencimiento: true,
+          fechaVencimientoProrroga: true,
+        },
+      });
+      if (restantes.length > 0) {
+        fechaFinRestaurada = restantes.reduce((max, c) => {
+          const efectiva = c.fechaVencimientoProrroga ?? c.fechaVencimiento;
+          return efectiva > max ? efectiva : max;
+        }, restantes[0].fechaVencimientoProrroga ?? restantes[0].fechaVencimiento);
+      }
+    }
 
     await tx.prestamo.update({
       where: { id: pago.prestamoId },
@@ -3314,6 +3448,14 @@ export class PaymentsService {
         interesMoraPagado:
           Number(prestamo.interesMoraPagado) - totales.moraTotal,
         saldoPendiente: saldoDespues,
+        ...(cuotasEliminadas.length > 0 && {
+          monto: { decrement: capitalCuotasEliminadas },
+          ...(prestamo.tipoPrestamo !== 'ARTICULO' && {
+            interesTotal: { decrement: interesCuotasEliminadas },
+          }),
+          cantidadCuotas: { decrement: cuotasEliminadas.length },
+          ...(fechaFinRestaurada ? { fechaFin: fechaFinRestaurada } : {}),
+        }),
         ...(totales.interesRestaurado.gt(0) && {
           interesCondonado: { decrement: totales.interesRestaurado },
         }),
@@ -3552,8 +3694,22 @@ export class PaymentsService {
       const soporte = await this.prepararSoporteReversion(tx, pago);
 
       await this.revertirCuotasDelPago(tx, pago, detalles);
+      /*
+       * La cuota adicional que este pago creó desaparece con él: la deuda
+       * nueva solo existía porque el pago la autorizó. Si otra cosa la tocó
+       * —un pago posterior, una prórroga, un ajuste del plan— se queda, porque
+       * esa actividad ya la legitimó y borrarla rompería sus vínculos.
+       */
+      const cuotasAdicionales =
+        await this.revertirCuotasAdicionalesDelPago(tx, pago, detalles);
       const { saldoDespues, estadoDespues } =
-        await this.actualizarPrestamoTrasReversion(tx, pago, prestamo, totales);
+        await this.actualizarPrestamoTrasReversion(
+          tx,
+          pago,
+          prestamo,
+          totales,
+          cuotasAdicionales,
+        );
 
       const { transaccionReversaId, asientoReversaId } =
         await this.registrarSoporteReversion(
