@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import * as crypto from 'crypto';
 import * as webpush from 'web-push';
 import { estadoDeError } from '../common/error.util';
 import { formatBogotaOffsetIso } from '../utils/date-utils';
@@ -173,21 +174,31 @@ export class PushService {
     return resultado;
   }
 
+  /*
+   * El endpoint de una suscripción push es una URL de capacidad: quien la
+   * tenga puede enviar avisos al dispositivo. No va en los logs — solo una
+   * huella corta para poder correlacionar líneas del mismo envío.
+   */
+  private huellaEndpoint(endpoint: string): string {
+    return crypto.createHash('sha256').update(endpoint).digest('hex').slice(0, 12);
+  }
+
   private async sendToSubscription(
     // `webpush.PushSubscription` es lo que `sendNotification` pide de verdad
     // (@types/web-push:19). El payload es un objeto que se serializa con JSON.stringify.
     subscription: webpush.PushSubscription,
     payload: Record<string, unknown>,
   ): Promise<'enviadas' | 'desactivadas' | 'fallidas'> {
+    const huella = this.huellaEndpoint(subscription.endpoint);
     try {
-      this.logger.log(`Enviando push real a: ${subscription.endpoint}`);
+      this.logger.log(`Enviando push real a: ${huella}`);
       await webpush.sendNotification(subscription, JSON.stringify(payload));
       return 'enviadas';
     } catch (error) {
       const estado = estadoDeError(error);
       if (estado === 410 || estado === 404) {
         this.logger.warn(
-          `Suscripción expirada o inválida, eliminando: ${subscription.endpoint}`,
+          `Suscripción expirada o inválida, eliminando: ${huella}`,
         );
         await this.prisma.pushSubscription.update({
           where: { endpoint: subscription.endpoint },
@@ -197,7 +208,7 @@ export class PushService {
         this.cacheSubs = null;
         return 'desactivadas';
       }
-      this.logger.error(`Error enviando a ${subscription.endpoint}:`, error);
+      this.logger.error(`Error enviando a ${huella}:`, error);
       return 'fallidas';
     }
   }
@@ -295,7 +306,10 @@ export class PushService {
         data: { activa: false },
       });
 
-      this.logger.log(`Unsubscribed: ${endpoint}`);
+      this.logger.log(`Unsubscribed: ${this.huellaEndpoint(endpoint)}`);
+      // El caché de 30s seguiría viendo la suscripción como activa y le
+      // mandaría avisos a un dispositivo que ya se dio de baja.
+      this.cacheSubs = null;
     } catch (error) {
       this.logger.error('Error unsubscribing:', error);
     }
