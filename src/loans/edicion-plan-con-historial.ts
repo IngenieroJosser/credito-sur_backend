@@ -81,7 +81,7 @@ export function proyectarCuotasRestantes(
     cambiaFrecuencia: boolean; primeraFutura?: Date;
   },
   hoy: string,
-  opciones?: { idsProtegidos?: ReadonlySet<string>; permitirLiquidar?: boolean },
+  opciones?: { idsProtegidos?: ReadonlySet<string>; permitirLiquidar?: boolean; articuloCalendario?: boolean },
 ) {
   let ultimaProtegida = -1;
   let capitalAnterior = 0;
@@ -112,8 +112,16 @@ export function proyectarCuotasRestantes(
   const interes = centavos(propuesta.interes) - condonado - conservadas.reduce((s, c) => s + centavos(c.montoInteres), 0);
   const saldo = centavos(base.saldo) + centavos(propuesta.capital) - capitalAnterior +
     centavos(propuesta.interes) - condonado - interesAnterior;
-  if (![capital, interes, saldo].every(Number.isSafeInteger) || capital < 0 || interes < 0 ||
-      (cantidad === 0 && (capital !== 0 || interes !== 0)) ||
+  /*
+   * En créditos de artículo las cuotas son calendario de cobro: su capital
+   * puede exceder o quedar por debajo de la deuda del bien sin que el plan
+   * sea imposible — la deuda la mandan precio e inicial, no la suma de las
+   * cuotas. Solo el saldo (liquidación) sigue protegido.
+   */
+  const planImposible = opciones?.articuloCalendario
+    ? false
+    : capital < 0 || interes < 0 || (cantidad === 0 && (capital !== 0 || interes !== 0));
+  if (![capital, interes, saldo].every(Number.isSafeInteger) || planImposible ||
       (saldo <= 0 && !opciones?.permitirLiquidar)) {
     throw new BadRequestException('La propuesta reduce el importe por debajo de lo protegido o requiere liquidar el crédito.');
   }

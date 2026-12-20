@@ -156,6 +156,129 @@ describe('editarPlanAdministrativo', () => {
     }));
   });
 
+  it('en un artículo la corrección de capital no mueve la deuda ni el precio', async () => {
+    const creditoArticulo = {
+      ...creditoContabilizado,
+      tipoPrestamo: 'ARTICULO',
+      monto: 1_440_000,
+      cuotaInicial: 240_000,
+      precioVentaArticulo: 1_680_000,
+      costoArticulo: 1_200_000,
+      interesTotal: 0,
+      saldoPendiente: 1_440_000,
+      numeroPrestamo: 'ART-1',
+      cuotas: [1, 2, 3, 4].map((n) => ({
+        ...cuota(n, `2028-0${n}-10`),
+        monto: 360_000,
+        montoCapital: 360_000,
+        montoInteres: 0,
+      })),
+    };
+    const { prisma, tx } = prismaDePrueba();
+    tx.prestamo.findFirst.mockResolvedValue(creditoArticulo);
+    const datos = {
+      version: 3,
+      correccionesCuotas: [1, 2, 3, 4].map((n) => ({
+        cuotaId: `cuota-${n}`, montoCapital: 400_000, montoInteres: 0,
+      })),
+    };
+    const sim = await editarPlanAdministrativo(prisma, 'prestamo-1', datos, admin, calcular, {
+      confirmar: undefined, ledger, generarNumero: undefined,
+    });
+    // Las cuotas quedan con capital 400k (calendario de pago), pero la deuda
+    // la manda el artículo: precio 1.68M − inicial 240k = 1.44M, sin cambios.
+    expect(sim.totalFinal).toBe(1_440_000);
+    expect(sim.saldoPendiente).toBe(1_440_000);
+    expect(sim.ajusteVenta).toBeNull();
+    expect(sim.ajusteCorreccion).toBeNull();
+  });
+
+  it('en un artículo divergente (monto ≠ precio − inicial) la corrección conserva la deuda registrada', async () => {
+    // Cartera histórica donde lo financiado no cuadra con precio − inicial:
+    // la deuda real es `monto` y las cuotas solo son calendario de cobro.
+    const creditoDivergente = {
+      ...creditoContabilizado,
+      tipoPrestamo: 'ARTICULO',
+      monto: 1_000_000,
+      cuotaInicial: 240_000,
+      precioVentaArticulo: 1_680_000, // precio − inicial = 1.44M ≠ monto
+      costoArticulo: 1_200_000,
+      interesTotal: 0,
+      saldoPendiente: 600_000,
+      capitalPagado: 400_000,
+      numeroPrestamo: 'ART-DIV',
+      cuotas: [1, 2, 3, 4].map((n) => ({
+        ...cuota(n, `2028-0${n}-10`),
+        monto: 250_000,
+        montoCapital: 250_000,
+        montoInteres: 0,
+      })),
+    };
+    const { prisma, tx } = prismaDePrueba();
+    tx.prestamo.findFirst.mockResolvedValue(creditoDivergente);
+    const datos = {
+      version: 3,
+      correccionesCuotas: [1, 2, 3, 4].map((n) => ({
+        cuotaId: `cuota-${n}`, montoCapital: 300_000, montoInteres: 0,
+      })),
+    };
+    const sim = await editarPlanAdministrativo(prisma, 'prestamo-1', datos, admin, calcular, {
+      confirmar: undefined, ledger, generarNumero: undefined,
+    });
+    // 4×300k = 1.2M de capital en cuotas, pero la deuda sigue siendo monto=1M:
+    // saldo = 1M − 400k pagados = 600k, sin ajustes contables.
+    expect(sim.totalFinal).toBe(1_000_000);
+    expect(sim.saldoPendiente).toBe(600_000);
+    expect(sim.ajusteVenta).toBeNull();
+    expect(sim.ajusteCorreccion).toBeNull();
+  });
+
+  it('una edición de calendario en artículo no reescribe monto ni saldo', async () => {
+    const creditoDivergente = {
+      ...creditoContabilizado,
+      tipoPrestamo: 'ARTICULO',
+      monto: 1_000_000,
+      cuotaInicial: 240_000,
+      precioVentaArticulo: 1_680_000,
+      interesTotal: 0,
+      saldoPendiente: 600_000,
+      capitalPagado: 400_000,
+      numeroPrestamo: 'ART-DIV',
+      cuotas: [1, 2, 3, 4].map((n) => ({
+        ...cuota(n, `2028-0${n}-10`),
+        monto: 250_000,
+        montoCapital: 250_000,
+        montoInteres: 0,
+      })),
+    };
+    const { prisma, tx } = prismaDePrueba();
+    tx.prestamo.findFirst.mockResolvedValue(creditoDivergente);
+    const sim = await editarPlanAdministrativo(prisma, 'prestamo-1',
+      { version: 3, fechaSiguienteCuota: '2029-01-10' }, admin, calcular,
+      { confirmar: undefined, ledger, generarNumero: undefined });
+    expect(sim.totalFinal).toBe(1_000_000);
+    expect(sim.saldoPendiente).toBe(600_000);
+  });
+
+  it('al cambiar el capital de un EFECTIVO las cuotas futuras se reparten el nuevo monto', async () => {
+    const { prisma } = prismaDePrueba();
+    const cambios = { version: 3, monto: 1_200_000 };
+    const calcularCapital = () => ({
+      ...calcular(),
+      monto: 1_200_000,
+      interesTotal: 120_000,
+      cuotas: calcular().cuotas,
+    });
+    const sim = await editarPlanAdministrativo(prisma, 'prestamo-1', cambios, admin, calcularCapital, {
+      confirmar: undefined, ledger, generarNumero: undefined,
+    });
+    const capitalPlan = (sim.cuotas ?? []).reduce(
+      (s: number, c: { montoCapital?: number }) => s + Number(c.montoCapital ?? 0), 0);
+    // Sin historial protegido las 4 cuotas se regeneran: el capital repartido
+    // debe ser el NUEVO monto (1.2M), no el registrado (1M).
+    expect(capitalPlan).toBe(1_200_000);
+  });
+
   it('no selecciona una caja por defecto ni el último de dos ingresos de cajas distintas', async () => {
     const { prisma, tx } = liquidado();
     const cambios = { ...correccion, tratamientoExcedente: 'DEVOLUCION' as const };
