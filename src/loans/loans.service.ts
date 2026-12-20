@@ -6435,16 +6435,22 @@ export class LoansService implements OnModuleInit {
     }
 
     /*
-     * Sin `cuotaId` la vigente es la pendiente con vencimiento efectivo más
-     * temprano —la misma regla que «cuota actual» del expediente—, no la de
-     * menor número: tras una corrección administrativa el número de cuota y
-     * el orden cronológico pueden no coincidir.
+     * La vigente es donde el cliente está pagando: la última cuota no
+     * pagada que ya tiene abonos; si ninguna tiene, la primera por
+     * vencimiento efectivo —la regla de «cuota actual» del expediente—.
+     * Reprogramar una cuota lejana no le sirve al que ya va en la 19.
      */
-    const cuota = [...prestamo.cuotas].sort(
-      (a, b) =>
-        (a.fechaVencimientoProrroga ?? a.fechaVencimiento).getTime() -
-        (b.fechaVencimientoProrroga ?? b.fechaVencimiento).getTime(),
-    )[0];
+    const conAbonos = prestamo.cuotas.filter(
+      (c) => Number(c.montoPagado ?? 0) > 0 || c.fechaPago != null,
+    );
+    const cuota = data.cuotaId
+      ? prestamo.cuotas[0]
+      : (conAbonos.at(-1) ??
+        [...prestamo.cuotas].sort(
+          (a, b) =>
+            (a.fechaVencimientoProrroga ?? a.fechaVencimiento).getTime() -
+            (b.fechaVencimientoProrroga ?? b.fechaVencimiento).getTime(),
+        )[0]);
     if (!cuota) throw new NotFoundException('Cuota no encontrada');
     if (cuota.estado === 'PAGADA') {
       throw new BadRequestException('La cuota ya fue pagada');
@@ -6514,19 +6520,11 @@ export class LoansService implements OnModuleInit {
     }
 
     /*
-     * Reprogramar es posponer: la fecha nueva no puede quedar antes del
-     * vencimiento efectivo actual de la cuota — eso la anticiparía y la
-     * colaría delante de las demás. Para moverla al pasado está la
-     * corrección administrativa de fecha.
+     * Reprogramar es mover la cuota vigente a otra fecha dentro del tope
+     * de la frecuencia —incluida una vigente de vencimiento futuro, que es
+     * justo el caso de cartera histórica—. Para corregir el calendario al
+     * pasado está la corrección administrativa de fecha.
      */
-    const vencimientoEfectivoKey = getBogotaDayKey(
-      cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
-    );
-    if (nuevaFechaStr < vencimientoEfectivoKey) {
-      throw new BadRequestException(
-        'La nueva fecha no puede ser anterior al vencimiento actual de la cuota.',
-      );
-    }
 
     const fechaOperativaRuta = this.parseFechaOperativaReprogramacionKey(
       data.fechaOperativaRuta,
