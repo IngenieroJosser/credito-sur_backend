@@ -6513,6 +6513,21 @@ export class LoansService implements OnModuleInit {
       );
     }
 
+    /*
+     * Reprogramar es posponer: la fecha nueva no puede quedar antes del
+     * vencimiento efectivo actual de la cuota — eso la anticiparía y la
+     * colaría delante de las demás. Para moverla al pasado está la
+     * corrección administrativa de fecha.
+     */
+    const vencimientoEfectivoKey = getBogotaDayKey(
+      cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
+    );
+    if (nuevaFechaStr < vencimientoEfectivoKey) {
+      throw new BadRequestException(
+        'La nueva fecha no puede ser anterior al vencimiento actual de la cuota.',
+      );
+    }
+
     const fechaOperativaRuta = this.parseFechaOperativaReprogramacionKey(
       data.fechaOperativaRuta,
     );

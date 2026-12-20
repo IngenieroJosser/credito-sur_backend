@@ -4858,4 +4858,34 @@ describe('La reprogramacion del modal deja el rastro para revertir', () => {
       FECHA_PRORROGA.toISOString(),
     );
   });
+
+  it('rechaza reprogramar una cuota a una fecha anterior a su vencimiento', async () => {
+    const { prisma } = hacerPrisma();
+    // La cuota vence en 10 días pero se pide moverla a 3: eso la anticiparía
+    // y la colaría delante de las demás. Reprogramar es posponer.
+    prisma.prestamo.findUnique.mockResolvedValue({
+      id: 'prestamo-1',
+      clienteId: 'cliente-1',
+      frecuenciaPago: 'SEMANAL',
+      cliente: { id: 'cliente-1', nombres: 'Ana', apellidos: 'Rojas' },
+      cuotas: [
+        {
+          id: 'cuota-1',
+          numeroCuota: 3,
+          estado: 'PENDIENTE',
+          fechaVencimiento: new Date(`${diaBogotaMas(10)}T12:00:00.000-05:00`),
+        },
+      ],
+    });
+
+    await expect(
+      makeService(prisma).solicitarReprogramacion({
+        prestamoId: 'prestamo-1',
+        cuotaId: 'cuota-1',
+        nuevaFecha: diaBogotaMas(3),
+        motivo: 'El cliente no puede hoy',
+        solicitadoPorId: 'cobrador-1',
+      }),
+    ).rejects.toThrow(/anterior al vencimiento actual/);
+  });
 });
