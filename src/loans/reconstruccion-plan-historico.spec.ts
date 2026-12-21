@@ -111,7 +111,11 @@ function prismaDePrueba(credito: object = creditoHistorico) {
       update: jest.fn().mockResolvedValue({ id: 'prestamo-hist-1' }),
     },
     aprobacion: { findFirst: jest.fn().mockResolvedValue(null) },
-    ajusteCuota: { count: jest.fn().mockResolvedValue(0), create: jest.fn() },
+    ajusteCuota: {
+      count: jest.fn().mockResolvedValue(0),
+      create: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+    },
     cuota: {
       update: jest.fn(),
       deleteMany: jest.fn().mockResolvedValue({ count: 4 }),
@@ -346,16 +350,15 @@ describe('reconstruirPlanHistorico', () => {
     ).rejects.toThrow(/prórroga/);
 
     const { prisma, tx } = prismaDePrueba();
-    tx.ajusteCuota.count.mockResolvedValue(1);
-    await expect(
-      editarPlanAdministrativo(
-        prisma,
-        'prestamo-hist-1',
-        cambios,
-        admin,
-        calcularDosCuotas,
-      ),
-    ).rejects.toThrow(/ajustes de excedente/);
+    tx.ajusteCuota.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const simAjuste = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
+    );
+    expect(simAjuste.huella).toBeTruthy();
   });
 
   it('rechaza cambios financieros y exige el número de cuotas', async () => {
@@ -709,22 +712,21 @@ describe('reconstruirPlanHistorico — lógica financiera', () => {
     ).rejects.toThrow(/prórroga/);
   });
 
-  it('rechaza cuota con ajustes de excedente, mora, interés condonado o pago real', async () => {
+  it('tolera cuota con ajustes de excedente y rechaza mora, interés condonado o pago real', async () => {
     const conAjuste = {
       ...creditoHistorico,
       cuotas: creditoHistorico.cuotas.map((c, i) =>
         i === 0 ? { ...c, ajustesDestino: [{ monto: 1000 }] } : c,
       ),
     };
-    await expect(
-      editarPlanAdministrativo(
-        prismaDePrueba(conAjuste).prisma,
-        'prestamo-hist-1',
-        cambios,
-        admin,
-        calcularDosCuotas,
-      ),
-    ).rejects.toThrow(/ajustes de excedente/);
+    const simAjuste = await editarPlanAdministrativo(
+      prismaDePrueba(conAjuste).prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
+    );
+    expect(simAjuste.huella).toBeTruthy();
 
     const conMora = {
       ...creditoHistorico,

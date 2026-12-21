@@ -185,23 +185,9 @@ function resolverCalendario(
     ? Math.min(cantidad, credito.cuotas.length)
     : credito.cuotas.length;
   const eliminadas = credito.cuotas.slice(conservadasPosibles);
-  if (
-    calendarioEntrada &&
-    eliminadas.some(
-      (c) =>
-        conPago.has(c.id) ||
-        c.extensionId !== null ||
-        c.fechaVencimientoProrroga !== null ||
-        Number(c.montoInteresMora) !== 0 ||
-        (c.estado !== EstadoCuota.PENDIENTE &&
-          c.estado !== EstadoCuota.PAGADA &&
-          c.estado !== EstadoCuota.PARCIAL) ||
-        getBogotaDayKey(c.fechaVencimientoProrroga ?? c.fechaVencimiento) <=
-          hoy,
-    )
-  ) {
+  if (calendarioEntrada && eliminadas.some((c) => conPago.has(c.id))) {
     throw new BadRequestException(
-      'El plan no puede eliminar cuotas con pagos reales, prórrogas, mora o ya vencidas.',
+      'No se pueden eliminar cuotas que ya tienen pagos reales registrados.',
     );
   }
   const calendario = calendarioEntrada
