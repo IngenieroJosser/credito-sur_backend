@@ -22,11 +22,19 @@ interface JwtPayload {
   permisos?: string[];
 }
 
-// Lee el token de la cookie httpOnly 'token' parseando la cabecera Cookie a
-// mano (sin depender de cookie-parser). Devuelve null si no está.
-function cookieExtractor(req: {
+// La cookie httpOnly 'token' (sameSite none en producción) solo autentica
+// lecturas. Las operaciones que cambian datos exigen `Authorization: Bearer`:
+// la cookie se envía sola en peticiones cross-site, así que usarla para
+// escribir exponía a CSRF aunque la app siempre mande el header. Se lee
+// parseando la cabecera Cookie a mano (sin depender de cookie-parser).
+const METODOS_SOLO_LECTURA = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+export function cookieExtractor(req: {
   headers?: { cookie?: unknown };
+  method?: string;
 }): string | null {
+  const metodo = (req?.method ?? 'GET').toUpperCase();
+  if (!METODOS_SOLO_LECTURA.has(metodo)) return null;
   const raw = req?.headers?.cookie;
   if (!raw || typeof raw !== 'string') return null;
   const parte = raw
