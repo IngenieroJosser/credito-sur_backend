@@ -2046,12 +2046,12 @@ describe('LoansService accounting impact for approved loans', () => {
     });
   });
 
-  it('no duplica la asignación activa de ruta al crear un crédito para un cliente ya asignado', async () => {
-    jest.useFakeTimers().setSystemTime(new Date('2026-06-12T12:00:00-05:00'));
-    mockConfig.shouldAutoApproveCredits.mockResolvedValueOnce(false);
-
-    const fechaInicio = new Date('2026-06-12T05:00:00.000Z');
-    const prisma = {
+  function crearPrismaCreateLoanConRuta(
+    rol: RolUsuario,
+    fechaInicio: Date,
+    autoAprobado = false,
+  ) {
+    return {
       cliente: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'cliente-1',
@@ -2078,11 +2078,12 @@ describe('LoansService accounting impact for approved loans', () => {
       },
       usuario: {
         findUnique: jest.fn().mockResolvedValue({
-          id: 'supervisor-1',
-          nombres: 'Supervisor',
+          id: autoAprobado ? 'actor-admin' : 'supervisor-1',
+          nombres: autoAprobado ? 'Admin' : 'Supervisor',
           apellidos: 'Prueba',
-          rol: RolUsuario.SUPERVISOR,
+          rol,
         }),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       caja: {
         findFirst: jest.fn().mockResolvedValue({
@@ -2100,12 +2101,12 @@ describe('LoansService accounting impact for approved loans', () => {
           .mockResolvedValueOnce(null)
           .mockResolvedValueOnce(null),
         create: jest.fn().mockResolvedValue({
-          id: 'prestamo-1',
-          numeroPrestamo: 'PRES-000001',
+          id: autoAprobado ? 'prestamo-auto' : 'prestamo-1',
+          numeroPrestamo: autoAprobado ? 'PRES-000002' : 'PRES-000001',
           clienteId: 'cliente-1',
           tipoPrestamo: 'EFECTIVO',
           tipoAmortizacion: 'INTERES_SIMPLE',
-          monto: 5000000,
+          monto: autoAprobado ? 500000 : 5000000,
           cuotaInicial: 0,
           precioVentaArticulo: null,
           costoArticulo: null,
@@ -2113,7 +2114,12 @@ describe('LoansService accounting impact for approved loans', () => {
           plazoMeses: 1,
           frecuenciaPago: 'DIARIO',
           cantidadCuotas: 12,
-          estadoAprobacion: EstadoAprobacion.PENDIENTE,
+          estado: autoAprobado
+            ? EstadoPrestamo.ACTIVO
+            : EstadoPrestamo.PENDIENTE_APROBACION,
+          estadoAprobacion: autoAprobado
+            ? EstadoAprobacion.APROBADO
+            : EstadoAprobacion.PENDIENTE,
           fechaInicio,
           producto: null,
           cuotas: [],
@@ -2121,9 +2127,12 @@ describe('LoansService accounting impact for approved loans', () => {
       },
       aprobacion: {
         create: jest.fn().mockResolvedValue({
-          id: 'aprobacion-1',
-          referenciaId: 'prestamo-1',
+          id: autoAprobado ? 'aprobacion-auto' : 'aprobacion-1',
+          referenciaId: autoAprobado ? 'prestamo-auto' : 'prestamo-1',
         }),
+      },
+      efectoProvisional: {
+        create: jest.fn(),
       },
       asignacionRuta: {
         findFirst: jest.fn().mockResolvedValue({ id: 'asignacion-existente' }),
@@ -2131,6 +2140,18 @@ describe('LoansService accounting impact for approved loans', () => {
         create: jest.fn(),
       },
     };
+  }
+
+  it('no duplica la asignación activa de ruta al crear un crédito para un cliente ya asignado', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-06-12T12:00:00-05:00'));
+    mockConfig.shouldAutoApproveCredits.mockResolvedValueOnce(false);
+
+    const fechaInicio = new Date('2026-06-12T05:00:00.000Z');
+    const prisma = crearPrismaCreateLoanConRuta(
+      RolUsuario.SUPERVISOR,
+      fechaInicio,
+      false,
+    );
 
     // El tipo se DERIVA del metodo. Va en `let` porque la prueba comprueba que, pese al
     // fallo del efecto secundario, la respuesta llega.
@@ -2175,91 +2196,7 @@ describe('LoansService accounting impact for approved loans', () => {
       mockConfig.shouldAutoApproveCredits.mockResolvedValueOnce(false);
 
       const fechaInicio = new Date('2026-06-12T05:00:00.000Z');
-      const prisma = {
-        cliente: {
-          findUnique: jest.fn().mockResolvedValue({
-            id: 'cliente-1',
-            nombres: 'Epifanio',
-            apellidos: 'Mena',
-            dni: '22222222',
-            telefono: '3112394628',
-            enListaNegra: false,
-            asignacionesRuta: [
-              {
-                id: 'asignacion-existente',
-                rutaId: 'ruta-1',
-                cobradorId: 'cobrador-1',
-                activa: true,
-                ruta: {
-                  id: 'ruta-1',
-                  cobradorId: 'cobrador-1',
-                  activa: true,
-                  eliminadoEn: null,
-                },
-              },
-            ],
-          }),
-        },
-        usuario: {
-          findUnique: jest.fn().mockResolvedValue({
-            id: 'actor-admin',
-            nombres: 'Admin',
-            apellidos: 'Prueba',
-            rol,
-          }),
-          findMany: jest.fn().mockResolvedValue([]),
-        },
-        caja: {
-          findFirst: jest.fn().mockResolvedValue({
-            id: 'caja-oficina',
-            codigo: 'CAJA-OFICINA',
-            tipo: 'PRINCIPAL',
-            nombre: 'Caja Oficina',
-            saldoActual: 10000000,
-          }),
-        },
-        prestamo: {
-          update: jest.fn().mockResolvedValue({}),
-          findFirst: jest
-            .fn()
-            .mockResolvedValueOnce(null)
-            .mockResolvedValueOnce(null),
-          create: jest.fn().mockResolvedValue({
-            id: 'prestamo-auto',
-            numeroPrestamo: 'PRES-000002',
-            clienteId: 'cliente-1',
-            tipoPrestamo: 'EFECTIVO',
-            tipoAmortizacion: 'INTERES_SIMPLE',
-            monto: 500000,
-            cuotaInicial: 0,
-            precioVentaArticulo: null,
-            costoArticulo: null,
-            tasaInteres: 10,
-            plazoMeses: 1,
-            frecuenciaPago: 'DIARIO',
-            cantidadCuotas: 12,
-            estado: EstadoPrestamo.ACTIVO,
-            estadoAprobacion: EstadoAprobacion.APROBADO,
-            fechaInicio,
-            producto: null,
-            cuotas: [],
-          }),
-        },
-        aprobacion: {
-          create: jest.fn().mockResolvedValue({
-            id: 'aprobacion-auto',
-            referenciaId: 'prestamo-auto',
-          }),
-        },
-        efectoProvisional: {
-          create: jest.fn(),
-        },
-        asignacionRuta: {
-          findFirst: jest.fn().mockResolvedValue({ id: 'asignacion-existente' }),
-          aggregate: jest.fn(),
-          create: jest.fn(),
-        },
-      };
+      const prisma = crearPrismaCreateLoanConRuta(rol, fechaInicio, true);
 
       let result: Awaited<ReturnType<LoansService['createLoan']>> | undefined;
       try {
