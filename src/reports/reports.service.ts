@@ -1074,7 +1074,7 @@ export class ReportsService {
       this.prisma.prestamo.findMany({
         where: {
           rutaId: { in: rutaIds },
-          creadoEn: { gte: startDate, lte: endDate },
+          fechaInicio: { gte: startDate, lte: endDate },
           eliminadoEn: null,
           estado: {
             in: [
