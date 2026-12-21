@@ -204,6 +204,19 @@ export function proyectarCuotasRestantes(
       condonado -
       interesAnterior;
   }
+  // Al bajar la tasa o el plazo, el interés ya cobrado en cuotas protegidas
+  // puede superar el nuevo interés total aunque el total por cobrar siga
+  // siendo válido (`capital + interes >= 0`). Se absorbe en capital futuro
+  // para no generar cuotas con interés negativo ni rechazar el plan.
+  if (!opciones?.articuloDeuda && capital + interes >= 0) {
+    if (interes < 0) {
+      capital += interes;
+      interes = 0;
+    } else if (capital < 0) {
+      interes += capital;
+      capital = 0;
+    }
+  }
   /*
    * En créditos de artículo la deuda restante ya se calculó contra el
    * crédito, así que las mismas protecciones aplican: ni capital/interés
