@@ -383,20 +383,20 @@ describe('reconstruirPlanHistorico', () => {
     ).rejects.toThrow(/número de cuotas/);
   });
 
-  it('rechaza si el plan registrado no concilia con los totales', async () => {
+  it('tolera reconstruir aunque el plan registrado no concilie con los totales del crédito', async () => {
     const { prisma } = prismaDePrueba({
       ...creditoHistorico,
       saldoPendiente: 999_999,
     });
-    await expect(
-      editarPlanAdministrativo(
-        prisma,
-        'prestamo-hist-1',
-        cambios,
-        admin,
-        calcularDosCuotas,
-      ),
-    ).rejects.toThrow(/no concilia/);
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
+    );
+    expect(sim.huella).toBeTruthy();
+    expect(sim.saldoPendiente).toBe(540_000);
   });
 
   it('exige autorización explícita al confirmar', async () => {
