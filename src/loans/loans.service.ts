@@ -297,12 +297,16 @@ export class LoansService implements OnModuleInit {
     return rol === RolUsuario.COBRADOR || rol === RolUsuario.SUPERVISOR;
   }
 
-  private puedeCrearCreditoConFechaAntigua(rol?: RolUsuario | null): boolean {
+  private esRolAdminOSuperAdmin(rol?: RolUsuario | null): boolean {
     const normalized = String(rol || '').toUpperCase();
     return (
       normalized === RolUsuario.ADMIN ||
       normalized === RolUsuario.SUPER_ADMINISTRADOR
     );
+  }
+
+  private puedeCrearCreditoConFechaAntigua(rol?: RolUsuario | null): boolean {
+    return this.esRolAdminOSuperAdmin(rol);
   }
 
   private toBogotaDateKey(value: Date | string): string {
@@ -5244,10 +5248,11 @@ export class LoansService implements OnModuleInit {
 
       const autoAprobarCreditos =
         await this.configuracionService.shouldAutoApproveCredits();
-      const esAutoAprobado = autoAprobarCreditos;
+      const esAutoAprobado =
+        autoAprobarCreditos || this.esRolAdminOSuperAdmin(creador.rol);
       esAutoAprobadoFinal = esAutoAprobado;
       this.logger.log(
-        `[CREATE LOAN] Usuario: ${creador.nombres}, Rol: ${creador.rol}, Auto-aprobado por configuración global: ${esAutoAprobado}`,
+        `[CREATE LOAN] Usuario: ${creador.nombres}, Rol: ${creador.rol}, Auto-aprobado: ${esAutoAprobado} (configuración global: ${autoAprobarCreditos})`,
       );
 
       // `productoNombre` tampoco lo declara el DTO: se descarta. El nombre sale del
