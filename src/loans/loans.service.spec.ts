@@ -2168,6 +2168,142 @@ describe('LoansService accounting impact for approved loans', () => {
     expect(prisma.asignacionRuta.create).not.toHaveBeenCalled();
   });
 
+  it.each([RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR])(
+    'autoaprueba crédito creado por %s aunque la configuración global sea false',
+    async (rol) => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-06-12T12:00:00-05:00'));
+      mockConfig.shouldAutoApproveCredits.mockResolvedValueOnce(false);
+
+      const fechaInicio = new Date('2026-06-12T05:00:00.000Z');
+      const prisma = {
+        cliente: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'cliente-1',
+            nombres: 'Epifanio',
+            apellidos: 'Mena',
+            dni: '22222222',
+            telefono: '3112394628',
+            enListaNegra: false,
+            asignacionesRuta: [
+              {
+                id: 'asignacion-existente',
+                rutaId: 'ruta-1',
+                cobradorId: 'cobrador-1',
+                activa: true,
+                ruta: {
+                  id: 'ruta-1',
+                  cobradorId: 'cobrador-1',
+                  activa: true,
+                  eliminadoEn: null,
+                },
+              },
+            ],
+          }),
+        },
+        usuario: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'actor-admin',
+            nombres: 'Admin',
+            apellidos: 'Prueba',
+            rol,
+          }),
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+        caja: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'caja-oficina',
+            codigo: 'CAJA-OFICINA',
+            tipo: 'PRINCIPAL',
+            nombre: 'Caja Oficina',
+            saldoActual: 10000000,
+          }),
+        },
+        prestamo: {
+          update: jest.fn().mockResolvedValue({}),
+          findFirst: jest
+            .fn()
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce(null),
+          create: jest.fn().mockResolvedValue({
+            id: 'prestamo-auto',
+            numeroPrestamo: 'PRES-000002',
+            clienteId: 'cliente-1',
+            tipoPrestamo: 'EFECTIVO',
+            tipoAmortizacion: 'INTERES_SIMPLE',
+            monto: 500000,
+            cuotaInicial: 0,
+            precioVentaArticulo: null,
+            costoArticulo: null,
+            tasaInteres: 10,
+            plazoMeses: 1,
+            frecuenciaPago: 'DIARIO',
+            cantidadCuotas: 12,
+            estado: EstadoPrestamo.ACTIVO,
+            estadoAprobacion: EstadoAprobacion.APROBADO,
+            fechaInicio,
+            producto: null,
+            cuotas: [],
+          }),
+        },
+        aprobacion: {
+          create: jest.fn().mockResolvedValue({
+            id: 'aprobacion-auto',
+            referenciaId: 'prestamo-auto',
+          }),
+        },
+        efectoProvisional: {
+          create: jest.fn(),
+        },
+        asignacionRuta: {
+          findFirst: jest.fn().mockResolvedValue({ id: 'asignacion-existente' }),
+          aggregate: jest.fn(),
+          create: jest.fn(),
+        },
+      };
+
+      let result: Awaited<ReturnType<LoansService['createLoan']>> | undefined;
+      try {
+        result = await makeService(prisma).createLoan({
+          clienteId: 'cliente-1',
+          tipoPrestamo: TipoPrestamoDto.EFECTIVO,
+          monto: 500000,
+          tasaInteres: 10,
+          tasaInteresMora: 2,
+          plazoMeses: 1,
+          cantidadCuotas: 12,
+          frecuenciaPago: FrecuenciaPago.DIARIO,
+          fechaInicio: '2026-06-12',
+          creadoPorId: 'actor-admin',
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+
+      expect(prisma.prestamo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            estado: EstadoPrestamo.ACTIVO,
+            estadoAprobacion: EstadoAprobacion.APROBADO,
+            aprobadoPorId: 'actor-admin',
+          }),
+        }),
+      );
+      expect(prisma.aprobacion.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            estado: EstadoAprobacion.APROBADO,
+            aprobadoPorId: 'actor-admin',
+          }),
+        }),
+      );
+      expect(prisma.efectoProvisional.create).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        id: 'prestamo-auto',
+        requiereAprobacion: false,
+      });
+    },
+  );
+
   describe('edición del crédito', () => {
     const credito = {
       id: 'prestamo-1',
