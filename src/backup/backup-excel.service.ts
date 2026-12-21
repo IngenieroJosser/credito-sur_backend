@@ -407,7 +407,7 @@ export class BackupExcelService {
           row.getCell(12).font = { bold: true };
         }
         if (c.enListaNegra)
-          row.getCell(14).font = { bold: true, color: { argb: 'FFDC2626' } };
+          row.getCell(14).font = { bold: true, color: { argb: 'FFC0392B' } };
       });
       this.anotarHoja(sheets, 'Clientes', data.length);
     }
@@ -664,7 +664,7 @@ export class BackupExcelService {
       const ws = mkSheet(
         wb,
         'Pagos',
-        'FF059669',
+        'FF3E8E6E',
         [
           { key: 'numPago', width: 18 },
           { key: 'numPrestamo', width: 20 },
@@ -867,7 +867,7 @@ export class BackupExcelService {
           fmtDT(r.creadoEn),
         ]);
         rowStyle(row, i);
-        if (!r.activa) row.getCell(6).font = { color: { argb: 'FFDC2626' } };
+        if (!r.activa) row.getCell(6).font = { color: { argb: 'FFC0392B' } };
       });
       this.anotarHoja(sheets, 'Rutas', data.length);
     }
@@ -949,7 +949,7 @@ export class BackupExcelService {
           a.activa ? 'SÍ' : 'NO',
         ]);
         rowStyle(row, i);
-        if (!a.activa) row.getCell(9).font = { color: { argb: 'FFDC2626' } };
+        if (!a.activa) row.getCell(9).font = { color: { argb: 'FFC0392B' } };
       });
       this.anotarHoja(sheets, 'Clientes por Ruta', data.length);
     }
@@ -1021,7 +1021,7 @@ export class BackupExcelService {
         ]);
         rowStyle(row, i);
         numCol(row, 7, 8, 9);
-        if (!c.activa) row.getCell(4).font = { color: { argb: 'FFDC2626' } };
+        if (!c.activa) row.getCell(4).font = { color: { argb: 'FFC0392B' } };
         total += s;
       });
       addTotals(
@@ -1274,9 +1274,9 @@ export class BackupExcelService {
         ]);
         rowStyle(row, i);
         numCol(row, 6);
-        if (!p.activo) row.getCell(9).font = { color: { argb: 'FFDC2626' } };
+        if (!p.activo) row.getCell(9).font = { color: { argb: 'FFC0392B' } };
         if (p.stock <= p.stockMinimo)
-          row.getCell(7).font = { bold: true, color: { argb: 'FFD97706' } };
+          row.getCell(7).font = { bold: true, color: { argb: 'FFC08A3E' } };
       });
       this.anotarHoja(sheets, 'Inventario', data.length);
     }
