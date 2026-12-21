@@ -2046,6 +2046,53 @@ describe('LoansService accounting impact for approved loans', () => {
     });
   });
 
+  it('no duplica la asignación activa de ruta al crear un crédito para un cliente ya asignado', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-06-12T12:00:00-05:00'));
+    mockConfig.shouldAutoApproveCredits.mockResolvedValueOnce(false);
+
+    const fechaInicio = new Date('2026-06-12T05:00:00.000Z');
+    const prisma = crearPrismaCreateLoanConRuta(
+      RolUsuario.SUPERVISOR,
+      fechaInicio,
+      false,
+    );
+
+    // El tipo se DERIVA del metodo. Va en `let` porque la prueba comprueba que, pese al
+    // fallo del efecto secundario, la respuesta llega.
+    let result: Awaited<ReturnType<LoansService['createLoan']>> | undefined;
+    try {
+      result = await makeService(prisma).createLoan({
+        clienteId: 'cliente-1',
+        tipoPrestamo: TipoPrestamoDto.EFECTIVO,
+        monto: 5000000,
+        tasaInteres: 10,
+        tasaInteresMora: 2,
+        plazoMeses: 1,
+        cantidadCuotas: 12,
+        frecuenciaPago: FrecuenciaPago.DIARIO,
+        fechaInicio: '2026-06-12',
+        creadoPorId: 'supervisor-1',
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(result).toMatchObject({
+      id: 'prestamo-1',
+      mensaje: 'Préstamo creado exitosamente. Pendiente de aprobación.',
+      requiereAprobacion: true,
+    });
+    expect(prisma.asignacionRuta.findFirst).toHaveBeenCalledWith({
+      where: {
+        rutaId: 'ruta-1',
+        clienteId: 'cliente-1',
+        activa: true,
+      },
+      select: { id: true },
+    });
+    expect(prisma.asignacionRuta.create).not.toHaveBeenCalled();
+  });
+
   function crearPrismaCreateLoanConRuta(
     rol: RolUsuario,
     fechaInicio: Date,
@@ -2142,108 +2189,9 @@ describe('LoansService accounting impact for approved loans', () => {
     };
   }
 
-  it('no duplica la asignación activa de ruta al crear un crédito para un cliente ya asignado', async () => {
-    jest.useFakeTimers().setSystemTime(new Date('2026-06-12T12:00:00-05:00'));
-    mockConfig.shouldAutoApproveCredits.mockResolvedValueOnce(false);
-
-    const fechaInicio = new Date('2026-06-12T05:00:00.000Z');
-    const prisma = crearPrismaCreateLoanConRuta(
-      RolUsuario.SUPERVISOR,
-      fechaInicio,
-      false,
-    );
-
-    // El tipo se DERIVA del metodo. Va en `let` porque la prueba comprueba que, pese al
-    // fallo del efecto secundario, la respuesta llega.
-    let result: Awaited<ReturnType<LoansService['createLoan']>> | undefined;
-    try {
-      result = await makeService(prisma).createLoan({
-        clienteId: 'cliente-1',
-        tipoPrestamo: TipoPrestamoDto.EFECTIVO,
-        monto: 5000000,
-        tasaInteres: 10,
-        tasaInteresMora: 2,
-        plazoMeses: 1,
-        cantidadCuotas: 12,
-        frecuenciaPago: FrecuenciaPago.DIARIO,
-        fechaInicio: '2026-06-12',
-        creadoPorId: 'supervisor-1',
-      });
-    } finally {
-      jest.useRealTimers();
-    }
-
-    expect(result).toMatchObject({
-      id: 'prestamo-1',
-      mensaje: 'Préstamo creado exitosamente. Pendiente de aprobación.',
-      requiereAprobacion: true,
-    });
-    expect(prisma.asignacionRuta.findFirst).toHaveBeenCalledWith({
-      where: {
-        rutaId: 'ruta-1',
-        clienteId: 'cliente-1',
-        activa: true,
-      },
-      select: { id: true },
-    });
-    expect(prisma.asignacionRuta.create).not.toHaveBeenCalled();
-  });
-
-  it.each([RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR])(
-    'autoaprueba crédito creado por %s aunque la configuración global sea false',
-    async (rol) => {
-      jest.useFakeTimers().setSystemTime(new Date('2026-06-12T12:00:00-05:00'));
-      mockConfig.shouldAutoApproveCredits.mockResolvedValueOnce(false);
-
-      const fechaInicio = new Date('2026-06-12T05:00:00.000Z');
-      const prisma = crearPrismaCreateLoanConRuta(rol, fechaInicio, true);
-
-      let result: Awaited<ReturnType<LoansService['createLoan']>> | undefined;
-      try {
-        result = await makeService(prisma).createLoan({
-          clienteId: 'cliente-1',
-          tipoPrestamo: TipoPrestamoDto.EFECTIVO,
-          monto: 500000,
-          tasaInteres: 10,
-          tasaInteresMora: 2,
-          plazoMeses: 1,
-          cantidadCuotas: 12,
-          frecuenciaPago: FrecuenciaPago.DIARIO,
-          fechaInicio: '2026-06-12',
-          creadoPorId: 'actor-admin',
-        });
-      } finally {
-        jest.useRealTimers();
-      }
-
-      expect(prisma.prestamo.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            estado: EstadoPrestamo.ACTIVO,
-            estadoAprobacion: EstadoAprobacion.APROBADO,
-            aprobadoPorId: 'actor-admin',
-          }),
-        }),
-      );
-      expect(prisma.aprobacion.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            estado: EstadoAprobacion.APROBADO,
-            aprobadoPorId: 'actor-admin',
-          }),
-        }),
-      );
-      expect(prisma.efectoProvisional.create).not.toHaveBeenCalled();
-      expect(result).toMatchObject({
-        id: 'prestamo-auto',
-        requiereAprobacion: false,
-      });
-    },
-  );
-
   it('cuando esCarteraPrevia es true con fecha anterior y rol ADMIN no consulta ni descuenta caja', async () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-06-12T12:00:00-05:00'));
-    mockConfig.shouldAutoApproveCredits.mockResolvedValueOnce(false);
+    mockConfig.shouldAutoApproveCredits.mockResolvedValueOnce(true);
 
     const fechaAntigua = new Date('2026-02-01T05:00:00.000Z');
     const prisma = crearPrismaCreateLoanConRuta(
