@@ -383,6 +383,10 @@ export class RoutesService {
     // abrir la suya no es un permiso que tenga sobre rutas ajenas.
     await this.assertSupervisorOwnRoute(rutaId, actor);
 
+    // El cobrador activa su jornada (tambien encolada sin senal): solo la
+    // ruta que tiene asignada. Para los demas roles no hace nada.
+    await this.assertCollectorOwnRoute(rutaId, actor);
+
     if (this.isDomingoBogota()) {
       throw new BadRequestException(
         'No se puede activar una ruta en domingo. No hay jornada operativa.',

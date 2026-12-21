@@ -1819,6 +1819,102 @@ describe('RoutesService role scoping', () => {
     jest.useRealTimers();
   });
 
+  it('un cobrador no puede activar la jornada de una ruta ajena', async () => {
+    const prisma = {
+      ruta: {
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      caja: {
+        findFirst: jest.fn(),
+      },
+    };
+    const service = makeService(prisma);
+
+    await expect(
+      service.activarRutaHoy('ruta-ajena', {
+        id: 'cobrador-propio',
+        rol: RolUsuario.COBRADOR,
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(prisma.ruta.findFirst).toHaveBeenCalledWith({
+      where: {
+        id: 'ruta-ajena',
+        eliminadoEn: null,
+        cobradorId: 'cobrador-propio',
+      },
+      select: { id: true },
+    });
+    expect(prisma.caja.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('un cobrador si puede activar la jornada de su propia ruta', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-06-12T04:15:00.000Z'));
+
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      transaccion: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({
+          id: 'activacion-cobrador',
+          fechaTransaccion: new Date('2026-06-12T04:15:00.000Z'),
+          tipoReferencia: 'ACTIVACION_RUTA',
+        }),
+      },
+      rutaJornada: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        upsert: jest.fn().mockResolvedValue({ id: 'jornada-1' }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      registroAuditoria: {
+        create: jest.fn().mockResolvedValue({ id: 'aud-1' }),
+      },
+    };
+    const prisma = {
+      ruta: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'ruta-1',
+          nombre: 'Ruta 1',
+          cobradorId: 'cobrador-1',
+          cobrador: {
+            id: 'cobrador-1',
+            nombres: 'Cobrador',
+            apellidos: 'Uno',
+          },
+          cajas: [{ id: 'caja-ruta-1' }],
+        }),
+      },
+      caja: {
+        findFirst: jest.fn().mockResolvedValue({ id: 'caja-ruta-1' }),
+      },
+      transaccion: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      rutaJornada: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      $transaction: jest.fn().mockImplementation((callback) => callback(tx)),
+    };
+
+    const resultado = await makeService(prisma).activarRutaHoy('ruta-1', {
+      id: 'cobrador-1',
+      rol: RolUsuario.COBRADOR,
+    });
+
+    expect(resultado.activadaHoy).toBe(true);
+    expect(tx.transaccion.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          idempotencyKey: 'ACTIVACION_RUTA:ruta-1:2026-06-11',
+        }),
+      }),
+    );
+
+    jest.useRealTimers();
+  });
+
   it('detecta activaciones antiguas sin RutaJornada como cierres pendientes', async () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-06-04T12:00:00.000Z'));
 
