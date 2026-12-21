@@ -1202,4 +1202,74 @@ describe('reconstruirPlanHistorico — lógica financiera', () => {
       tx,
     );
   });
+
+  it('tolera que la reconstrucción cambie el interés total al modificar el plazo', async () => {
+    const creditoConInteres = {
+      ...creditoHistorico,
+      tipoPrestamo: 'EFECTIVO',
+      monto: 1_000_000,
+      interesTotal: 100_000,
+      saldoPendiente: 600_000,
+      totalPagado: 500_000,
+      capitalPagado: 500_000,
+      cuotas: creditoHistorico.cuotas.slice(0, 2).map((c, i) => ({
+        ...c,
+        monto: 550_000,
+        montoCapital: 500_000,
+        montoInteres: 50_000,
+        montoPagado: i === 0 ? 500_000 : 0,
+        estado: i === 0 ? 'PARCIAL' : 'PENDIENTE',
+      })),
+    };
+    const { prisma, tx } = prismaDePrueba(creditoConInteres);
+    const calcNuevoInteres = () => ({
+      monto: 1_000_000,
+      interesTotal: 60_000,
+      cantidad: 2,
+      plazoInteresMeses: 2,
+      cuotas: [
+        { numeroCuota: 1, fechaVencimiento: dia('2026-02-01'), monto: 530_000, montoCapital: 500_000, montoInteres: 30_000 },
+        { numeroCuota: 2, fechaVencimiento: dia('2026-03-01'), monto: 530_000, montoCapital: 500_000, montoInteres: 30_000 },
+      ],
+    });
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-1',
+      { version: creditoHistorico.version, cantidadCuotas: 2, plazoMeses: 2, reconstruirPlan: true },
+      admin,
+      calcNuevoInteres,
+    );
+    expect(sim.interesTotal).toBe(60_000);
+    expect(sim.saldoPendiente).toBe(560_000);
+
+    await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-1',
+      { version: creditoHistorico.version, cantidadCuotas: 2, plazoMeses: 2, reconstruirPlan: true },
+      admin,
+      calcNuevoInteres,
+      {
+        confirmar: {
+          version: creditoHistorico.version,
+          cantidadCuotas: 2,
+          plazoMeses: 2,
+          reconstruirPlan: true,
+          huella: sim.huella,
+          motivo: 'Ajuste de plazo e interés en reconstrucción.',
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+      },
+    );
+
+    expect(tx.prestamo.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          interesTotal: 60_000,
+          saldoPendiente: 560_000,
+          plazoMeses: 2,
+        }),
+      }),
+    );
+  });
 });
