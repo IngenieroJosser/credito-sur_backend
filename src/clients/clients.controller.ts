@@ -104,6 +104,7 @@ export class ClientsController {
      * paginar, para que coincida con los conteos.
      */
     @Query('frecuencia') frecuencia: string,
+    @Query('estadoAprobacion') estadoAprobacion: string,
     @Request() req: RequestConUsuario,
     @Query('cursorId') cursorId?: string,
     @Query('hasta') hasta?: string,
@@ -120,6 +121,7 @@ export class ClientsController {
         limit: limit ? Number(limit) : 100,
         bandaMora: bandaMora || undefined,
         frecuencia: frecuencia || undefined,
+        estadoAprobacion: estadoAprobacion || undefined,
         cursorId,
         hasta,
         ids,

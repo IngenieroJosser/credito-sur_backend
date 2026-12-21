@@ -293,6 +293,66 @@ describe('getAllClients — estadísticas con 143 clientes', () => {
     expect(result.estadisticas.altoRiesgo).toBe(23);
   });
 
+  it('filtra por estadoAprobacion en SQL y antes de paginar', async () => {
+    const pendiente = { ...mockCliente('101'), estadoAprobacion: 'PENDIENTE' };
+
+    prisma.cliente.findMany
+      .mockResolvedValueOnce(Array.from({ length: 143 }, (_, i) => ({ id: String(i + 1) }))) // scope IDs
+      .mockResolvedValueOnce([pendiente]); // página: 1 pendiente del filtro
+
+    prisma.cliente.count
+      .mockResolvedValueOnce(1)    // totalFiltrado (where con estadoAprobacion)
+      .mockResolvedValueOnce(143)  // totalGlobal (scope)
+      .mockResolvedValueOnce(80)
+      .mockResolvedValueOnce(20);
+    prisma.cliente.aggregate.mockResolvedValue({ _avg: { puntaje: 85 } });
+    prisma.$queryRaw.mockResolvedValue([
+      { sin_mora: BigInt(90), riesgo_medio: BigInt(30), alto_riesgo: BigInt(23) },
+    ]);
+
+    const result = await getResult({
+      estadoAprobacion: 'PENDIENTE',
+      page: 2,
+      limit: 8,
+    });
+
+    const argsPagina = prisma.cliente.findMany.mock.calls[1][0];
+    expect(argsPagina.where.estadoAprobacion).toBe('PENDIENTE');
+    expect(argsPagina.take).toBe(8);
+    expect(argsPagina.skip).toBe(8);
+    expect(prisma.cliente.count.mock.calls[0][0].where.estadoAprobacion).toBe(
+      'PENDIENTE',
+    );
+    expect(result.paginacion).toEqual({
+      total: 1,
+      pagina: 2,
+      limite: 8,
+      totalPaginas: 1,
+    });
+    // Las tarjetas siguen siendo del scope completo, no del filtro.
+    expect(result.estadisticas.total).toBe(143);
+  });
+
+  it('ignora un estadoAprobacion inválido sin vaciar la lista', async () => {
+    prisma.cliente.findMany
+      .mockResolvedValueOnce([{ id: '1' }])
+      .mockResolvedValueOnce([mockCliente('1')]);
+    prisma.cliente.count
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(1)
+      .mockResolvedValueOnce(0);
+    prisma.cliente.aggregate.mockResolvedValue({ _avg: { puntaje: 85 } });
+    prisma.$queryRaw.mockResolvedValue([
+      { sin_mora: BigInt(1), riesgo_medio: BigInt(0), alto_riesgo: BigInt(0) },
+    ]);
+
+    await getResult({ estadoAprobacion: 'NO_EXISTE' });
+
+    const argsPagina = prisma.cliente.findMany.mock.calls[1][0];
+    expect(argsPagina.where.estadoAprobacion).toBeUndefined();
+  });
+
   it('scope de cobrador aísla clientes a su ruta', async () => {
     const idsCobrador = [{ id: '1' }, { id: '2' }, { id: '3' }];
     const clientesCobrador = idsCobrador.map((x) => mockCliente(x.id));
