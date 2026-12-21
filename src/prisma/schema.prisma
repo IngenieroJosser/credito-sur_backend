@@ -1264,6 +1264,18 @@ model Account {
   @@map("cuentas_contables")
 }
 
+/// Asiento del libro contable.
+///
+/// A.9: NO hay FK con `Transaccion` a proposito, no por descuido. El enlace es
+/// polimorfico por (`referenceType`, `referenceId`): casi siempre apuntan a la
+/// entidad de negocio real (PAGO -> Pago.id, GASTO -> Gasto.id, ARQUEO ->
+/// transaccion de arqueo, ...), y SOLO cuando el movimiento no trae referencia
+/// externa `referenceId` guarda el id de la `Transaccion` (ver
+/// `AccountingService.createTransaccion`: `referenceId: data.referenciaId ||
+/// t.id`). Como `referenceId` no es siempre un id de transaccion, una FK seria
+/// incorrecta. La integridad se sostiene en que nunca se borra un movimiento ni
+/// un asiento: se revierten (`ReversionPago`, `EfectoProvisional`). Hacer FK
+/// real exigiria una columna explicita `transaccionId`, que hoy no existe.
 model JournalEntry {
   id            String                @id @default(uuid())
   referenceType ReferenceTypeContable
@@ -1336,7 +1348,6 @@ enum RutaJornadaEstado {
   PENDIENTE_CIERRE
   CERRADA
   REGULARIZADA
-  ANULADA
 }
 
 enum TipoDiferenciaArqueo {
@@ -1414,6 +1425,22 @@ model RutaJornada {
   @@index([estado])
   @@index([fechaOperativa])
   @@map("rutas_jornadas")
+}
+
+/// Nonce anti-replay del receptor de sincronización del espejo (A.18).
+///
+/// Antes vivía en un `Map` en memoria del controlador: con varias instancias
+/// desplegadas, el nonce que registraba una no lo veía otra, y el mismo payload
+/// firmado podía entrar por la segunda. Persistido, el índice único `nonce` es
+/// la frontera real; `expiraEn` acota el crecimiento (se purgan los caducados).
+model NonceEspejo {
+  id       String   @id @default(uuid())
+  nonce    String   @unique
+  expiraEn DateTime
+  creadoEn DateTime @default(now())
+
+  @@index([expiraEn])
+  @@map("nonces_espejo")
 }
 
 model ArqueoCaja {

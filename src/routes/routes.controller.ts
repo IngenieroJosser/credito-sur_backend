@@ -58,8 +58,11 @@ export class RoutesController {
   @ApiResponse({ status: 201, description: 'Ruta creada exitosamente' })
   @ApiResponse({ status: 400, description: 'Datos inválidos' })
   @ApiResponse({ status: 409, description: 'El código de ruta ya existe' })
-  create(@Body() createRouteDto: CreateRouteDto) {
-    return this.routesService.create(createRouteDto);
+  create(
+    @Body() createRouteDto: CreateRouteDto,
+    @Request() req: RequestConUsuario,
+  ) {
+    return this.routesService.create(createRouteDto, req.user);
   }
 
   @Get()

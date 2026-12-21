@@ -252,6 +252,47 @@ export class CajasService {
     };
   }
 
+  /**
+   * El arqueo no puede cerrar sobre movimientos offline sin sincronizar.
+   *
+   * Se trajo aqui desde el arqueo legacy de AccountingService (endpoint
+   * `/accounting/cajas/:id/arqueos`, retirado para dejar un unico servicio de
+   * arqueo). Si el responsable de la caja tiene cola pendiente o conflictos
+   * sin resolver anteriores al cierre, primero se sincroniza y despues se
+   * arquea: de lo contrario el efectivo contado no corresponderia al saldo.
+   */
+  private async assertNoOfflinePendienteAntesArqueo(
+    cajaId: string,
+    cierreTimestamp: Date,
+  ) {
+    const caja = await this.prisma.caja.findUnique({
+      where: { id: cajaId },
+      select: { responsableId: true },
+    });
+    const usuarioIds = [caja?.responsableId].filter(
+      (id): id is string => typeof id === 'string' && id.length > 0,
+    );
+    const pendingSyncCount = await this.prisma.colaSincronizacion.count({
+      where: {
+        estado: { in: ['PENDIENTE', 'ERROR', 'CONFLICTO'] },
+        creadoEn: { lte: cierreTimestamp },
+        ...(usuarioIds.length ? { usuarioCreadorId: { in: usuarioIds } } : {}),
+      },
+    });
+    const pendingConflictCount = await this.prisma.syncConflict.count({
+      where: {
+        estadoResolucion: 'PENDIENTE',
+        creadoEn: { lte: cierreTimestamp },
+        ...(usuarioIds.length ? { creadoPorId: { in: usuarioIds } } : {}),
+      },
+    });
+    if (pendingSyncCount > 0 || pendingConflictCount > 0) {
+      throw new BadRequestException(
+        `No se puede registrar el arqueo: existen ${pendingSyncCount + pendingConflictCount} registros offline/conflictos pendientes anteriores al cierre.`,
+      );
+    }
+  }
+
   async confirmarArqueo(
     cajaId: string,
     fechaOperativa: string,
@@ -271,6 +312,8 @@ export class CajasService {
         'El efectivo contado no puede ser negativo',
       );
     }
+
+    await this.assertNoOfflinePendienteAntesArqueo(cajaId, new Date());
 
     return await this.prisma.$transaction(async (tx) => {
       const caja = await tx.caja.findUnique({

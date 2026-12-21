@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '../prisma/prisma.service';
+import type { Prisma } from '@prisma/client';
 import { MirrorEnvioService } from '../mirror/mirror-envio.service';
 import { esEntornoHistoricoAislado } from '../common/entorno-historico-aislado';
 
@@ -22,14 +23,13 @@ export class OutboxService {
    * espejo caido una hora, los eventos se abandonaban. BullMQ, que es lo que
    * se quito de en medio, reintentaba 1000 veces con espera exponencial.
    *
-   * Con el backoff de abajo, 80 intentos cubren 74 horas: un fin de semana
-   * largo con el VPS apagado y la replica se pone al dia el lunes.
-   *
-   * Ochenta parecen muchos y no lo son: de la octava espera en adelante va una
-   * hora entre intentos, asi que son unas 74 peticiones repartidas en tres
-   * dias. Mi primera cuenta decia que 18 bastaban para 72 horas; eran 12.
+   * Con el backoff de abajo (tope de una hora), 80 intentos cubrian solo 74
+   * horas: un puente largo o una semana del VPS apagado dejaba eventos
+   * abandonados para siempre. Se mantienen los 1000 intentos de BullMQ: unos
+   * 41 dias con una peticion por hora, suficiente para cualquier caida
+   * operativa, y el abandono se registra en el log.
    */
-  private readonly maxAttempts = 80;
+  private readonly maxAttempts = 1000;
   private processing = false;
 
   constructor(
@@ -50,7 +50,8 @@ export class OutboxService {
    *   3 intentos   2 min      8 o mas      1 h  (tope)
    *
    * Las siete primeras esperas suman 63 minutos; de la octava en adelante va
-   * una hora por intento, asi que los 80 cubren 74 horas desde la primera.
+   * una hora por intento. Con 1000 intentos se cubren unos 41 dias desde el
+   * primero.
    */
   protected esperaTrasFallo(attempts: number): number {
     const UNA_HORA = 60 * 60 * 1000;
@@ -71,11 +72,34 @@ export class OutboxService {
 
     try {
       const staleBefore = new Date(Date.now() - 10 * 60 * 1000);
+      const ahora = Date.now();
+
+      // El backoff se filtra en la consulta, no despues de `take(limit)`:
+      // antes se traian 100 eventos FAILED en espera y los PENDING nuevos se
+      // quedaban fuera del lote hasta que venciera su hora. La espera depende
+      // solo de `attempts` (tope una hora desde el intento 8), asi que se
+      // expresa como rangos por intento.
+      const fallidosListos: Prisma.OutboxEventWhereInput[] = [];
+      for (let intento = 1; intento <= 7; intento += 1) {
+        fallidosListos.push({
+          status: 'FAILED',
+          attempts: intento,
+          updatedAt: {
+            lte: new Date(ahora - this.esperaTrasFallo(intento)),
+          },
+        });
+      }
+      fallidosListos.push({
+        status: 'FAILED',
+        attempts: { gte: 8, lt: this.maxAttempts },
+        updatedAt: { lte: new Date(ahora - this.esperaTrasFallo(8)) },
+      });
+
       const events = await this.prisma.outboxEvent.findMany({
         where: {
           OR: [
             { status: 'PENDING' },
-            { status: 'FAILED', attempts: { lt: this.maxAttempts } },
+            ...fallidosListos,
             { status: 'PROCESSING', updatedAt: { lt: staleBefore } },
           ],
         },
@@ -83,16 +107,12 @@ export class OutboxService {
         take: limit,
       });
 
-      const ahora = Date.now();
       for (const event of events) {
         /*
-         * El backoff se aplica aqui y no en la consulta porque depende de
-         * `attempts`, y Prisma no compara dos columnas de la misma fila en un
-         * `where`. Son como mucho 100 filas por vuelta, asi que filtrarlas en
-         * memoria no cuesta nada.
-         *
-         * `updatedAt` es `@updatedAt` en el esquema, asi que lleva la hora del
-         * ultimo intento sin necesidad de una columna nueva ni de migracion.
+         * La consulta ya trae solo los FAILED cuya espera vencio. Esta
+         * comprobacion evita procesar una fila que cambio entre el `findMany`
+         * y el claim. `updatedAt` es `@updatedAt` en el esquema, asi que lleva
+         * la hora del ultimo intento sin necesidad de una columna nueva.
          */
         if (event.status === 'FAILED' && event.attempts > 0) {
           const desdeElUltimo = ahora - new Date(event.updatedAt).getTime();
@@ -110,6 +130,7 @@ export class OutboxService {
     eventType: string;
     aggregateType: string;
     payload: unknown;
+    attempts: number;
   }) {
     // Un PROCESSING viejo es un intento que murio a mitad (caida del proceso
     // entre el claim y el cierre). La consulta ya lo selecciona por `stale`,
@@ -157,6 +178,11 @@ export class OutboxService {
           lastError: message,
         },
       });
+      if (event.attempts + 1 >= this.maxAttempts) {
+        this.logger.error(
+          `[OUTBOX] Evento abandonado tras ${this.maxAttempts} intentos: ${event.eventType} (${event.id}): ${message}`,
+        );
+      }
     }
   }
 

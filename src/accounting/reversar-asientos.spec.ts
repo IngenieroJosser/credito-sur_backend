@@ -166,4 +166,34 @@ describe('Reversar asientos ya registrados', () => {
       data: { saldoActual: { increment: -150000 } },
     });
   });
+
+  it('respeta el cajaDelta explicito aunque difiera de debito - credito', async () => {
+    const asiento = {
+      id: 'asiento-con-delta',
+      referenceType: 'AJUSTE',
+      referenceId: 'ajuste-1',
+      lines: [
+        {
+          accountCode: '1.1.1',
+          debitAmount: 1000,
+          creditAmount: null,
+          cajaId: 'caja-oficina',
+          cajaDelta: 900,
+        },
+        { accountCode: '3.3', debitAmount: null, creditAmount: 1000 },
+      ],
+    };
+    const { service, tx } = servicio([asiento]);
+
+    await service.reversarAsientos(comoTransaccion(tx), {
+      referenceIds: ['ajuste-1'],
+      referenceTypes: ['AJUSTE'],
+      createdBy: 'admin-1',
+    });
+
+    expect(tx.caja.update).toHaveBeenCalledWith({
+      where: { id: 'caja-oficina' },
+      data: { saldoActual: { increment: -900 } },
+    });
+  });
 });

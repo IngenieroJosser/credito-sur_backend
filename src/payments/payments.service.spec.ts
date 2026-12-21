@@ -87,6 +87,7 @@ const mockNotificacionesGateway = {
 
 const mockLedgerService = {
   registrarPago: jest.fn().mockResolvedValue(undefined),
+  registrarAsiento: jest.fn().mockResolvedValue({ id: 'asiento-reversa' }),
   aplicarDeltaCajaSeguro: jest.fn().mockResolvedValue(undefined),
 };
 
@@ -400,7 +401,10 @@ describe('PaymentsService', () => {
           ),
           create: jest.fn(),
         },
-        journalEntry: { findFirst: jest.fn().mockResolvedValue(null) },
+        journalEntry: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn(),
+        },
         reversionPago: {
           create: jest.fn().mockResolvedValue({
             revertidoEn: new Date('2026-12-11T15:00:00Z'),
@@ -461,6 +465,61 @@ describe('PaymentsService', () => {
       expect(tx.detallePago.deleteMany).not.toHaveBeenCalled();
       expect(tx.recibo.deleteMany).not.toHaveBeenCalled();
       expect(tx.multimedia.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('escribe el asiento de reversa por el libro y no a mano', async () => {
+      const tx = prepararReversa(true);
+      const entradaOriginal = {
+        id: 'asiento-original',
+        referenceType: 'PAGO',
+        referenceId: 'pago',
+        lines: [
+          {
+            accountCode: '1.1.1',
+            debitAmount: new Prisma.Decimal(1000),
+            creditAmount: null,
+            cajaId: 'oficina',
+            cajaDelta: new Prisma.Decimal(1000),
+          },
+          {
+            accountCode: '1.3.1',
+            debitAmount: null,
+            creditAmount: new Prisma.Decimal(1000),
+            cajaId: null,
+            cajaDelta: null,
+          },
+        ],
+      };
+      tx.journalEntry.findFirst
+        .mockResolvedValueOnce(null) // no hay reversa previa
+        .mockResolvedValueOnce(entradaOriginal); // soporte contable del pago
+      await createModule({
+        $transaction: (cb: (t: typeof tx) => unknown) => cb(tx),
+      });
+
+      await service.revertPaymentForRepair(solicitud);
+
+      expect(mockLedgerService.registrarAsiento).toHaveBeenCalledWith(
+        expect.objectContaining({
+          referenceType: 'AJUSTE',
+          referenceId: 'REVERSO-pago',
+          createdBy: 'admin',
+          lines: [
+            expect.objectContaining({
+              accountCode: '1.1.1',
+              creditAmount: 1000,
+              cajaDelta: -1000,
+            }),
+            expect.objectContaining({
+              accountCode: '1.3.1',
+              debitAmount: 1000,
+            }),
+          ],
+        }),
+        tx,
+      );
+      expect(tx.journalEntry.create).not.toHaveBeenCalled();
+      expect(mockLedgerService.aplicarDeltaCajaSeguro).not.toHaveBeenCalled();
     });
 
     it('un reintento devuelve el mismo resultado sin volver a tocar cuotas ni caja', async () => {

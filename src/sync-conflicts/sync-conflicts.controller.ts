@@ -13,7 +13,7 @@ import { SyncConflictsService } from './sync-conflicts.service';
 import { CreateSyncConflictDto } from './dto/create-sync-conflict.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { Roles } from '../auth/decorators/roles.decorator';
+import { Roles, TODOS_LOS_ROLES } from '../auth/decorators/roles.decorator';
 import { RolUsuario } from '@prisma/client';
 import { RequestConUsuario } from '../common/types';
 
@@ -23,6 +23,7 @@ export class SyncConflictsController {
   constructor(private readonly syncConflictsService: SyncConflictsService) {}
 
   @Post('report-failed')
+  @Roles(...TODOS_LOS_ROLES)
   create(
     @Body() createSyncConflictDto: CreateSyncConflictDto,
     @Request() req: RequestConUsuario,

@@ -393,14 +393,19 @@ export class LedgerService {
     const execute = async (tx: TransaccionPrisma) => {
       // Fecha contable efectiva: la que reportan los informes
       // (`Transaccion.fechaTransaccion` ya la usa). Para los tipos con
-      // entidad de origen se toma su fecha efectiva; el resto queda NULL y
-      // los lectores caen a `createdAt`, que se conserva como fecha de
-      // registro.
-      const fechaContable = dto.fechaEfectiva ?? await this.resolverFechaContableEfectiva(
-        tx,
-        referenceType,
-        referenceId,
-      );
+      // entidad de origen se toma su fecha efectiva; si no hay fecha que
+      // resolver, se guarda la fecha de registro. Antes quedaba NULL y
+      // dependía de que cada lector cayera a `createdAt`: una consulta que
+      // filtrara solo por `fechaContable` perdía el asiento. Los asientos
+      // históricos con NULL siguen cubiertos por `rangoFechaLibro`.
+      const fechaContable =
+        dto.fechaEfectiva ??
+        (await this.resolverFechaContableEfectiva(
+          tx,
+          referenceType,
+          referenceId,
+        )) ??
+        new Date();
 
       // a. Crear el encabezado del asiento con sus líneas
       const journalEntry = await tx.journalEntry.create({
@@ -911,7 +916,9 @@ export class LedgerService {
             // Lo que salió de la caja vuelve y lo que entró sale.
             cajaDelta:
               line.cajaId && (debito > 0 || credito > 0)
-                ? credito - debito
+                ? line.cajaDelta !== null && line.cajaDelta !== undefined
+                  ? -Number(line.cajaDelta)
+                  : credito - debito
                 : undefined,
           };
         })
@@ -1086,28 +1093,26 @@ export class LedgerService {
     }> = [];
 
     for (const caja of cajas) {
-      const linesSum = await this.prisma.journalLine.aggregate({
-        where: { cajaId: caja.id },
-        _sum: { debitAmount: true, creditAmount: true, cajaDelta: true },
-      });
-
-      const debitos = linesSum._sum.debitAmount ?? new Prisma.Decimal(0);
-      const creditos = linesSum._sum.creditAmount ?? new Prisma.Decimal(0);
-
       // Las líneas guardadas desde que existe `cajaDelta` dicen exactamente
       // cuánto movieron la caja. Antes había que deducirlo como
       // débitos - créditos, que solo es correcto para cuentas de activo.
-      const conDelta = await this.prisma.journalLine.count({
+      // Las históricas tienen `cajaDelta` NULL: se suman por separado las
+      // explícitas y las heredadas. Antes, una sola línea antigua hacía que
+      // todo el libro de la caja se recalculara como débitos - créditos,
+      // descartando el delta explícito de las líneas nuevas.
+      const conDelta = await this.prisma.journalLine.aggregate({
         where: { cajaId: caja.id, cajaDelta: { not: null } },
+        _sum: { cajaDelta: true },
       });
-      const total = await this.prisma.journalLine.count({
-        where: { cajaId: caja.id },
+      const legado = await this.prisma.journalLine.aggregate({
+        where: { cajaId: caja.id, cajaDelta: null },
+        _sum: { debitAmount: true, creditAmount: true },
       });
 
       const saldoLibro =
-        total > 0 && conDelta === total
-          ? Number(linesSum._sum.cajaDelta ?? 0)
-          : Number(debitos) - Number(creditos);
+        Number(conDelta._sum.cajaDelta ?? 0) +
+        Number(legado._sum.debitAmount ?? 0) -
+        Number(legado._sum.creditAmount ?? 0);
       const saldoCaja = Number(caja.saldoActual);
       const diferencia = saldoCaja - saldoLibro;
 

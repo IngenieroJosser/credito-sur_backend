@@ -189,6 +189,12 @@ function buildMockPrisma(overrides: Record<string, unknown> = {}) {
     rutaJornada: {
       findFirst: jest.fn().mockResolvedValue(RUTA_JORNADA_ABIERTA),
     },
+    colaSincronizacion: {
+      count: jest.fn().mockResolvedValue(0),
+    },
+    syncConflict: {
+      count: jest.fn().mockResolvedValue(0),
+    },
     $transaction: jest.fn().mockImplementation((cb) => cb(txMock)),
     _tx: txMock,
     ...overrides,
@@ -311,6 +317,25 @@ describe('CajasService', () => {
   });
 
   describe('confirmarArqueo', () => {
+    it('rechaza el arqueo si hay cola offline o conflictos pendientes', async () => {
+      prisma.colaSincronizacion.count.mockResolvedValue(1);
+
+      await expect(
+        service.confirmarArqueo(
+          CAJA_RUTA_ACTIVA.id,
+          '2026-06-13',
+          5000000,
+          USUARIO_ADMIN.id,
+          undefined,
+          undefined,
+          undefined,
+          ACTOR_ADMIN,
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
     it('confirmar arqueo sin diferencia', async () => {
       const result = await service.confirmarArqueo(
         CAJA_RUTA_ACTIVA.id,

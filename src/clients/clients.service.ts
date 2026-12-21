@@ -746,6 +746,12 @@ export class ClientsService {
        * coincide, sin duplicarse ni romper conteos, paginación ni exportes.
        */
       frecuencia?: string;
+      /**
+       * Estado de aprobación del cliente (`PENDIENTE`, `APROBADO`,
+       * `RECHAZADO`). El filtro "Pendientes" de la lista se resuelve en SQL
+       * sobre el scope completo, no sobre la página visible.
+       */
+      estadoAprobacion?: string;
     },
     actor?: { id?: string; rol?: RolUsuario } | null,
   ) {
@@ -766,6 +772,7 @@ export class ClientsService {
         limit: limitRaw = 100,
         bandaMora,
         frecuencia,
+        estadoAprobacion,
       } = filters;
 
       // Paginación: tope en 200 para evitar cargar toda la tabla en memoria.
@@ -915,6 +922,27 @@ export class ClientsService {
         } else {
           this.logger.warn(
             `Frecuencia de pago inválida recibida: ${frecuencia}`,
+          );
+        }
+      }
+
+      // Filtro por estado de aprobación: antes "Pendientes" solo se filtraba
+      // en el navegador sobre la página cargada, así que un cliente pendiente
+      // en la posición 101 no aparecía nunca al filtrar.
+      if (
+        estadoAprobacion &&
+        estadoAprobacion !== '' &&
+        estadoAprobacion !== 'all'
+      ) {
+        const estado = unoDeLosPermitidos(
+          estadoAprobacion,
+          Object.values(EstadoAprobacion),
+        );
+        if (estado) {
+          where.estadoAprobacion = estado;
+        } else {
+          this.logger.warn(
+            `Estado de aprobación inválido recibido: ${estadoAprobacion}`,
           );
         }
       }

@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import {
   EstadoAprobacion,
+  Prisma,
   TipoAprobacion,
   TipoTransaccion,
 } from '@prisma/client';
@@ -13,27 +14,6 @@ import {
 import type { NotificacionesService } from '../notificaciones/notificaciones.service';
 import type { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
 import type { LedgerService } from './ledger.service';
-
-/**
- * Exige que el cierre haya devuelto la alerta de sobrante antes de leerla.
- *
- * El metodo devuelve varias formas segun lo que encuentre, y solo una trae
- * `alertaSobrante`. La prueba la leia directo y compilaba porque el cliente de
- * Prisma estaba tipado como `any` y con el todo el retorno.
- */
-const alertaSobranteDe = (resultado: unknown) => {
-  const alerta =
-    resultado && typeof resultado === 'object' && 'alertaSobrante' in resultado
-      ? (resultado as { alertaSobrante?: { candidatos: unknown[] } })
-          .alertaSobrante
-      : undefined;
-  if (!alerta) {
-    throw new Error(
-      `Se esperaba una alerta de sobrante y llego: ${JSON.stringify(resultado)}`,
-    );
-  }
-  return alerta;
-};
 
 const mockNotifications = {
   notifyApprovers: jest.fn().mockResolvedValue(undefined),
@@ -1132,11 +1112,9 @@ describe('AccountingService financial ledger controls', () => {
   it('clasifica egresos de deuda de cobrador como cuenta por cobrar y no como gasto', async () => {
     const prisma = buildPrismaMock();
     const service = makeService(prisma);
-    service.getSaldoDisponibleRuta = jest.fn().mockResolvedValue({
-      saldoDisponible: 100000,
-      recaudoDelDia: 100000,
-      gastosDelDia: 0,
-    });
+    prisma._tx.$queryRaw.mockResolvedValue([
+      { saldoActual: new Prisma.Decimal(100000), nombre: 'Caja Ruta 1' },
+    ]);
 
     await service.createTransaccion({
       cajaId: 'caja-ruta-1',
@@ -1371,6 +1349,55 @@ describe('AccountingService financial ledger controls', () => {
    * Lo que se exige es que no llegue a escribirse: ni transacción, ni asiento,
    * ni saldo tocado.
    */
+  describe('el egreso valida el saldo en libros dentro de la transaccion', () => {
+    it('rechaza el egreso que supera saldoActual sin crear transaccion ni asiento', async () => {
+      const prisma = buildPrismaMock();
+      prisma._tx.$queryRaw.mockResolvedValue([
+        { saldoActual: new Prisma.Decimal(100000), nombre: 'Caja Ruta 1' },
+      ]);
+
+      await expect(
+        makeService(prisma).createTransaccion({
+          cajaId: 'caja-ruta-1',
+          tipo: TipoTransaccion.EGRESO,
+          monto: 150000,
+          descripcion: 'egreso sin saldo',
+          creadoPorId: 'admin-1',
+        }),
+      ).rejects.toThrow(/No hay suficiente efectivo en Caja Ruta 1/);
+
+      expect(prisma._tx.$queryRaw).toHaveBeenCalled();
+      expect(prisma._tx.transaccion.create).not.toHaveBeenCalled();
+      expect(mockLedger.registrarAsiento).not.toHaveBeenCalled();
+    });
+
+    it('acepta el egreso que cabe en saldoActual y marca DEUDA_COBRADOR en ruta', async () => {
+      const prisma = buildPrismaMock();
+      prisma._tx.$queryRaw.mockResolvedValue([
+        { saldoActual: new Prisma.Decimal(120000), nombre: 'Caja Ruta 1' },
+      ]);
+
+      await makeService(prisma).createTransaccion({
+        cajaId: 'caja-ruta-1',
+        tipo: TipoTransaccion.EGRESO,
+        monto: 90000,
+        descripcion: 'egreso valido',
+        creadoPorId: 'admin-1',
+      });
+
+      expect(prisma._tx.transaccion.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            tipo: TipoTransaccion.EGRESO,
+            tipoReferencia: 'DEUDA_COBRADOR',
+          }),
+        }),
+      );
+      // Ya no se consulta la sumatoria del dia para decidir el egreso.
+      expect(prisma.pago.findMany).not.toHaveBeenCalled();
+    });
+  });
+
   describe('el signo de monto no puede invertir el movimiento', () => {
     const IMPOSIBLES: [string, number][] = [
       ['egreso negativo (creaba dinero)', -3000000],
@@ -1492,75 +1519,6 @@ describe('AccountingService financial ledger controls', () => {
         }),
       }),
     );
-  });
-
-  it('bloquea el arqueo cuando hay cola offline pendiente anterior o igual al cierre', async () => {
-    const prisma = buildPrismaMock({
-      colaSincronizacion: { count: jest.fn().mockResolvedValue(1) },
-      syncConflict: { count: jest.fn().mockResolvedValue(0) },
-    });
-
-    await expect(
-      makeService(prisma).registrarArqueo(
-        'caja-ruta-1',
-        { efectivoReal: 100000, saldoSistema: 100000, diferencia: 0 },
-        'admin-1',
-      ),
-    ).rejects.toThrow(BadRequestException);
-  });
-
-  it('en arqueo con sobrante devuelve candidatos morosos recientes de la ruta sin bloquear', async () => {
-    const prisma = buildPrismaMock();
-    prisma.cuota.findMany.mockResolvedValue([
-      {
-        id: 'cuota-1',
-        numeroCuota: 3,
-        fechaVencimiento: new Date('2026-05-08T12:00:00-05:00'),
-        monto: 10000,
-        montoPagado: 0,
-        prestamo: {
-          id: 'prestamo-1',
-          numeroPrestamo: 'PRES-1',
-          cliente: { id: 'cliente-1', nombres: 'Ana', apellidos: 'Rojas' },
-          pagos: [],
-        },
-      },
-    ]);
-
-    const result = await makeService(prisma).registrarArqueo(
-      'caja-ruta-1',
-      { efectivoReal: 110000, saldoSistema: 100000, diferencia: 10000 },
-      'admin-1',
-    );
-
-    expect(alertaSobranteDe(result).candidatos).toHaveLength(1);
-    expect(alertaSobranteDe(result).candidatos[0]).toMatchObject({
-      clienteId: 'cliente-1',
-      cliente: 'Ana Rojas',
-      prestamoId: 'prestamo-1',
-    });
-  });
-
-  it('ignora la diferencia que manda el cliente y la recalcula contra el saldo real de la caja', async () => {
-    const prisma = buildPrismaMock();
-
-    const result = await makeService(prisma).registrarArqueo(
-      'caja-ruta-1',
-      // El cliente miente: declara un sobrante de 999999 que no existe.
-      { efectivoReal: 100000, saldoSistema: 1, diferencia: 999999 },
-      'contador-1',
-    );
-
-    // saldoActual de la caja mock = 100000, efectivoReal = 100000 -> sin ajuste.
-    expect(prisma._tx.transaccion.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          tipo: TipoTransaccion.TRANSFERENCIA,
-          monto: 0,
-        }),
-      }),
-    );
-    expect(result).not.toHaveProperty('alertaSobrante');
   });
 
   it('prepara migración histórica en dry-run usando fecha de corte e idempotencia', async () => {

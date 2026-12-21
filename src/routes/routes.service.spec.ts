@@ -75,6 +75,17 @@ const makeService = (prisma: DobleDePrisma) => {
       prisma.$queryRaw = jest.fn().mockResolvedValue([]);
     }
 
+    /*
+     * `$transaction` por omision: ejecuta el callback con el propio doble,
+     * igual que las pruebas que lo declaran a mano. Se usa cuando el codigo
+     * pasa por una transaccion que la prueba no esta vigilando.
+     */
+    if (!prisma.$transaction) {
+      prisma.$transaction = jest.fn().mockImplementation(
+        (callback: (tx: DobleDePrisma) => unknown) => callback(prisma),
+      );
+    }
+
     /**
      * Valores neutros para los modelos que consulta la carga por lotes.
      *
@@ -1659,6 +1670,7 @@ describe('RoutesService role scoping', () => {
       rutaJornada: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         upsert: jest.fn().mockResolvedValue({ id: 'jornada-1' }),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       registroAuditoria: {
         create: jest.fn().mockResolvedValue({ id: 'aud-1' }),
@@ -1754,6 +1766,7 @@ describe('RoutesService role scoping', () => {
       rutaJornada: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         upsert: jest.fn().mockResolvedValue({ id: 'jornada-1' }),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       registroAuditoria: {
         create: jest.fn().mockResolvedValue({ id: 'aud-1' }),
@@ -1856,7 +1869,9 @@ describe('RoutesService role scoping', () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-06-04T12:00:00.000Z'));
 
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       rutaJornada: {
+        findMany: jest.fn().mockResolvedValue([]),
         findUnique: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({
           id: 'jornada-legacy',
@@ -2088,45 +2103,6 @@ describe('RoutesService role scoping', () => {
           jornadaId: 'jornada-1',
         }),
       );
-    });
-
-    it('no permite regularizar jornada anulada', async () => {
-      const prisma = {
-        ruta: {
-          findFirst: jest
-            .fn()
-            .mockResolvedValue({ id: 'ruta-1', nombre: 'Ruta 1' }),
-        },
-        $transaction: jest.fn().mockImplementation((callback) => {
-          const tx = {
-            rutaJornada: {
-              findUnique: jest.fn().mockResolvedValue({
-                id: 'jornada-1',
-                estado: 'ANULADA',
-              }),
-            },
-          };
-          return callback(tx);
-        }),
-      };
-
-      const service = makeService(prisma);
-      jest.spyOn(conPrivados(service), 'getDailyVisits').mockResolvedValue({
-        resumen: { meta: 100000, recaudo: 100000 },
-        visitas: [],
-      });
-      jest
-        .spyOn(conPrivados(service), 'getCierresPendientesRuta')
-        .mockResolvedValue([]);
-
-      await expect(
-        service.cerrarJornadaRegularizada(
-          'ruta-1',
-          '2026-06-13',
-          'Jornada regularizada',
-          { id: 'admin-1', rol: RolUsuario.ADMIN },
-        ),
-      ).rejects.toThrow(BadRequestException);
     });
 
     it('no permite regularizar jornada ya cerrada o regularizada', async () => {

@@ -653,7 +653,7 @@ export class PaymentsService {
       where: {
         rutaId,
         fechaOperativa,
-        estado: { in: ['CERRADA', 'REGULARIZADA', 'ANULADA'] },
+        estado: { in: ['CERRADA', 'REGULARIZADA'] },
       },
       select: { estado: true },
     });
@@ -3512,26 +3512,35 @@ export class PaymentsService {
 
     let asientoReversaId: string | undefined;
     if (soporte.originalEntry) {
-      const asiento = await tx.journalEntry.create({
-        data: {
+      /*
+       * La reversa se escribe por el libro, no a mano: `registrarAsiento`
+       * valida partida doble, al menos dos líneas, un solo lado por línea y
+       * pesos enteros, y aplica los deltas de caja por el mismo camino que
+       * cualquier otro asiento. Antes se creaba `journalEntry` directo con
+       * `cajaDelta` recalculado aparte: un error de signo o una línea torcida
+       * entraba sin validarse.
+       */
+      const asiento = await this.ledgerService.registrarAsiento(
+        {
           referenceType: 'AJUSTE',
           referenceId: reverseId,
           description: `Reverso administrativo de pago ${pago.numeroPago}`,
           createdBy: actorId,
-          lines: { create: soporte.lineasReversas },
+          lines: (soporte.lineasReversas ?? []).map((linea) => ({
+            accountCode: linea.accountCode,
+            debitAmount: linea.debitAmount
+              ? Number(linea.debitAmount)
+              : undefined,
+            creditAmount: linea.creditAmount
+              ? Number(linea.creditAmount)
+              : undefined,
+            cajaId: linea.cajaId ?? undefined,
+            cajaDelta: linea.cajaDelta ? Number(linea.cajaDelta) : undefined,
+          })),
         },
-        select: { id: true },
-      });
+        tx,
+      );
       asientoReversaId = asiento.id;
-
-      for (const [cajaId, delta] of soporte.deltasCaja) {
-        if (!delta.isZero())
-          await this.ledgerService.aplicarDeltaCajaSeguro( // NOSONAR: secuencial a proposito dentro de la transaccion/bucle
-            tx,
-            cajaId,
-            Number(delta),
-          );
-      }
     } else if (soporte.originalTransaccion) {
       await this.ledgerService.aplicarDeltaCajaSeguro(
         tx,

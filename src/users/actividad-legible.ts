@@ -80,6 +80,7 @@ export const FRASES: Record<string, string> = {
 
   // Rutas y jornada
   CREAR_RUTA: 'Creó una ruta',
+  ACTUALIZAR_RUTA: 'Modificó una ruta',
   TRASLADAR_CLIENTE: 'Trasladó un cliente de ruta',
   ASIGNAR_CLIENTE_RUTA: 'Asignó un cliente a una ruta',
   REMOVER_CLIENTE_RUTA: 'Quitó un cliente de una ruta',

@@ -13,7 +13,7 @@ import { PushService } from './push.service';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { Roles } from '../auth/decorators/roles.decorator';
+import { Roles, TODOS_LOS_ROLES } from '../auth/decorators/roles.decorator';
 import { RolUsuario } from '@prisma/client';
 import { SendPushNotificationDto } from './dto/send-push-notification.dto';
 
@@ -24,6 +24,7 @@ export class PushController {
   constructor(private readonly pushService: PushService) {}
 
   @Post('subscribe')
+  @Roles(...TODOS_LOS_ROLES)
   @ApiOperation({ summary: 'Suscribir usuario a notificaciones push' })
   async subscribe(
     @Body()
@@ -42,6 +43,7 @@ export class PushController {
   }
 
   @Delete('unsubscribe/:endpoint')
+  @Roles(...TODOS_LOS_ROLES)
   @ApiOperation({ summary: 'Desuscribir usuario de notificaciones push' })
   async unsubscribe(
     @Param('endpoint') endpoint: string,
@@ -69,6 +71,7 @@ export class PushController {
    * Devuelve el resultado para que la app muestre si la prueba llegó.
    */
   @Post('test')
+  @Roles(...TODOS_LOS_ROLES)
   @ApiOperation({
     summary: 'Enviar una notificación de prueba al usuario autenticado',
   })
