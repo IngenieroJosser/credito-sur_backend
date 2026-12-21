@@ -105,8 +105,16 @@ function prismaDePrueba(opciones: { conAsiento?: boolean } = {}) {
       create: jest.fn().mockResolvedValue({ id: 'trx-dev-1' }),
     },
     detallePago: { findMany: jest.fn().mockResolvedValue([]) },
-    caja: { findFirst: jest.fn().mockResolvedValue({ id: 'caja', nombre: 'Banco', codigo: 'CAJA-BANCO' }) },
-    ajusteCuota: { create: jest.fn().mockResolvedValue({ id: 'ajuste-cuota-1' }) },
+    caja: {
+      findFirst: jest.fn().mockResolvedValue({
+        id: 'caja',
+        nombre: 'Banco',
+        codigo: 'CAJA-BANCO',
+      }),
+    },
+    ajusteCuota: {
+      create: jest.fn().mockResolvedValue({ id: 'ajuste-cuota-1' }),
+    },
     aprobacion: { findFirst: jest.fn().mockResolvedValue(null) },
     cuota: {
       update: jest.fn().mockResolvedValue({}),
@@ -126,14 +134,22 @@ function prismaDePrueba(opciones: { conAsiento?: boolean } = {}) {
 
 describe('editarPlanAdministrativo', () => {
   const correccion = {
-    version: 3, correccionesCuotas: [{ cuotaId: 'cuota-1', montoCapital: 250000, montoInteres: 15000 }],
+    version: 3,
+    correccionesCuotas: [
+      { cuotaId: 'cuota-1', montoCapital: 250000, montoInteres: 15000 },
+    ],
   };
   function liquidado() {
     const base = prismaDePrueba();
     base.tx.prestamo.findFirst.mockResolvedValue({
-      ...creditoContabilizado, estado: 'PAGADO', saldoPendiente: 0,
-      cuotas: creditoContabilizado.cuotas.map(c => ({
-        ...c, estado: 'PAGADA', montoPagado: c.monto, fechaPago: c.fechaVencimiento,
+      ...creditoContabilizado,
+      estado: 'PAGADO',
+      saldoPendiente: 0,
+      cuotas: creditoContabilizado.cuotas.map((c) => ({
+        ...c,
+        estado: 'PAGADA',
+        montoPagado: c.monto,
+        fechaPago: c.fechaVencimiento,
       })),
     });
     return base;
@@ -141,19 +157,50 @@ describe('editarPlanAdministrativo', () => {
 
   it('la simulación no reabre; al confirmar solo se reabre la cuota con saldo', async () => {
     const { prisma, tx } = liquidado();
-    const datos = { version: 3, correccionesCuotas: [
-      { cuotaId: 'cuota-1', montoCapital: 250000, montoInteres: 35000 },
-    ] };
-    const sim = await editarPlanAdministrativo(prisma, 'prestamo-1', datos, admin, calcular,{ confirmar: undefined, ledger: ledger, generarNumero: undefined });
+    const datos = {
+      version: 3,
+      correccionesCuotas: [
+        { cuotaId: 'cuota-1', montoCapital: 250000, montoInteres: 35000 },
+      ],
+    };
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-1',
+      datos,
+      admin,
+      calcular,
+      { confirmar: undefined, ledger: ledger, generarNumero: undefined },
+    );
     expect(sim.saldoPendiente).toBe(10000);
     expect(tx.prestamo.update).not.toHaveBeenCalled();
-    await editarPlanAdministrativo(prisma, 'prestamo-1', datos, admin, calcular,{ confirmar: {
-      ...datos, motivo: 'Corregir obligación pactada', huella: sim.huella, tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
-    }, ledger: ledger, generarNumero: undefined });
+    await editarPlanAdministrativo(
+      prisma,
+      'prestamo-1',
+      datos,
+      admin,
+      calcular,
+      {
+        confirmar: {
+          ...datos,
+          motivo: 'Corregir obligación pactada',
+          huella: sim.huella,
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger: ledger,
+        generarNumero: undefined,
+      },
+    );
     expect(tx.cuota.update).toHaveBeenCalledTimes(1);
-    expect(tx.cuota.update).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ estado: 'PARCIAL', fechaPago: null, montoPagado: 275000 }),
-    }));
+    expect(tx.cuota.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          estado: 'PARCIAL',
+          fechaPago: null,
+          montoPagado: 275000,
+        }),
+      }),
+    );
   });
 
   it('en un artículo la corrección de capital no mueve la deuda ni el precio', async () => {
@@ -179,12 +226,23 @@ describe('editarPlanAdministrativo', () => {
     const datos = {
       version: 3,
       correccionesCuotas: [1, 2, 3, 4].map((n) => ({
-        cuotaId: `cuota-${n}`, montoCapital: 400_000, montoInteres: 0,
+        cuotaId: `cuota-${n}`,
+        montoCapital: 400_000,
+        montoInteres: 0,
       })),
     };
-    const sim = await editarPlanAdministrativo(prisma, 'prestamo-1', datos, admin, calcular, {
-      confirmar: undefined, ledger, generarNumero: undefined,
-    });
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-1',
+      datos,
+      admin,
+      calcular,
+      {
+        confirmar: undefined,
+        ledger,
+        generarNumero: undefined,
+      },
+    );
     // Las cuotas quedan con capital 400k (calendario de pago), pero la deuda
     // la manda el artículo: precio 1.68M − inicial 240k = 1.44M, sin cambios.
     expect(sim.totalFinal).toBe(1_440_000);
@@ -219,12 +277,23 @@ describe('editarPlanAdministrativo', () => {
     const datos = {
       version: 3,
       correccionesCuotas: [1, 2, 3, 4].map((n) => ({
-        cuotaId: `cuota-${n}`, montoCapital: 300_000, montoInteres: 0,
+        cuotaId: `cuota-${n}`,
+        montoCapital: 300_000,
+        montoInteres: 0,
       })),
     };
-    const sim = await editarPlanAdministrativo(prisma, 'prestamo-1', datos, admin, calcular, {
-      confirmar: undefined, ledger, generarNumero: undefined,
-    });
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-1',
+      datos,
+      admin,
+      calcular,
+      {
+        confirmar: undefined,
+        ledger,
+        generarNumero: undefined,
+      },
+    );
     // 4×300k = 1.2M de capital en cuotas, pero la deuda sigue siendo monto=1M:
     // saldo = 1M − 400k pagados = 600k, sin ajustes contables.
     expect(sim.totalFinal).toBe(1_000_000);
@@ -249,23 +318,41 @@ describe('editarPlanAdministrativo', () => {
       interesPagado: 0,
       numeroPrestamo: 'ART-JUD',
       cuotas: [
-        { ...cuota(1, '2028-01-10'), monto: 340_000, montoCapital: 340_000, montoInteres: 0,
-          estado: 'PAGADA' as const, montoPagado: 340_000, fechaPago: dia('2028-01-10') },
+        {
+          ...cuota(1, '2028-01-10'),
+          monto: 340_000,
+          montoCapital: 340_000,
+          montoInteres: 0,
+          estado: 'PAGADA' as const,
+          montoPagado: 340_000,
+          fechaPago: dia('2028-01-10'),
+        },
         ...[2, 3, 4].map((n) => ({
-          ...cuota(n, `2028-0${n}-10`), monto: 340_000, montoCapital: 340_000, montoInteres: 0,
+          ...cuota(n, `2028-0${n}-10`),
+          monto: 340_000,
+          montoCapital: 340_000,
+          montoInteres: 0,
         })),
       ],
     };
     const { prisma, tx } = prismaDePrueba();
     tx.prestamo.findFirst.mockResolvedValue(creditoDivergente);
-    const sim = await editarPlanAdministrativo(prisma, 'prestamo-1',
-      { version: 3, fechaSiguienteCuota: '2029-01-10' }, admin, calcular,
-      { confirmar: undefined, ledger, generarNumero: undefined });
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-1',
+      { version: 3, fechaSiguienteCuota: '2029-01-10' },
+      admin,
+      calcular,
+      { confirmar: undefined, ledger, generarNumero: undefined },
+    );
     // La cuota 1 está protegida (pagada); las 3 futuras reparten la deuda
     // restante ($660k), no el remanente del calendario ($1.02M).
     expect(sim.saldoPendiente).toBe(660_000);
     const capitalPlan = (sim.cuotas ?? []).reduce(
-      (s: number, c: { montoCapital?: number }) => s + Number(c.montoCapital ?? 0), 0);
+      (s: number, c: { montoCapital?: number }) =>
+        s + Number(c.montoCapital ?? 0),
+      0,
+    );
     expect(capitalPlan).toBe(1_000_000);
   });
 
@@ -289,9 +376,14 @@ describe('editarPlanAdministrativo', () => {
     };
     const { prisma, tx } = prismaDePrueba();
     tx.prestamo.findFirst.mockResolvedValue(creditoDivergente);
-    const sim = await editarPlanAdministrativo(prisma, 'prestamo-1',
-      { version: 3, fechaSiguienteCuota: '2029-01-10' }, admin, calcular,
-      { confirmar: undefined, ledger, generarNumero: undefined });
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-1',
+      { version: 3, fechaSiguienteCuota: '2029-01-10' },
+      admin,
+      calcular,
+      { confirmar: undefined, ledger, generarNumero: undefined },
+    );
     expect(sim.totalFinal).toBe(1_000_000);
     expect(sim.saldoPendiente).toBe(600_000);
   });
@@ -305,11 +397,23 @@ describe('editarPlanAdministrativo', () => {
       interesTotal: 120_000,
       cuotas: calcular().cuotas,
     });
-    const sim = await editarPlanAdministrativo(prisma, 'prestamo-1', cambios, admin, calcularCapital, {
-      confirmar: undefined, ledger, generarNumero: undefined,
-    });
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-1',
+      cambios,
+      admin,
+      calcularCapital,
+      {
+        confirmar: undefined,
+        ledger,
+        generarNumero: undefined,
+      },
+    );
     const capitalPlan = (sim.cuotas ?? []).reduce(
-      (s: number, c: { montoCapital?: number }) => s + Number(c.montoCapital ?? 0), 0);
+      (s: number, c: { montoCapital?: number }) =>
+        s + Number(c.montoCapital ?? 0),
+      0,
+    );
     // Sin historial protegido las 4 cuotas se regeneran: el capital repartido
     // debe ser el NUEVO monto (1.2M), no el registrado (1M).
     expect(capitalPlan).toBe(1_200_000);
@@ -317,15 +421,31 @@ describe('editarPlanAdministrativo', () => {
 
   it('no selecciona una caja por defecto ni el último de dos ingresos de cajas distintas', async () => {
     const { prisma, tx } = liquidado();
-    const cambios = { ...correccion, tratamientoExcedente: 'DEVOLUCION' as const };
-    const simular = () => editarPlanAdministrativo(prisma, 'prestamo-1', cambios, admin, calcular,{ confirmar: undefined, ledger: ledger, generarNumero: undefined });
+    const cambios = {
+      ...correccion,
+      tratamientoExcedente: 'DEVOLUCION' as const,
+    };
+    const simular = () =>
+      editarPlanAdministrativo(prisma, 'prestamo-1', cambios, admin, calcular, {
+        confirmar: undefined,
+        ledger: ledger,
+        generarNumero: undefined,
+      });
     await expect(simular()).rejects.toThrow(/pagos vigentes/);
-    tx.detallePago.findMany.mockResolvedValue(['a', 'b'].map(numeroPago => ({
-      cuotaId: 'cuota-1', monto: 5000, pago: { numeroPago, montoTotal: new Prisma.Decimal(5000) },
-    })));
-    tx.transaccion.findMany.mockResolvedValue(['a', 'b'].map(cajaId => ({
-      referenciaId: cajaId, monto: new Prisma.Decimal(5000), cajaId,
-    })));
+    tx.detallePago.findMany.mockResolvedValue(
+      ['a', 'b'].map((numeroPago) => ({
+        cuotaId: 'cuota-1',
+        monto: 5000,
+        pago: { numeroPago, montoTotal: new Prisma.Decimal(5000) },
+      })),
+    );
+    tx.transaccion.findMany.mockResolvedValue(
+      ['a', 'b'].map((cajaId) => ({
+        referenciaId: cajaId,
+        monto: new Prisma.Decimal(5000),
+        cajaId,
+      })),
+    );
     await expect(simular()).rejects.toThrow(/única caja/);
     expect(tx.transaccion.create).not.toHaveBeenCalled();
   });
@@ -349,12 +469,18 @@ describe('editarPlanAdministrativo', () => {
       'prestamo-1',
       cambios,
       admin,
-      calcular,{ confirmar: {
-        ...cambios,
-        huella: simulacion.huella,
-        motivo: 'La fecha de origen estaba mal digitada.',
-        tipoCambio: 'CORRECCION',
-      }, ledger: undefined, generarNumero: undefined });
+      calcular,
+      {
+        confirmar: {
+          ...cambios,
+          huella: simulacion.huella,
+          motivo: 'La fecha de origen estaba mal digitada.',
+          tipoCambio: 'CORRECCION',
+        },
+        ledger: undefined,
+        generarNumero: undefined,
+      },
+    );
     expect(confirmacion.huella).toBe(simulacion.huella);
     expect(tx.prestamo.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -385,7 +511,9 @@ describe('editarPlanAdministrativo', () => {
       'prestamo-1',
       cambios,
       admin,
-      calcularCapital,{ confirmar: undefined, ledger: ledger, generarNumero: undefined });
+      calcularCapital,
+      { confirmar: undefined, ledger: ledger, generarNumero: undefined },
+    );
     expect(simulacion.ajusteCartera).toEqual({
       desembolsoId: 'asiento-desembolso',
       diferenciaCapital: 200_000,
@@ -397,12 +525,18 @@ describe('editarPlanAdministrativo', () => {
         'prestamo-1',
         cambios,
         admin,
-        calcularCapital as never,{ confirmar: {
-          ...cambios,
-          huella: simulacion.huella,
-          motivo: 'Corrección de capital.',
-          tipoCambio: 'CORRECCION',
-        }, ledger: ledger as never, generarNumero: undefined }),
+        calcularCapital as never,
+        {
+          confirmar: {
+            ...cambios,
+            huella: simulacion.huella,
+            motivo: 'Corrección de capital.',
+            tipoCambio: 'CORRECCION',
+          },
+          ledger: ledger,
+          generarNumero: undefined,
+        },
+      ),
     ).rejects.toThrow(/ajuste de cartera/);
   });
 
@@ -500,7 +634,9 @@ describe('editarPlanAdministrativo', () => {
       'prestamo-1',
       cambios,
       admin,
-      calcularArticulo,{ confirmar: undefined, ledger: ledger, generarNumero: generarNumero });
+      calcularArticulo,
+      { confirmar: undefined, ledger: ledger, generarNumero: generarNumero },
+    );
     expect(simulacion.ajusteVenta).toEqual(
       expect.objectContaining({
         precioAnterior: 1_680_000,
@@ -517,13 +653,19 @@ describe('editarPlanAdministrativo', () => {
       'prestamo-1',
       cambios,
       admin,
-      calcularArticulo,{ confirmar: {
-        ...cambios,
-        huella: simulacion.huella,
-        motivo: 'La inicial real fue $200.000.',
-        tipoCambio: 'CORRECCION',
-        autorizaAjusteCartera: true,
-      }, ledger: ledger, generarNumero: generarNumero });
+      calcularArticulo,
+      {
+        confirmar: {
+          ...cambios,
+          huella: simulacion.huella,
+          motivo: 'La inicial real fue $200.000.',
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger: ledger,
+        generarNumero: generarNumero,
+      },
+    );
 
     expect(tx.transaccion.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -628,7 +770,9 @@ describe('editarPlanAdministrativo', () => {
       'prestamo-1',
       cambios,
       admin,
-      calcularArticulo,{ confirmar: undefined, ledger: ledger, generarNumero: undefined });
+      calcularArticulo,
+      { confirmar: undefined, ledger: ledger, generarNumero: undefined },
+    );
     expect(simulacion.cambioArticulo).toEqual(
       expect.objectContaining({
         productoAnteriorId: 'prod-viejo',
@@ -645,12 +789,18 @@ describe('editarPlanAdministrativo', () => {
         'prestamo-1',
         cambios,
         admin,
-        calcularArticulo as never,{ confirmar: {
-          ...cambios,
-          huella: simulacion.huella,
-          motivo: 'Se entregó otra nevera.',
-          tipoCambio: 'CORRECCION',
-        }, ledger: ledger as never, generarNumero: undefined }),
+        calcularArticulo as never,
+        {
+          confirmar: {
+            ...cambios,
+            huella: simulacion.huella,
+            motivo: 'Se entregó otra nevera.',
+            tipoCambio: 'CORRECCION',
+          },
+          ledger: ledger,
+          generarNumero: undefined,
+        },
+      ),
     ).rejects.toThrow(/ajuste de cartera/);
 
     await editarPlanAdministrativo(
@@ -658,13 +808,19 @@ describe('editarPlanAdministrativo', () => {
       'prestamo-1',
       cambios,
       admin,
-      calcularArticulo,{ confirmar: {
-        ...cambios,
-        huella: simulacion.huella,
-        motivo: 'Se entregó otra nevera.',
-        tipoCambio: 'CORRECCION',
-        autorizaAjusteCartera: true,
-      }, ledger: ledger, generarNumero: undefined });
+      calcularArticulo,
+      {
+        confirmar: {
+          ...cambios,
+          huella: simulacion.huella,
+          motivo: 'Se entregó otra nevera.',
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger: ledger,
+        generarNumero: undefined,
+      },
+    );
 
     expect(tx.producto.updateMany).toHaveBeenCalledWith({
       where: { id: 'prod-nuevo', stock: { gte: 2 } },
@@ -692,5 +848,66 @@ describe('editarPlanAdministrativo', () => {
       }),
       tx,
     );
+  });
+
+  it('tolera corregir cuotas de artículo de 212.500 a 170.000 cuando no quedan cuotas futuras', async () => {
+    const creditoArticulo = {
+      ...creditoContabilizado,
+      tipoPrestamo: 'ARTICULO',
+      productoId: 'prod-1',
+      cantidadProducto: 1,
+      monto: 850_000,
+      cuotaInicial: 0,
+      precioVentaArticulo: 850_000,
+      interesTotal: 0,
+      saldoPendiente: 850_000,
+      cuotas: [1, 2, 3, 4].map((n) => ({
+        ...cuota(n, `2025-0${n}-10`),
+        monto: 212_500,
+        montoCapital: 212_500,
+        montoInteres: 0,
+      })),
+    };
+    const prisma = {
+      $transaction: jest
+        .fn()
+        .mockImplementation((cb: (t: unknown) => unknown) =>
+          cb({
+            $queryRaw: jest.fn().mockResolvedValue([{ id: 'prestamo-1' }]),
+            prestamo: {
+              findFirst: jest.fn().mockResolvedValue(creditoArticulo),
+            },
+            aprobacion: { findFirst: jest.fn().mockResolvedValue(null) },
+            journalEntry: { findFirst: jest.fn().mockResolvedValue(null) },
+            transaccion: { findFirst: jest.fn().mockResolvedValue(null) },
+          }),
+        ),
+    } as unknown as PrismaService;
+    const calcular = () => ({
+      monto: 850_000,
+      interesTotal: 0,
+      cantidad: 4,
+      plazoInteresMeses: null,
+      cuotas: creditoArticulo.cuotas,
+    });
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-1',
+      {
+        version: 3,
+        correccionesCuotas: creditoArticulo.cuotas.map((c) => ({
+          cuotaId: c.id,
+          montoCapital: 170_000,
+          montoInteres: 0,
+        })),
+      },
+      admin,
+      calcular,
+      { confirmar: undefined, ledger, generarNumero: undefined },
+    );
+
+    expect(sim.cuotas?.every((c) => Number(c.monto) === 170_000)).toBe(true);
+    // La deuda del artículo sigue gobernada por precio − inicial ($850.000).
+    expect(sim.totalFinal).toBe(850_000);
   });
 });
