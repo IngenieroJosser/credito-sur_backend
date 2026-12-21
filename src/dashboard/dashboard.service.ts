@@ -2,9 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   aporteDeCuotaAMeta,
+  cargarCuotasCandidatasMeta,
   computeEficienciaRecaudo,
-  type CuotaParaMetaRecaudo,
-  type PeriodoDeMeta,
 } from '../reports/meta-recaudo';
 import { rangoFechaLibro } from '../accounting/fecha-contable';
 import { Prisma } from '@prisma/client';
@@ -180,121 +179,36 @@ export class DashboardService {
     endDate: Date,
     actor?: { id?: string; rol?: RolUsuario } | null,
   ): Promise<{ total: number; porCobrador: Map<string, number> }> {
-    const periodo: PeriodoDeMeta = {
+    const periodo = {
       inicio: getBogotaDayKey(startDate),
       fin: getBogotaDayKey(endDate),
     };
 
-    const cuotas = await this.prisma.cuota.findMany({
-      where: {
-        prestamo: {
-          eliminadoEn: null,
-          estado: {
-            in: [
-              EstadoPrestamo.ACTIVO,
-              EstadoPrestamo.EN_MORA,
-              EstadoPrestamo.PAGADO,
-            ],
-          },
-          ...this.ambitoPrestamo(actor),
+    const cuotas = await cargarCuotasCandidatasMeta(this.prisma, {
+      startDate,
+      endDate,
+      filtroPrestamo: {
+        estado: {
+          in: [
+            EstadoPrestamo.ACTIVO,
+            EstadoPrestamo.EN_MORA,
+            EstadoPrestamo.PAGADO,
+          ],
         },
-        AND: [
-          {
-            OR: [
-              { fechaVencimiento: { lte: endDate } },
-              { fechaVencimientoProrroga: { lte: endDate } },
-            ],
-          },
-          {
-            OR: [
-              {
-                estado: {
-                  in: [
-                    EstadoCuota.PENDIENTE,
-                    EstadoCuota.PARCIAL,
-                    EstadoCuota.VENCIDA,
-                    EstadoCuota.PRORROGADA,
-                  ],
-                },
-              },
-              {
-                estado: EstadoCuota.PAGADA,
-                fechaPago: { gte: startDate, lte: endDate },
-              },
-            ],
-          },
-        ],
-      },
-      select: {
-        id: true,
-        estado: true,
-        monto: true,
-        montoPagado: true,
-        fechaPago: true,
-        fechaVencimiento: true,
-        fechaVencimientoProrroga: true,
-        prestamo: {
-          select: {
-            cargaHistoricaEn: true,
-            ruta: { select: { cobradorId: true } },
-          },
-        },
+        ...this.ambitoPrestamo(actor),
       },
     });
-
-    // Lo cobrado a estas cuotas ANTES del periodo, pago a pago: es lo unico
-    // que la regla resta. Mismo recorte que en reports.service.
-    const cuotasConAlgoCobrado = cuotas
-      .filter((cuota) => Number(cuota.montoPagado || 0) > 0)
-      .map((cuota) => cuota.id);
-    const aplicacionesPorCuota = new Map<
-      string,
-      Array<{ fecha: Date; monto: number }>
-    >();
-    if (cuotasConAlgoCobrado.length > 0) {
-      const detalles = await this.prisma.detallePago.findMany({
-        where: {
-          cuotaId: { in: cuotasConAlgoCobrado },
-          pago: { fechaPago: { lt: startDate }, reversion: null },
-        },
-        select: {
-          cuotaId: true,
-          monto: true,
-          pago: { select: { fechaPago: true } },
-        },
-      });
-      for (const detalle of detalles) {
-        const lista = aplicacionesPorCuota.get(detalle.cuotaId) || [];
-        lista.push({
-          fecha: detalle.pago.fechaPago,
-          monto: Number(detalle.monto || 0),
-        });
-        aplicacionesPorCuota.set(detalle.cuotaId, lista);
-      }
-    }
 
     let total = 0;
     const porCobrador = new Map<string, number>();
     for (const cuota of cuotas) {
-      const paraRegla: CuotaParaMetaRecaudo & { id: string } = {
-        id: cuota.id,
-        estado: cuota.estado,
-        monto: cuota.monto,
-        montoPagado: cuota.montoPagado,
-        fechaPago: cuota.fechaPago,
-        fechaVencimiento: cuota.fechaVencimiento,
-        fechaVencimientoProrroga: cuota.fechaVencimientoProrroga,
-        cargaHistoricaEn: cuota.prestamo.cargaHistoricaEn,
-        aplicaciones: aplicacionesPorCuota.get(cuota.id) || [],
-      };
-      const aporte = aporteDeCuotaAMeta(paraRegla, periodo);
+      const aporte = aporteDeCuotaAMeta(cuota, periodo);
       if (aporte <= 0) continue;
       total += aporte;
-      const cobradorId = cuota.prestamo.ruta?.cobradorId;
-      if (cobradorId) {
+      if (cuota.cobradorId) {
         porCobrador.set(
-          cobradorId,
-          (porCobrador.get(cobradorId) || 0) + aporte,
+          cuota.cobradorId,
+          (porCobrador.get(cuota.cobradorId) || 0) + aporte,
         );
       }
     }
