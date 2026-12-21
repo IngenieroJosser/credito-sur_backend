@@ -497,22 +497,21 @@ describeConBaseAislada(
       });
       try {
         const cuota = m.credito.cuotas[0];
-        const futura = m.credito.cuotas[2];
+        const siguiente = m.credito.cuotas[1];
         const { cambios, simulacion } = await simularCorreccion(m, [
           { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
         ], 'CAPITAL');
-        // La cuota 2 también es exigible (vencida): primero la cascada, el
-        // resto prepaga capital desde la última cuota.
+        // El excedente prepaga capital desde la primera cuota futura hacia adelante.
         expect(simulacion.excedente!.total).toBe(10000);
         const aplicaciones = simulacion.excedente!.aplicaciones;
         expect(aplicaciones.length).toBeGreaterThan(0);
-        expect(aplicaciones.some((a) => a.numeroCuota === 3)).toBe(true);
+        expect(aplicaciones.some((a) => a.numeroCuota === 2)).toBe(true);
         await confirmarCorreccion(m, cambios, simulacion,
           'Excedente aplicado como abono a capital.');
         const cuotas = await cuotasDe(m.credito.id);
-        const ultima = cuotas[2];
-        expect(ultima.id).toBe(futura.id);
-        expect(Number(ultima.montoPagado)).toBeGreaterThan(0);
+        const adelantada = cuotas[1];
+        expect(adelantada.id).toBe(siguiente.id);
+        expect(Number(adelantada.montoPagado)).toBeGreaterThan(0);
         const despues = await prisma.prestamo.findUniqueOrThrow({ where: { id: m.credito.id } });
         expect(Number(despues.interesCondonado)).toBeGreaterThan(0);
       } finally {
