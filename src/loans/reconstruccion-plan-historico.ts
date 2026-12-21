@@ -12,7 +12,6 @@ import {
 } from '../importaciones/interes-credito';
 import { anexarSeguimientoPrestamo } from '../common/anexar-seguimiento';
 import { pesos } from '../common/dinero.util';
-import { getBogotaDayKey } from '../utils/date-utils';
 import type { UsuarioAutenticado } from '../common/types';
 import type { TransaccionPrisma } from '../prisma/prisma.service';
 import type {
@@ -20,12 +19,16 @@ import type {
   EditarPlanAdministrativoDto,
 } from './dto/editar-plan-administrativo.dto';
 import { recalcularResumenMoraCliente } from './mora.service';
-import type {
-  Calculadora,
-  CreditoEdicion,
-  EntradaEdicion,
-  InstantaneaPlan,
-  ResultadoEdicionPlan,
+import {
+  registrarAjusteVentaContable,
+  resolverAjustesDeCapital,
+  type AjusteVentaEdicion,
+  type Calculadora,
+  type CreditoEdicion,
+  type EntradaEdicion,
+  type InstantaneaPlan,
+  type LedgerEdicion,
+  type ResultadoEdicionPlan,
 } from './editar-plan-administrativo';
 
 /**
@@ -52,9 +55,16 @@ const ESTADO_POR_CUOTA: Record<PlanCuota['estado'], EstadoCuota> = {
 
 /** Campos que la reconstrucción no admite: el dinero del crédito no se toca. */
 const CAMPOS_PROHIBIDOS: (keyof EditarPlanAdministrativoDto)[] = [
-  'monto', 'cuotaInicial', 'precioPactado', 'productoId', 'tasaInteres',
-  'tipoAmortizacion', 'fechaInicio', 'fechaSiguienteCuota',
-  'correccionesCuotas', 'tratamientoExcedente',
+  'monto',
+  'cuotaInicial',
+  'precioPactado',
+  'productoId',
+  'tasaInteres',
+  'tipoAmortizacion',
+  'fechaInicio',
+  'fechaSiguienteCuota',
+  'correccionesCuotas',
+  'tratamientoExcedente',
 ];
 
 interface ContextoReconstruccion {
@@ -66,18 +76,31 @@ interface ContextoReconstruccion {
   actor: UsuarioAutenticado;
   confirmar?: ConfirmarPlanAdministrativoDto;
   hoy: string;
+  ledger?: LedgerEdicion;
+  generarNumero?: (prefijo: string) => string;
 }
 
-function validarCamposDeReconstruccion(cambios: EditarPlanAdministrativoDto) {
-  const prohibidos = CAMPOS_PROHIBIDOS.filter(campo => cambios[campo] !== undefined);
+function validarCamposDeReconstruccion(
+  cambios: EditarPlanAdministrativoDto,
+  credito: CreditoEdicion,
+) {
+  const sinInicialArticulo =
+    credito.tipoPrestamo === 'ARTICULO' && cambios.cuotaInicial === 0;
+  const prohibidos = CAMPOS_PROHIBIDOS.filter(
+    (campo) =>
+      cambios[campo] !== undefined &&
+      !(sinInicialArticulo && campo === 'cuotaInicial'),
+  );
   if (prohibidos.length) {
     throw new BadRequestException(
-      'La reconstrucción del plan solo cambia el número de cuotas, la frecuencia, el plazo y el primer vencimiento. ' +
-      'Capital, precio, inicial, tasa y método se ajustan con la edición normal del plan.',
+      'La reconstrucción del plan solo cambia el número de cuotas, la frecuencia, el plazo y el primer vencimiento ' +
+        '(o retirar la cuota inicial a 0 en artículos). Capital, precio, tasa y método se ajustan con la edición normal.',
     );
   }
   if (cambios.cantidadCuotas === undefined) {
-    throw new BadRequestException('Indique el nuevo número de cuotas para reconstruir el plan.');
+    throw new BadRequestException(
+      'Indique el nuevo número de cuotas para reconstruir el plan.',
+    );
   }
 }
 
@@ -86,21 +109,24 @@ function validarCamposDeReconstruccion(cambios: EditarPlanAdministrativoDto) {
  * tiene una relación financiera real que quedaría colgada.
  */
 async function verificarCuotasReemplazables(
-  tx: TransaccionPrisma, credito: CreditoEdicion,
+  tx: TransaccionPrisma,
+  credito: CreditoEdicion,
 ) {
-  const conPagos = credito.cuotas.find(c => c._count.detallesPago > 0);
+  const conPagos = credito.cuotas.find((c) => c._count.detallesPago > 0);
   if (conPagos) {
     throw new BadRequestException(
       `La cuota ${conPagos.numeroCuota} tiene pagos reales registrados: no se puede reconstruir el plan.`,
     );
   }
-  const conAjustes = credito.cuotas.find(c => (c.ajustesDestino?.length ?? 0) > 0);
+  const conAjustes = credito.cuotas.find(
+    (c) => (c.ajustesDestino?.length ?? 0) > 0,
+  );
   if (conAjustes) {
     throw new BadRequestException(
       `La cuota ${conAjustes.numeroCuota} tiene ajustes de excedente registrados: no se puede reconstruir el plan.`,
     );
   }
-  const ids = credito.cuotas.map(c => c.id);
+  const ids = credito.cuotas.map((c) => c.id);
   const ajustesOrigen = await tx.ajusteCuota.count({
     where: {
       prestamoId: credito.id,
@@ -112,14 +138,18 @@ async function verificarCuotasReemplazables(
       'El plan tiene ajustes de excedente registrados: no se puede reconstruir.',
     );
   }
-  const conProrroga = credito.cuotas.find(c =>
-    c.extensionId || c.fechaVencimientoProrroga || c.estado === EstadoCuota.PRORROGADA);
+  const conProrroga = credito.cuotas.find(
+    (c) =>
+      c.extensionId ||
+      c.fechaVencimientoProrroga ||
+      c.estado === EstadoCuota.PRORROGADA,
+  );
   if (conProrroga) {
     throw new BadRequestException(
       `La cuota ${conProrroga.numeroCuota} tiene una prórroga registrada: no se puede reconstruir el plan.`,
     );
   }
-  const conMora = credito.cuotas.find(c => Number(c.montoInteresMora) > 0);
+  const conMora = credito.cuotas.find((c) => Number(c.montoInteresMora) > 0);
   if (conMora) {
     throw new BadRequestException(
       `La cuota ${conMora.numeroCuota} tiene cargos de mora: no se puede reconstruir el plan.`,
@@ -136,14 +166,16 @@ async function verificarCuotasReemplazables(
 function verificarConciliacionActual(credito: CreditoEdicion) {
   const suma = (sel: (c: CreditoEdicion['cuotas'][number]) => number) =>
     pesos(credito.cuotas.reduce((s, c) => s + sel(c), 0));
-  const totalPagado = suma(c => Number(c.montoPagado));
-  const saldo = suma(c => Number(c.monto) - Number(c.montoPagado));
-  const capital = suma(c => Number(c.montoCapital));
-  const interes = suma(c => Number(c.montoInteres));
-  if (totalPagado !== pesos(Number(credito.totalPagado)) ||
-      saldo !== pesos(Number(credito.saldoPendiente)) ||
-      capital !== pesos(Number(credito.monto)) ||
-      interes !== pesos(Number(credito.interesTotal))) {
+  const totalPagado = suma((c) => Number(c.montoPagado));
+  const saldo = suma((c) => Number(c.monto) - Number(c.montoPagado));
+  const capital = suma((c) => Number(c.montoCapital));
+  const interes = suma((c) => Number(c.montoInteres));
+  if (
+    totalPagado !== pesos(Number(credito.totalPagado)) ||
+    saldo !== pesos(Number(credito.saldoPendiente)) ||
+    capital !== pesos(Number(credito.monto)) ||
+    interes !== pesos(Number(credito.interesTotal))
+  ) {
     throw new BadRequestException(
       'El plan registrado no concilia con los totales del crédito. Revise los soportes antes de reconstruirlo.',
     );
@@ -151,12 +183,20 @@ function verificarConciliacionActual(credito: CreditoEdicion) {
 }
 
 function filaInstantanea(c: {
-  numeroCuota: number; monto: number; montoCapital: number; montoInteres: number;
-  montoPagado: number; fechaVencimiento: Date; fechaVencimientoProrroga?: Date | null;
+  numeroCuota: number;
+  monto: number;
+  montoCapital: number;
+  montoInteres: number;
+  montoPagado: number;
+  fechaVencimiento: Date;
+  fechaVencimientoProrroga?: Date | null;
 }) {
   return {
-    numeroCuota: c.numeroCuota, monto: c.monto, montoCapital: c.montoCapital,
-    montoInteres: c.montoInteres, montoPagado: c.montoPagado,
+    numeroCuota: c.numeroCuota,
+    monto: c.monto,
+    montoCapital: c.montoCapital,
+    montoInteres: c.montoInteres,
+    montoPagado: c.montoPagado,
     fechaVencimiento: c.fechaVencimiento,
     fechaVencimientoProrroga: c.fechaVencimientoProrroga ?? null,
   };
@@ -164,34 +204,72 @@ function filaInstantanea(c: {
 
 function construirInstantaneasReconstruccion(
   credito: CreditoEdicion,
-  planCuotas: readonly PlanCuota[], estado: EstadoPrestamo, saldoFinal: number,
-  frecuencia: CreditoEdicion['frecuenciaPago'], plazoNuevo: number,
+  planCuotas: readonly PlanCuota[],
+  estado: EstadoPrestamo,
+  saldoFinal: number,
+  frecuencia: CreditoEdicion['frecuenciaPago'],
+  plazoNuevo: number,
+  montoNuevo: number,
+  inicialNueva: number,
 ): { antes: InstantaneaPlan; despues: InstantaneaPlan } {
-  const precio = credito.precioVentaArticulo === null ? null : Number(credito.precioVentaArticulo);
+  const precio =
+    credito.precioVentaArticulo === null
+      ? null
+      : Number(credito.precioVentaArticulo);
   const base = {
-    monto: Number(credito.monto), inicial: Number(credito.cuotaInicial),
-    precio, interes: Number(credito.interesTotal), notas: credito.notas,
-    plazo: credito.plazoMeses, tasa: Number(credito.tasaInteres), tipo: credito.tipoAmortizacion,
-    fechaInicio: credito.fechaInicio, productoId: credito.productoId,
-    costoArticulo: credito.costoArticulo === null ? null : Number(credito.costoArticulo),
+    interes: Number(credito.interesTotal),
+    notas: credito.notas,
+    plazo: credito.plazoMeses,
+    tasa: Number(credito.tasaInteres),
+    tipo: credito.tipoAmortizacion,
+    fechaInicio: credito.fechaInicio,
+    productoId: credito.productoId,
+    costoArticulo:
+      credito.costoArticulo === null ? null : Number(credito.costoArticulo),
   };
   const antes: InstantaneaPlan = {
-    ...base, saldo: Number(credito.saldoPendiente), estado: credito.estado,
-    frecuencia: credito.frecuenciaPago, fechaPrimerCobro: credito.fechaPrimerCobro,
-    cuotas: credito.cuotas.map(c => filaInstantanea({
-      numeroCuota: c.numeroCuota, monto: Number(c.monto), montoCapital: Number(c.montoCapital),
-      montoInteres: Number(c.montoInteres), montoPagado: Number(c.montoPagado),
-      fechaVencimiento: c.fechaVencimiento, fechaVencimientoProrroga: c.fechaVencimientoProrroga,
-    })),
+    ...base,
+    monto: Number(credito.monto),
+    inicial: Number(credito.cuotaInicial),
+    precio,
+    saldo: Number(credito.saldoPendiente),
+    estado: credito.estado,
+    frecuencia: credito.frecuenciaPago,
+    fechaPrimerCobro: credito.fechaPrimerCobro,
+    cuotas: credito.cuotas.map((c) =>
+      filaInstantanea({
+        numeroCuota: c.numeroCuota,
+        monto: Number(c.monto),
+        montoCapital: Number(c.montoCapital),
+        montoInteres: Number(c.montoInteres),
+        montoPagado: Number(c.montoPagado),
+        fechaVencimiento: c.fechaVencimiento,
+        fechaVencimientoProrroga: c.fechaVencimientoProrroga,
+      }),
+    ),
   };
   const despues: InstantaneaPlan = {
-    ...base, saldo: saldoFinal, estado, frecuencia, plazo: plazoNuevo,
+    ...base,
+    monto: montoNuevo,
+    inicial: inicialNueva,
+    precio:
+      precio ??
+      (credito.tipoPrestamo === 'ARTICULO' ? montoNuevo + inicialNueva : null),
+    saldo: saldoFinal,
+    estado,
+    frecuencia,
+    plazo: plazoNuevo,
     fechaPrimerCobro: planCuotas[0]?.fechaVencimiento,
-    cuotas: planCuotas.map(c => filaInstantanea({
-      numeroCuota: c.numeroCuota, monto: c.monto, montoCapital: c.montoCapital,
-      montoInteres: c.montoInteres, montoPagado: c.montoPagado,
-      fechaVencimiento: c.fechaVencimiento,
-    })),
+    cuotas: planCuotas.map((c) =>
+      filaInstantanea({
+        numeroCuota: c.numeroCuota,
+        monto: c.monto,
+        montoCapital: c.montoCapital,
+        montoInteres: c.montoInteres,
+        montoPagado: c.montoPagado,
+        fechaVencimiento: c.fechaVencimiento,
+      }),
+    ),
   };
   return { antes, despues };
 }
@@ -219,7 +297,9 @@ function conservarFechasPagoDelPlanAnterior(
   let acumulado = 0;
   let ultimaFecha: Date | null = null;
   const marcas: { hasta: number; fecha: Date | null }[] = [];
-  for (const c of [...cuotasViejas].sort((a, b) => a.numeroCuota - b.numeroCuota)) {
+  for (const c of [...cuotasViejas].sort(
+    (a, b) => a.numeroCuota - b.numeroCuota,
+  )) {
     acumulado += Number(c.montoPagado);
     if (c.fechaPago) ultimaFecha = c.fechaPago;
     marcas.push({ hasta: pesos(acumulado), fecha: ultimaFecha });
@@ -233,7 +313,8 @@ function conservarFechasPagoDelPlanAnterior(
     if (Number(c.montoPagado) <= 0) continue;
     ultimaConAbono = c;
     const hastaNuevo = pesos(acumuladoNuevo);
-    const marca = marcas.find((m) => m.hasta >= hastaNuevo) ?? marcas[marcas.length - 1];
+    const marca =
+      marcas.find((m) => m.hasta >= hastaNuevo) ?? marcas[marcas.length - 1];
     c.fechaPago = marca.fecha;
   }
   if (fechaUltimoPago && ultimaConAbono) {
@@ -246,35 +327,71 @@ function conservarFechasPagoDelPlanAnterior(
  * edición administrativa para que el modal no distinga el origen del plan.
  */
 export async function reconstruirPlanHistorico(
-  tx: TransaccionPrisma, ctx: ContextoReconstruccion,
+  tx: TransaccionPrisma,
+  ctx: ContextoReconstruccion,
 ): Promise<ResultadoEdicionPlan> {
-  const { id, credito, entrada, cambios, calculado, actor, confirmar, hoy } = ctx;
+  const {
+    id,
+    credito,
+    entrada,
+    cambios,
+    calculado,
+    actor,
+    confirmar,
+    hoy,
+    ledger,
+    generarNumero,
+  } = ctx;
   if (!credito.cargaHistoricaEn) {
     throw new BadRequestException(
       'La reconstrucción del plan solo aplica a créditos importados como cartera histórica.',
     );
   }
-  validarCamposDeReconstruccion(cambios);
+  validarCamposDeReconstruccion(cambios, credito);
   await verificarCuotasReemplazables(tx, credito);
   verificarConciliacionActual(credito);
-  if (pesos(calculado.monto) !== pesos(Number(credito.monto)) ||
-      pesos(calculado.interesTotal) !== pesos(Number(credito.interesTotal))) {
+  const sinInicialArticulo =
+    credito.tipoPrestamo === 'ARTICULO' && cambios.cuotaInicial === 0;
+  const montoNuevo = sinInicialArticulo ? entrada.monto : Number(credito.monto);
+  const inicialNueva = sinInicialArticulo ? 0 : Number(credito.cuotaInicial);
+  if (
+    pesos(calculado.monto) !== pesos(montoNuevo) ||
+    pesos(calculado.interesTotal) !== pesos(Number(credito.interesTotal))
+  ) {
     throw new BadRequestException(
       'La reconstrucción conserva el capital y el interés del crédito. Si el nuevo plan cambia esos valores, ajuste el plan con la edición normal.',
     );
   }
+  const ajusteVenta: AjusteVentaEdicion | null =
+    sinInicialArticulo && Number(credito.cuotaInicial) !== 0
+      ? (await resolverAjustesDeCapital(tx, entrada, cambios, ledger))
+          .ajusteVenta
+      : null;
   const filas = calculado.cuotas as Array<{
-    numeroCuota?: number; fechaVencimiento: Date; monto?: number;
-    montoCapital?: number; montoInteres?: number;
+    numeroCuota?: number;
+    fechaVencimiento: Date;
+    monto?: number;
+    montoCapital?: number;
+    montoInteres?: number;
   }>;
-  if (filas.length !== cambios.cantidadCuotas || filas.some((c, i) =>
-    c.numeroCuota !== i + 1 || !c.fechaVencimiento ||
-    ![c.monto, c.montoCapital, c.montoInteres].every(n => typeof n === 'number' && Number.isFinite(n)))) {
-    throw new BadRequestException('El plan calculado no tiene la cantidad de cuotas indicada.');
+  if (
+    filas.length !== cambios.cantidadCuotas ||
+    filas.some(
+      (c, i) =>
+        c.numeroCuota !== i + 1 ||
+        !c.fechaVencimiento ||
+        ![c.monto, c.montoCapital, c.montoInteres].every(
+          (n) => typeof n === 'number' && Number.isFinite(n),
+        ),
+    )
+  ) {
+    throw new BadRequestException(
+      'El plan calculado no tiene la cantidad de cuotas indicada.',
+    );
   }
 
   const frecuencia = entrada.frecuencia;
-  const planCuotas: PlanCuota[] = filas.map(c => ({
+  const planCuotas: PlanCuota[] = filas.map((c) => ({
     numeroCuota: c.numeroCuota as number,
     fechaVencimiento: c.fechaVencimiento,
     montoCapital: c.montoCapital as number,
@@ -287,29 +404,47 @@ export async function reconstruirPlanHistorico(
     fechaPago: null,
   }));
 
-  const totalAbonado = pesos(credito.cuotas.reduce((s, c) => s + Number(c.montoPagado), 0));
+  const totalAbonado = pesos(
+    credito.cuotas.reduce((s, c) => s + Number(c.montoPagado), 0),
+  );
   const fechasPago = credito.cuotas
-    .map(c => c.fechaPago)
+    .map((c) => c.fechaPago)
     .filter((f): f is Date => f !== null)
-    .map(f => f.getTime());
-  const fechaUltimoPago = fechasPago.length ? new Date(Math.max(...fechasPago)) : null;
+    .map((f) => f.getTime());
+  const fechaUltimoPago = fechasPago.length
+    ? new Date(Math.max(...fechasPago))
+    : null;
 
-  const avance = aplicarAvanceHistorico(planCuotas, 0, totalAbonado, fechaUltimoPago);
+  const avance = aplicarAvanceHistorico(
+    planCuotas,
+    0,
+    totalAbonado,
+    fechaUltimoPago,
+  );
   if (avance.montoNoAplicado > 0) {
     throw new BadRequestException(
       'El dinero abonado supera el total del plan reconstruido: aumente el número de cuotas o concilie el abonado.',
     );
   }
-  conservarFechasPagoDelPlanAnterior(planCuotas, credito.cuotas, fechaUltimoPago);
+  conservarFechasPagoDelPlanAnterior(
+    planCuotas,
+    credito.cuotas,
+    fechaUltimoPago,
+  );
   const totalPlan = pesos(planCuotas.reduce((s, c) => s + c.monto, 0));
   const saldoFinal = pesos(totalPlan - avance.totalPagado);
-  if (saldoFinal !== pesos(Number(credito.saldoPendiente))) {
+  const saldoEsperado = pesos(
+    Number(credito.saldoPendiente) + (montoNuevo - Number(credito.monto)),
+  );
+  if (saldoFinal !== saldoEsperado) {
     throw new BadRequestException(
       'El saldo resultante no coincide con el registrado. Revise los soportes antes de reconstruir el plan.',
     );
   }
   const estado = resolverEstadoPrestamoImportado(
-    planCuotas, saldoFinal, new Date(`${hoy}T23:59:59-05:00`),
+    planCuotas,
+    saldoFinal,
+    new Date(`${hoy}T23:59:59-05:00`),
   ) as EstadoPrestamo;
 
   // El plazo acompaña a la nueva forma del plan: si el usuario no lo envió
@@ -320,16 +455,35 @@ export async function reconstruirPlanHistorico(
   );
 
   const { antes, despues } = construirInstantaneasReconstruccion(
-    credito, planCuotas, estado, saldoFinal, frecuencia, plazoNuevo,
+    credito,
+    planCuotas,
+    estado,
+    saldoFinal,
+    frecuencia,
+    plazoNuevo,
+    montoNuevo,
+    inicialNueva,
   );
   const huella = huellaSnapshot({
-    id, version: credito.version, antes, despues,
+    id,
+    version: credito.version,
+    antes,
+    despues,
+    ajusteVenta,
     reconstruccionPlan: true,
     totalesPagados: [
-      credito.totalPagado, credito.capitalPagado, credito.interesPagado, credito.interesMoraPagado,
+      credito.totalPagado,
+      credito.capitalPagado,
+      credito.interesPagado,
+      credito.interesMoraPagado,
     ],
-    cuotas: credito.cuotas.map(c => [
-      c.id, c._count.detallesPago, c.estado, c.fechaPago, c.extensionId, Number(c.montoInteresMora),
+    cuotas: credito.cuotas.map((c) => [
+      c.id,
+      c._count.detallesPago,
+      c.estado,
+      c.fechaPago,
+      c.extensionId,
+      Number(c.montoInteresMora),
     ]),
   });
 
@@ -337,9 +491,12 @@ export async function reconstruirPlanHistorico(
     huella,
     interesTotal: Number(credito.interesTotal),
     devolucion: null,
-    totalFinal: Number(credito.monto) + Number(credito.interesTotal) - Number(credito.interesCondonado),
+    totalFinal:
+      montoNuevo +
+      Number(credito.interesTotal) -
+      Number(credito.interesCondonado),
     ajusteCartera: null,
-    ajusteVenta: null,
+    ajusteVenta,
     cambioArticulo: null,
     ajusteCorreccion: null,
     estadoPropuesto: estado,
@@ -350,24 +507,44 @@ export async function reconstruirPlanHistorico(
     saldoPendiente: saldoFinal,
     correccionesCuotas: [],
     excedente: {
-      total: 0, tratamiento: null, aplicaciones: [], remanentes: [],
-      interesCondonadoAdicional: 0, saldoAFavor: 0,
+      total: 0,
+      tratamiento: null,
+      aplicaciones: [],
+      remanentes: [],
+      interesCondonadoAdicional: 0,
+      saldoAFavor: 0,
     },
   };
   if (!confirmar) return resultado;
 
   if (confirmar.huella !== huella) {
-    throw new ConflictException('El crédito cambió después de la simulación. Revise el nuevo plan antes de guardar.');
+    throw new ConflictException(
+      'El crédito cambió después de la simulación. Revise el nuevo plan antes de guardar.',
+    );
   }
-  if (!confirmar.autorizaAjusteCartera || confirmar.tipoCambio !== 'CORRECCION') {
+  if (
+    !confirmar.autorizaAjusteCartera ||
+    confirmar.tipoCambio !== 'CORRECCION'
+  ) {
     throw new BadRequestException(
       'La reconstrucción del plan reemplaza todas las cuotas: autorícela como corrección de datos antes de guardar.',
     );
   }
 
+  if (ajusteVenta) {
+    await registrarAjusteVentaContable(
+      tx,
+      id,
+      credito,
+      actor,
+      ajusteVenta,
+      ledger,
+      generarNumero,
+    );
+  }
   await tx.cuota.deleteMany({ where: { prestamoId: id } });
   await tx.cuota.createMany({
-    data: planCuotas.map(c => ({
+    data: planCuotas.map((c) => ({
       prestamoId: id,
       numeroCuota: c.numeroCuota,
       fechaVencimiento: c.fechaVencimiento,
@@ -382,6 +559,7 @@ export async function reconstruirPlanHistorico(
   await tx.prestamo.update({
     where: { id, version: credito.version, eliminadoEn: null },
     data: {
+      ...(sinInicialArticulo ? { monto: montoNuevo, cuotaInicial: 0 } : {}),
       cantidadCuotas: planCuotas.length,
       frecuenciaPago: frecuencia,
       plazoMeses: plazoNuevo,
@@ -403,33 +581,50 @@ export async function reconstruirPlanHistorico(
     accion: 'Plan del crédito reconstruido (histórico)',
     detalle: confirmar.motivo,
   });
-  const json = (data: unknown) => structuredClone(data) as Prisma.InputJsonValue;
-  await tx.registroAuditoria.create({ data: {
-    usuarioId: actor.id, rolUsuario: actor.rol, accion: 'RECONSTRUIR_PLAN_HISTORICO',
-    entidad: 'Prestamo', entidadId: id,
-    valoresAnteriores: json(antes), valoresNuevos: json(despues),
-    cambios: {
-      motivo: confirmar.motivo, tipoCambio: confirmar.tipoCambio,
-      cantidadCuotasAnterior: credito.cantidadCuotas,
-      cantidadCuotasNueva: planCuotas.length,
-      totalAbonado: totalAbonado, saldoFinal,
-      // Detalle completo para la revisión posterior: la instantánea de la
-      // huella no guarda estado ni fechaPago por cuota.
-      cuotasAnteriores: credito.cuotas.map(c => ({
-        id: c.id, numeroCuota: c.numeroCuota, estado: c.estado,
-        monto: Number(c.monto), montoCapital: Number(c.montoCapital),
-        montoInteres: Number(c.montoInteres), montoPagado: Number(c.montoPagado),
-        fechaVencimiento: c.fechaVencimiento,
-        fechaVencimientoProrroga: c.fechaVencimientoProrroga,
-        fechaPago: c.fechaPago,
-      })),
-      cuotasNuevas: planCuotas.map(c => ({
-        numeroCuota: c.numeroCuota, estado: c.estado,
-        monto: c.monto, montoCapital: c.montoCapital, montoInteres: c.montoInteres,
-        montoPagado: c.montoPagado,
-        fechaVencimiento: c.fechaVencimiento, fechaPago: c.fechaPago,
-      })),
+  const json = (data: unknown) =>
+    structuredClone(data) as Prisma.InputJsonValue;
+  await tx.registroAuditoria.create({
+    data: {
+      usuarioId: actor.id,
+      rolUsuario: actor.rol,
+      accion: 'RECONSTRUIR_PLAN_HISTORICO',
+      entidad: 'Prestamo',
+      entidadId: id,
+      valoresAnteriores: json(antes),
+      valoresNuevos: json(despues),
+      cambios: {
+        motivo: confirmar.motivo,
+        tipoCambio: confirmar.tipoCambio,
+        cantidadCuotasAnterior: credito.cantidadCuotas,
+        cantidadCuotasNueva: planCuotas.length,
+        totalAbonado: totalAbonado,
+        saldoFinal,
+        // Detalle completo para la revisión posterior: la instantánea de la
+        // huella no guarda estado ni fechaPago por cuota.
+        cuotasAnteriores: credito.cuotas.map((c) => ({
+          id: c.id,
+          numeroCuota: c.numeroCuota,
+          estado: c.estado,
+          monto: Number(c.monto),
+          montoCapital: Number(c.montoCapital),
+          montoInteres: Number(c.montoInteres),
+          montoPagado: Number(c.montoPagado),
+          fechaVencimiento: c.fechaVencimiento,
+          fechaVencimientoProrroga: c.fechaVencimientoProrroga,
+          fechaPago: c.fechaPago,
+        })),
+        cuotasNuevas: planCuotas.map((c) => ({
+          numeroCuota: c.numeroCuota,
+          estado: c.estado,
+          monto: c.monto,
+          montoCapital: c.montoCapital,
+          montoInteres: c.montoInteres,
+          montoPagado: c.montoPagado,
+          fechaVencimiento: c.fechaVencimiento,
+          fechaPago: c.fechaPago,
+        })),
+      },
     },
-  } });
+  });
   return resultado;
 }

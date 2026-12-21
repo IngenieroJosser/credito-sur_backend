@@ -80,12 +80,22 @@ const calcularDosCuotas = () => ({
   plazoInteresMeses: null,
   cuotas: [
     {
-      numeroCuota: 1, fechaVencimiento: dia('2026-01-12'), monto: 640_000,
-      montoCapital: 640_000, montoInteres: 0, estado: 'PENDIENTE' as const, montoPagado: 0,
+      numeroCuota: 1,
+      fechaVencimiento: dia('2026-01-12'),
+      monto: 640_000,
+      montoCapital: 640_000,
+      montoInteres: 0,
+      estado: 'PENDIENTE' as const,
+      montoPagado: 0,
     },
     {
-      numeroCuota: 2, fechaVencimiento: dia('2026-01-19'), monto: 640_000,
-      montoCapital: 640_000, montoInteres: 0, estado: 'PENDIENTE' as const, montoPagado: 0,
+      numeroCuota: 2,
+      fechaVencimiento: dia('2026-01-19'),
+      monto: 640_000,
+      montoCapital: 640_000,
+      montoInteres: 0,
+      estado: 'PENDIENTE' as const,
+      montoPagado: 0,
     },
   ],
 });
@@ -124,15 +134,27 @@ describe('reconstruirPlanHistorico', () => {
   it('simula el plan nuevo redistribuyendo el abonado sin tocar la base', async () => {
     const { prisma, tx } = prismaDePrueba();
     const sim = await editarPlanAdministrativo(
-      prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
     );
     expect(sim.cuotas).toHaveLength(2);
-    expect(sim.cuotas[0]).toEqual(expect.objectContaining({
-      numeroCuota: 1, monto: 640_000, montoPagado: 640_000,
-    }));
-    expect(sim.cuotas[1]).toEqual(expect.objectContaining({
-      numeroCuota: 2, monto: 640_000, montoPagado: 100_000,
-    }));
+    expect(sim.cuotas[0]).toEqual(
+      expect.objectContaining({
+        numeroCuota: 1,
+        monto: 640_000,
+        montoPagado: 640_000,
+      }),
+    );
+    expect(sim.cuotas[1]).toEqual(
+      expect.objectContaining({
+        numeroCuota: 2,
+        monto: 640_000,
+        montoPagado: 100_000,
+      }),
+    );
     expect(sim.saldoPendiente).toBe(540_000);
     expect(sim.cuotasConservadas).toBe(0);
     expect(sim.huella).toMatch(/^[a-f0-9]{64}$/);
@@ -143,22 +165,46 @@ describe('reconstruirPlanHistorico', () => {
   it('confirma: reemplaza las cuotas y conserva los totales del crédito', async () => {
     const { prisma, tx } = prismaDePrueba();
     const sim = await editarPlanAdministrativo(
-      prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
     );
     await editarPlanAdministrativo(
-      prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,{ confirmar: {
-        ...cambios,
-        huella: sim.huella,
-        motivo: 'El plan importado tenía cuotas ficticias.',
-        tipoCambio: 'CORRECCION',
-        autorizaAjusteCartera: true,
-      }, ledger: undefined, generarNumero: undefined });
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
+      {
+        confirmar: {
+          ...cambios,
+          huella: sim.huella,
+          motivo: 'El plan importado tenía cuotas ficticias.',
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger: undefined,
+        generarNumero: undefined,
+      },
+    );
 
-    expect(tx.cuota.deleteMany).toHaveBeenCalledWith({ where: { prestamoId: 'prestamo-hist-1' } });
+    expect(tx.cuota.deleteMany).toHaveBeenCalledWith({
+      where: { prestamoId: 'prestamo-hist-1' },
+    });
     expect(tx.cuota.createMany).toHaveBeenCalledWith({
       data: expect.arrayContaining([
-        expect.objectContaining({ numeroCuota: 1, estado: 'PAGADA', montoPagado: 640_000 }),
-        expect.objectContaining({ numeroCuota: 2, estado: 'PARCIAL', montoPagado: 100_000 }),
+        expect.objectContaining({
+          numeroCuota: 1,
+          estado: 'PAGADA',
+          montoPagado: 640_000,
+        }),
+        expect.objectContaining({
+          numeroCuota: 2,
+          estado: 'PARCIAL',
+          montoPagado: 100_000,
+        }),
       ]),
     });
     expect(tx.prestamo.update).toHaveBeenCalledWith(
@@ -183,42 +229,84 @@ describe('reconstruirPlanHistorico', () => {
   it('persiste el plazo enviado y lo deriva de cuotas y frecuencia si no viene', async () => {
     const { prisma: prismaExplicito, tx: txExplicito } = prismaDePrueba();
     const simExplicito = await editarPlanAdministrativo(
-      prismaExplicito, 'prestamo-hist-1', { ...cambios, plazoMeses: 3 }, admin, calcularDosCuotas,
+      prismaExplicito,
+      'prestamo-hist-1',
+      { ...cambios, plazoMeses: 3 },
+      admin,
+      calcularDosCuotas,
     );
     await editarPlanAdministrativo(
-      prismaExplicito, 'prestamo-hist-1', { ...cambios, plazoMeses: 3 }, admin, calcularDosCuotas,{ confirmar: {
-        ...cambios, plazoMeses: 3,
-        huella: simExplicito.huella,
-        motivo: 'Corregir plazo junto con la reconstrucción.',
-        tipoCambio: 'CORRECCION',
-        autorizaAjusteCartera: true,
-      }, ledger: undefined, generarNumero: undefined });
+      prismaExplicito,
+      'prestamo-hist-1',
+      { ...cambios, plazoMeses: 3 },
+      admin,
+      calcularDosCuotas,
+      {
+        confirmar: {
+          ...cambios,
+          plazoMeses: 3,
+          huella: simExplicito.huella,
+          motivo: 'Corregir plazo junto con la reconstrucción.',
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger: undefined,
+        generarNumero: undefined,
+      },
+    );
     expect(txExplicito.prestamo.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ plazoMeses: 3 }) }),
+      expect.objectContaining({
+        data: expect.objectContaining({ plazoMeses: 3 }),
+      }),
     );
 
     const { prisma: prismaDerivado, tx: txDerivado } = prismaDePrueba();
     const simDerivado = await editarPlanAdministrativo(
-      prismaDerivado, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,
+      prismaDerivado,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
     );
     await editarPlanAdministrativo(
-      prismaDerivado, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,{ confirmar: {
-        ...cambios,
-        huella: simDerivado.huella,
-        motivo: 'Corregir plazo junto con la reconstrucción.',
-        tipoCambio: 'CORRECCION',
-        autorizaAjusteCartera: true,
-      }, ledger: undefined, generarNumero: undefined });
+      prismaDerivado,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
+      {
+        confirmar: {
+          ...cambios,
+          huella: simDerivado.huella,
+          motivo: 'Corregir plazo junto con la reconstrucción.',
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger: undefined,
+        generarNumero: undefined,
+      },
+    );
     // 2 cuotas semanales = 0,5 meses → se persiste redondeado como en el alta.
     expect(txDerivado.prestamo.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ plazoMeses: 1 }) }),
+      expect.objectContaining({
+        data: expect.objectContaining({ plazoMeses: 1 }),
+      }),
     );
   });
 
   it('rechaza créditos que no son de carga histórica', async () => {
-    const { prisma } = prismaDePrueba({ ...creditoHistorico, cargaHistoricaEn: null });
+    const { prisma } = prismaDePrueba({
+      ...creditoHistorico,
+      cargaHistoricaEn: null,
+    });
     await expect(
-      editarPlanAdministrativo(prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas),
+      editarPlanAdministrativo(
+        prisma,
+        'prestamo-hist-1',
+        cambios,
+        admin,
+        calcularDosCuotas,
+      ),
     ).rejects.toThrow(/cartera histórica/);
   });
 
@@ -226,11 +314,18 @@ describe('reconstruirPlanHistorico', () => {
     const credito = {
       ...creditoHistorico,
       cuotas: creditoHistorico.cuotas.map((c, i) =>
-        i === 0 ? { ...c, _count: { detallesPago: 1 } } : c),
+        i === 0 ? { ...c, _count: { detallesPago: 1 } } : c,
+      ),
     };
     const { prisma } = prismaDePrueba(credito);
     await expect(
-      editarPlanAdministrativo(prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas),
+      editarPlanAdministrativo(
+        prisma,
+        'prestamo-hist-1',
+        cambios,
+        admin,
+        calcularDosCuotas,
+      ),
     ).rejects.toThrow(/pagos reales/);
   });
 
@@ -238,17 +333,29 @@ describe('reconstruirPlanHistorico', () => {
     const conProrroga = {
       ...creditoHistorico,
       cuotas: creditoHistorico.cuotas.map((c, i) =>
-        i === 1 ? { ...c, fechaVencimientoProrroga: dia('2026-01-26') } : c),
+        i === 1 ? { ...c, fechaVencimientoProrroga: dia('2026-01-26') } : c,
+      ),
     };
     await expect(
       editarPlanAdministrativo(
-        prismaDePrueba(conProrroga).prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas),
+        prismaDePrueba(conProrroga).prisma,
+        'prestamo-hist-1',
+        cambios,
+        admin,
+        calcularDosCuotas,
+      ),
     ).rejects.toThrow(/prórroga/);
 
     const { prisma, tx } = prismaDePrueba();
     tx.ajusteCuota.count.mockResolvedValue(1);
     await expect(
-      editarPlanAdministrativo(prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas),
+      editarPlanAdministrativo(
+        prisma,
+        'prestamo-hist-1',
+        cambios,
+        admin,
+        calcularDosCuotas,
+      ),
     ).rejects.toThrow(/ajustes de excedente/);
   });
 
@@ -256,34 +363,67 @@ describe('reconstruirPlanHistorico', () => {
     const { prisma } = prismaDePrueba();
     await expect(
       editarPlanAdministrativo(
-        prisma, 'prestamo-hist-1', { ...cambios, monto: 999_999 }, admin, calcularDosCuotas),
+        prisma,
+        'prestamo-hist-1',
+        { ...cambios, monto: 999_999 },
+        admin,
+        calcularDosCuotas,
+      ),
     ).rejects.toThrow(/edición normal/);
     await expect(
       editarPlanAdministrativo(
-        prisma, 'prestamo-hist-1', { version: 5, reconstruirPlan: true }, admin, calcularDosCuotas),
+        prisma,
+        'prestamo-hist-1',
+        { version: 5, reconstruirPlan: true },
+        admin,
+        calcularDosCuotas,
+      ),
     ).rejects.toThrow(/número de cuotas/);
   });
 
   it('rechaza si el plan registrado no concilia con los totales', async () => {
-    const { prisma } = prismaDePrueba({ ...creditoHistorico, saldoPendiente: 999_999 });
+    const { prisma } = prismaDePrueba({
+      ...creditoHistorico,
+      saldoPendiente: 999_999,
+    });
     await expect(
-      editarPlanAdministrativo(prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas),
+      editarPlanAdministrativo(
+        prisma,
+        'prestamo-hist-1',
+        cambios,
+        admin,
+        calcularDosCuotas,
+      ),
     ).rejects.toThrow(/no concilia/);
   });
 
   it('exige autorización explícita al confirmar', async () => {
     const { prisma } = prismaDePrueba();
     const sim = await editarPlanAdministrativo(
-      prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
     );
     await expect(
       editarPlanAdministrativo(
-        prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,{ confirmar: {
-          ...cambios,
-          huella: sim.huella,
-          motivo: 'Plan ficticio importado.',
-          tipoCambio: 'CORRECCION',
-        }, ledger: undefined, generarNumero: undefined }),
+        prisma,
+        'prestamo-hist-1',
+        cambios,
+        admin,
+        calcularDosCuotas,
+        {
+          confirmar: {
+            ...cambios,
+            huella: sim.huella,
+            motivo: 'Plan ficticio importado.',
+            tipoCambio: 'CORRECCION',
+          },
+          ledger: undefined,
+          generarNumero: undefined,
+        },
+      ),
     ).rejects.toThrow(/autorícela/);
   });
 
@@ -291,13 +431,23 @@ describe('reconstruirPlanHistorico', () => {
     const { prisma } = prismaDePrueba();
     await expect(
       editarPlanAdministrativo(
-        prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,{ confirmar: {
-          ...cambios,
-          huella: 'a'.repeat(64),
-          motivo: 'Plan ficticio importado.',
-          tipoCambio: 'CORRECCION',
-          autorizaAjusteCartera: true,
-        }, ledger: undefined, generarNumero: undefined }),
+        prisma,
+        'prestamo-hist-1',
+        cambios,
+        admin,
+        calcularDosCuotas,
+        {
+          confirmar: {
+            ...cambios,
+            huella: 'a'.repeat(64),
+            motivo: 'Plan ficticio importado.',
+            tipoCambio: 'CORRECCION',
+            autorizaAjusteCartera: true,
+          },
+          ledger: undefined,
+          generarNumero: undefined,
+        },
+      ),
     ).rejects.toThrow(/cambió después de la simulación/);
   });
 });
@@ -305,10 +455,19 @@ describe('reconstruirPlanHistorico', () => {
 // Crédito EFECTIVO histórico con interés: 5 cuotas de $220.000
 // ($200.000 capital + $20.000 interés), abonado $600.000, saldo $500.000.
 const cuotaEfectivo = (
-  numeroCuota: number, estado: 'PAGADA' | 'PARCIAL' | 'PENDIENTE', montoPagado: number,
+  numeroCuota: number,
+  estado: 'PAGADA' | 'PARCIAL' | 'PENDIENTE',
+  montoPagado: number,
 ) => ({
-  ...cuotaHistorica(numeroCuota, `2026-0${numeroCuota}-0${numeroCuota}`, estado, montoPagado),
-  monto: 220_000, montoCapital: 200_000, montoInteres: 20_000,
+  ...cuotaHistorica(
+    numeroCuota,
+    `2026-0${numeroCuota}-0${numeroCuota}`,
+    estado,
+    montoPagado,
+  ),
+  monto: 220_000,
+  montoCapital: 200_000,
+  montoInteres: 20_000,
 });
 
 const creditoEfectivo = {
@@ -341,11 +500,14 @@ const calcularEfectivo = () => ({
   interesTotal: 100_000,
   cantidad: 2,
   plazoInteresMeses: 10,
-  cuotas: [1, 2].map(numeroCuota => ({
+  cuotas: [1, 2].map((numeroCuota) => ({
     numeroCuota,
     fechaVencimiento: dia(`2026-0${numeroCuota + 1}-15`),
-    monto: 550_000, montoCapital: 500_000, montoInteres: 50_000,
-    estado: 'PENDIENTE' as const, montoPagado: 0,
+    monto: 550_000,
+    montoCapital: 500_000,
+    montoInteres: 50_000,
+    estado: 'PENDIENTE' as const,
+    montoPagado: 0,
   })),
 });
 
@@ -353,32 +515,54 @@ describe('reconstruirPlanHistorico — lógica financiera', () => {
   it('EFECTIVO con interés: la cascada paga interés antes que capital y mueve los acumulados', async () => {
     const { prisma, tx } = prismaDePrueba(creditoEfectivo);
     const sim = await editarPlanAdministrativo(
-      prisma, 'prestamo-hist-ef', { version: 5, cantidadCuotas: 2, reconstruirPlan: true },
-      admin, calcularEfectivo,
+      prisma,
+      'prestamo-hist-ef',
+      { version: 5, cantidadCuotas: 2, reconstruirPlan: true },
+      admin,
+      calcularEfectivo,
     );
     // Abonado $600.000: cuota 1 completa ($550.000) + $50.000 de la cuota 2
     // (interés primero: $50.000 de interés, $0 de capital).
-    expect(sim.cuotas[0]).toEqual(expect.objectContaining({ montoPagado: 550_000 }));
-    expect(sim.cuotas[1]).toEqual(expect.objectContaining({ montoPagado: 50_000 }));
+    expect(sim.cuotas[0]).toEqual(
+      expect.objectContaining({ montoPagado: 550_000 }),
+    );
+    expect(sim.cuotas[1]).toEqual(
+      expect.objectContaining({ montoPagado: 50_000 }),
+    );
     expect(sim.saldoPendiente).toBe(500_000);
 
     await editarPlanAdministrativo(
-      prisma, 'prestamo-hist-ef', { version: 5, cantidadCuotas: 2, reconstruirPlan: true },
-      admin, calcularEfectivo,{ confirmar: {
-        version: 5, cantidadCuotas: 2, reconstruirPlan: true,
-        huella: sim.huella, motivo: 'Plan ficticio de importación.',
-        tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
-      }, ledger: undefined, generarNumero: undefined });
+      prisma,
+      'prestamo-hist-ef',
+      { version: 5, cantidadCuotas: 2, reconstruirPlan: true },
+      admin,
+      calcularEfectivo,
+      {
+        confirmar: {
+          version: 5,
+          cantidadCuotas: 2,
+          reconstruirPlan: true,
+          huella: sim.huella,
+          motivo: 'Plan ficticio de importación.',
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger: undefined,
+        generarNumero: undefined,
+      },
+    );
 
-    expect(tx.prestamo.update).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({
-        // interés 50.000 + 50.000 = 100.000; capital 500.000 + 0
-        interesPagado: 100_000,
-        capitalPagado: 500_000,
-        totalPagado: 600_000,
-        saldoPendiente: 500_000,
+    expect(tx.prestamo.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          // interés 50.000 + 50.000 = 100.000; capital 500.000 + 0
+          interesPagado: 100_000,
+          capitalPagado: 500_000,
+          totalPagado: 600_000,
+          saldoPendiente: 500_000,
+        }),
       }),
-    }));
+    );
     // La reconstrucción no mueve dinero: ningún asiento contable.
     const { prisma: prisma2 } = prismaDePrueba(creditoEfectivo);
     const ledgerConEspias = {
@@ -388,52 +572,104 @@ describe('reconstruirPlanHistorico — lógica financiera', () => {
       registrarExcedenteCuota: jest.fn(),
     };
     const sim2 = await editarPlanAdministrativo(
-      prisma2, 'prestamo-hist-ef', { version: 5, cantidadCuotas: 2, reconstruirPlan: true },
-      admin, calcularEfectivo,
+      prisma2,
+      'prestamo-hist-ef',
+      { version: 5, cantidadCuotas: 2, reconstruirPlan: true },
+      admin,
+      calcularEfectivo,
     );
     await editarPlanAdministrativo(
-      prisma2, 'prestamo-hist-ef', { version: 5, cantidadCuotas: 2, reconstruirPlan: true },
-      admin, calcularEfectivo,{ confirmar: {
-        version: 5, cantidadCuotas: 2, reconstruirPlan: true,
-        huella: sim2.huella, motivo: 'Plan ficticio de importación.',
-        tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
-      }, ledger: ledgerConEspias as never, generarNumero: undefined });
-    for (const espia of Object.values(ledgerConEspias)) expect(espia).not.toHaveBeenCalled();
+      prisma2,
+      'prestamo-hist-ef',
+      { version: 5, cantidadCuotas: 2, reconstruirPlan: true },
+      admin,
+      calcularEfectivo,
+      {
+        confirmar: {
+          version: 5,
+          cantidadCuotas: 2,
+          reconstruirPlan: true,
+          huella: sim2.huella,
+          motivo: 'Plan ficticio de importación.',
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger: ledgerConEspias,
+        generarNumero: undefined,
+      },
+    );
+    for (const espia of Object.values(ledgerConEspias))
+      expect(espia).not.toHaveBeenCalled();
   });
 
   it('abono cero: todas las cuotas quedan pendientes y el estado sale de las fechas', async () => {
     const sinAbono = {
       ...creditoHistorico,
       saldoPendiente: 1_280_000,
-      totalPagado: 0, capitalPagado: 0, interesPagado: 0,
-      cuotas: creditoHistorico.cuotas.map(c => ({ ...c, estado: 'PENDIENTE' as const, montoPagado: 0, fechaPago: null })),
+      totalPagado: 0,
+      capitalPagado: 0,
+      interesPagado: 0,
+      cuotas: creditoHistorico.cuotas.map((c) => ({
+        ...c,
+        estado: 'PENDIENTE' as const,
+        montoPagado: 0,
+        fechaPago: null,
+      })),
     };
     const { prisma, tx } = prismaDePrueba(sinAbono);
     const sim = await editarPlanAdministrativo(
-      prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
     );
-    expect(sim.cuotas.every(c => c.montoPagado === 0)).toBe(true);
+    expect(sim.cuotas.every((c) => c.montoPagado === 0)).toBe(true);
     expect(sim.saldoPendiente).toBe(1_280_000);
     await editarPlanAdministrativo(
-      prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,{ confirmar: {
-        ...cambios, huella: sim.huella, motivo: 'Plan ficticio sin abonos.',
-        tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
-      }, ledger: undefined, generarNumero: undefined });
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
+      {
+        confirmar: {
+          ...cambios,
+          huella: sim.huella,
+          motivo: 'Plan ficticio sin abonos.',
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger: undefined,
+        generarNumero: undefined,
+      },
+    );
     expect(tx.cuota.createMany).toHaveBeenCalledWith({
       data: expect.arrayContaining([
-        expect.objectContaining({ estado: 'PENDIENTE', montoPagado: 0, fechaPago: null }),
+        expect.objectContaining({
+          estado: 'PENDIENTE',
+          montoPagado: 0,
+          fechaPago: null,
+        }),
       ]),
     });
-    expect(tx.prestamo.update).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ capitalPagado: 0, totalPagado: 0, interesPagado: 0 }),
-    }));
+    expect(tx.prestamo.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          capitalPagado: 0,
+          totalPagado: 0,
+          interesPagado: 0,
+        }),
+      }),
+    );
   });
 
   it('abono que no alcanza a cubrir la primera cuota nueva: queda PARCIAL', async () => {
     const pocoAbono = {
       ...creditoHistorico,
       saldoPendiente: 1_230_000,
-      totalPagado: 50_000, capitalPagado: 50_000,
+      totalPagado: 50_000,
+      capitalPagado: 50_000,
       cuotas: [
         cuotaHistorica(1, '2026-01-12', 'PARCIAL', 50_000, '2026-01-10'),
         cuotaHistorica(2, '2026-01-19', 'PENDIENTE', 0),
@@ -443,9 +679,15 @@ describe('reconstruirPlanHistorico — lógica financiera', () => {
     };
     const { prisma } = prismaDePrueba(pocoAbono);
     const sim = await editarPlanAdministrativo(
-      prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
     );
-    expect(sim.cuotas[0]).toEqual(expect.objectContaining({ montoPagado: 50_000 }));
+    expect(sim.cuotas[0]).toEqual(
+      expect.objectContaining({ montoPagado: 50_000 }),
+    );
     expect(sim.cuotas[1].montoPagado).toBe(0);
     expect(sim.saldoPendiente).toBe(1_230_000);
   });
@@ -454,11 +696,17 @@ describe('reconstruirPlanHistorico — lógica financiera', () => {
     const credito = {
       ...creditoHistorico,
       cuotas: creditoHistorico.cuotas.map((c, i) =>
-        i === 0 ? { ...c, estado: 'PRORROGADA' as const } : c),
+        i === 0 ? { ...c, estado: 'PRORROGADA' as const } : c,
+      ),
     };
     await expect(
       editarPlanAdministrativo(
-        prismaDePrueba(credito).prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas),
+        prismaDePrueba(credito).prisma,
+        'prestamo-hist-1',
+        cambios,
+        admin,
+        calcularDosCuotas,
+      ),
     ).rejects.toThrow(/prórroga/);
   });
 
@@ -466,27 +714,44 @@ describe('reconstruirPlanHistorico — lógica financiera', () => {
     const conAjuste = {
       ...creditoHistorico,
       cuotas: creditoHistorico.cuotas.map((c, i) =>
-        i === 0 ? { ...c, ajustesDestino: [{ monto: 1000 }] } : c),
+        i === 0 ? { ...c, ajustesDestino: [{ monto: 1000 }] } : c,
+      ),
     };
     await expect(
       editarPlanAdministrativo(
-        prismaDePrueba(conAjuste).prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas),
+        prismaDePrueba(conAjuste).prisma,
+        'prestamo-hist-1',
+        cambios,
+        admin,
+        calcularDosCuotas,
+      ),
     ).rejects.toThrow(/ajustes de excedente/);
 
     const conMora = {
       ...creditoHistorico,
       cuotas: creditoHistorico.cuotas.map((c, i) =>
-        i === 0 ? { ...c, montoInteresMora: 5000 } : c),
+        i === 0 ? { ...c, montoInteresMora: 5000 } : c,
+      ),
     };
     await expect(
       editarPlanAdministrativo(
-        prismaDePrueba(conMora).prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas),
+        prismaDePrueba(conMora).prisma,
+        'prestamo-hist-1',
+        cambios,
+        admin,
+        calcularDosCuotas,
+      ),
     ).rejects.toThrow(/mora/);
 
     await expect(
       editarPlanAdministrativo(
-        prismaDePrueba({ ...creditoHistorico, interesCondonado: 10_000 }).prisma,
-        'prestamo-hist-1', cambios, admin, calcularDosCuotas),
+        prismaDePrueba({ ...creditoHistorico, interesCondonado: 10_000 })
+          .prisma,
+        'prestamo-hist-1',
+        cambios,
+        admin,
+        calcularDosCuotas,
+      ),
     ).rejects.toThrow(/condonado/);
   });
 
@@ -494,34 +759,81 @@ describe('reconstruirPlanHistorico — lógica financiera', () => {
     const { prisma } = prismaDePrueba();
     await expect(
       editarPlanAdministrativo(
-        prisma, 'prestamo-hist-1',
-        { ...cambios, correccionesCuotas: [{ cuotaId: 'cuota-vieja-1', montoCapital: 1, montoInteres: 0 }] },
-        admin, calcularDosCuotas),
+        prisma,
+        'prestamo-hist-1',
+        {
+          ...cambios,
+          correccionesCuotas: [
+            { cuotaId: 'cuota-vieja-1', montoCapital: 1, montoInteres: 0 },
+          ],
+        },
+        admin,
+        calcularDosCuotas,
+      ),
     ).rejects.toThrow(/edición normal/);
     await expect(
       editarPlanAdministrativo(
-        prisma, 'prestamo-hist-1', { ...cambios, soloCalendario: true }, admin, calcularDosCuotas),
+        prisma,
+        'prestamo-hist-1',
+        { ...cambios, soloCalendario: true },
+        admin,
+        calcularDosCuotas,
+      ),
     ).rejects.toThrow(/una sola corrección/);
     await expect(
       editarPlanAdministrativo(
-        prisma, 'prestamo-hist-1', { ...cambios, fechaSiguienteCuota: '2026-03-01' }, admin, calcularDosCuotas),
+        prisma,
+        'prestamo-hist-1',
+        { ...cambios, fechaSiguienteCuota: '2026-03-01' },
+        admin,
+        calcularDosCuotas,
+      ),
     ).rejects.toThrow(/edición normal/);
   });
 
   it('rechaza rol sin permiso y versión desactualizada al confirmar', async () => {
     const { prisma } = prismaDePrueba();
-    const cobrador: UsuarioAutenticado = { id: 'cob-1', rol: RolUsuario.COBRADOR };
-    await expect(
-      editarPlanAdministrativo(prisma, 'prestamo-hist-1', cambios, cobrador, calcularDosCuotas),
-    ).rejects.toThrow(/administración/);
-
-    const sim = await editarPlanAdministrativo(prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas);
+    const cobrador: UsuarioAutenticado = {
+      id: 'cob-1',
+      rol: RolUsuario.COBRADOR,
+    };
     await expect(
       editarPlanAdministrativo(
-        prisma, 'prestamo-hist-1', { ...cambios, version: 99 }, admin, calcularDosCuotas,{ confirmar: {
-          ...cambios, version: 99, huella: sim.huella, motivo: 'Plan ficticio importado.',
-          tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
-        }, ledger: undefined, generarNumero: undefined }),
+        prisma,
+        'prestamo-hist-1',
+        cambios,
+        cobrador,
+        calcularDosCuotas,
+      ),
+    ).rejects.toThrow(/administración/);
+
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
+    );
+    await expect(
+      editarPlanAdministrativo(
+        prisma,
+        'prestamo-hist-1',
+        { ...cambios, version: 99 },
+        admin,
+        calcularDosCuotas,
+        {
+          confirmar: {
+            ...cambios,
+            version: 99,
+            huella: sim.huella,
+            motivo: 'Plan ficticio importado.',
+            tipoCambio: 'CORRECCION',
+            autorizaAjusteCartera: true,
+          },
+          ledger: undefined,
+          generarNumero: undefined,
+        },
+      ),
     ).rejects.toThrow(/cambió/);
   });
 
@@ -533,44 +845,114 @@ describe('reconstruirPlanHistorico — lógica financiera', () => {
       registrarAjusteCostoArticulo: jest.fn(),
       registrarExcedenteCuota: jest.fn(),
     };
-    const sim = await editarPlanAdministrativo(prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas);
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
+    );
     await editarPlanAdministrativo(
-      prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas,{ confirmar: {
-        ...cambios, huella: sim.huella, motivo: 'Plan ficticio importado.',
-        tipoCambio: 'CORRECCION', autorizaAjusteCartera: true,
-      }, ledger: ledgerConEspias as never, generarNumero: undefined });
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
+      {
+        confirmar: {
+          ...cambios,
+          huella: sim.huella,
+          motivo: 'Plan ficticio importado.',
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger: ledgerConEspias,
+        generarNumero: undefined,
+      },
+    );
 
-    for (const espia of Object.values(ledgerConEspias)) expect(espia).not.toHaveBeenCalled();
+    for (const espia of Object.values(ledgerConEspias))
+      expect(espia).not.toHaveBeenCalled();
     const auditoria = tx.registroAuditoria.create.mock.calls[0][0].data;
     expect(auditoria.accion).toBe('RECONSTRUIR_PLAN_HISTORICO');
     expect(auditoria.cambios.cuotasAnteriores).toHaveLength(4);
-    expect(auditoria.cambios.cuotasAnteriores[2]).toEqual(expect.objectContaining({
-      numeroCuota: 3, estado: 'PARCIAL', montoPagado: 100_000,
-    }));
+    expect(auditoria.cambios.cuotasAnteriores[2]).toEqual(
+      expect.objectContaining({
+        numeroCuota: 3,
+        estado: 'PARCIAL',
+        montoPagado: 100_000,
+      }),
+    );
     expect(auditoria.cambios.cuotasNuevas).toHaveLength(2);
     // estadoSincronizacion queda pendiente para el sincronizador externo.
-    expect(tx.prestamo.update).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ estadoSincronizacion: 'PENDIENTE', version: { increment: 1 } }),
-    }));
+    expect(tx.prestamo.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          estadoSincronizacion: 'PENDIENTE',
+          version: { increment: 1 },
+        }),
+      }),
+    );
   });
 
   it('el mismo plan simula siempre la misma huella; otro número de cuotas cambia la huella', async () => {
     const { prisma } = prismaDePrueba();
-    const sim1 = await editarPlanAdministrativo(prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas);
-    const sim2 = await editarPlanAdministrativo(prisma, 'prestamo-hist-1', cambios, admin, calcularDosCuotas);
+    const sim1 = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
+    );
+    const sim2 = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
+    );
     expect(sim1.huella).toBe(sim2.huella);
 
     const calcularTres = () => ({
       ...calcularDosCuotas(),
       cantidad: 3,
       cuotas: [
-        { numeroCuota: 1, fechaVencimiento: dia('2026-01-11'), monto: 426_667, montoCapital: 426_667, montoInteres: 0, estado: 'PENDIENTE' as const, montoPagado: 0 },
-        { numeroCuota: 2, fechaVencimiento: dia('2026-01-18'), monto: 426_667, montoCapital: 426_667, montoInteres: 0, estado: 'PENDIENTE' as const, montoPagado: 0 },
-        { numeroCuota: 3, fechaVencimiento: dia('2026-01-25'), monto: 426_666, montoCapital: 426_666, montoInteres: 0, estado: 'PENDIENTE' as const, montoPagado: 0 },
+        {
+          numeroCuota: 1,
+          fechaVencimiento: dia('2026-01-11'),
+          monto: 426_667,
+          montoCapital: 426_667,
+          montoInteres: 0,
+          estado: 'PENDIENTE' as const,
+          montoPagado: 0,
+        },
+        {
+          numeroCuota: 2,
+          fechaVencimiento: dia('2026-01-18'),
+          monto: 426_667,
+          montoCapital: 426_667,
+          montoInteres: 0,
+          estado: 'PENDIENTE' as const,
+          montoPagado: 0,
+        },
+        {
+          numeroCuota: 3,
+          fechaVencimiento: dia('2026-01-25'),
+          monto: 426_666,
+          montoCapital: 426_666,
+          montoInteres: 0,
+          estado: 'PENDIENTE' as const,
+          montoPagado: 0,
+        },
       ],
     });
     const sim3 = await editarPlanAdministrativo(
-      prisma, 'prestamo-hist-1', { ...cambios, cantidadCuotas: 3 }, admin, calcularTres);
+      prisma,
+      'prestamo-hist-1',
+      { ...cambios, cantidadCuotas: 3 },
+      admin,
+      calcularTres,
+    );
     expect(sim3.huella).not.toBe(sim1.huella);
   });
 
@@ -579,14 +961,23 @@ describe('reconstruirPlanHistorico — lógica financiera', () => {
       ...calcularDosCuotas(),
       cantidad: 4,
       cuotas: creditoHistorico.cuotas.map((c, i) => ({
-        numeroCuota: i + 1, fechaVencimiento: c.fechaVencimiento,
-        monto: 320_000, montoCapital: 320_000, montoInteres: 0,
-        estado: 'PENDIENTE' as const, montoPagado: 0,
+        numeroCuota: i + 1,
+        fechaVencimiento: c.fechaVencimiento,
+        monto: 320_000,
+        montoCapital: 320_000,
+        montoInteres: 0,
+        estado: 'PENDIENTE' as const,
+        montoPagado: 0,
       })),
     });
     const { prisma } = prismaDePrueba();
     const sim = await editarPlanAdministrativo(
-      prisma, 'prestamo-hist-1', { ...cambios, cantidadCuotas: 4 }, admin, calcularMismo);
+      prisma,
+      'prestamo-hist-1',
+      { ...cambios, cantidadCuotas: 4 },
+      admin,
+      calcularMismo,
+    );
     expect(sim.cuotas).toHaveLength(4);
     expect(sim.saldoPendiente).toBe(540_000);
   });
@@ -595,17 +986,27 @@ describe('reconstruirPlanHistorico — lógica financiera', () => {
     // Abono $700.000 sobre un plan nuevo de una sola cuota de $640.000:
     // sobrarían $60.000 sin obligación que los explique.
     const unaSola = () => ({
-      monto: 1_280_000, interesTotal: 0, cantidad: 1, plazoInteresMeses: null,
-      cuotas: [{
-        numeroCuota: 1, fechaVencimiento: dia('2026-06-01'), monto: 640_000,
-        montoCapital: 640_000, montoInteres: 0,
-        estado: 'PENDIENTE' as const, montoPagado: 0,
-      }],
+      monto: 1_280_000,
+      interesTotal: 0,
+      cantidad: 1,
+      plazoInteresMeses: null,
+      cuotas: [
+        {
+          numeroCuota: 1,
+          fechaVencimiento: dia('2026-06-01'),
+          monto: 640_000,
+          montoCapital: 640_000,
+          montoInteres: 0,
+          estado: 'PENDIENTE' as const,
+          montoPagado: 0,
+        },
+      ],
     });
     const abonado700 = {
       ...creditoHistorico,
       saldoPendiente: 580_000,
-      totalPagado: 700_000, capitalPagado: 700_000,
+      totalPagado: 700_000,
+      capitalPagado: 700_000,
       cuotas: [
         cuotaHistorica(1, '2026-01-12', 'PAGADA', 320_000, '2026-01-10'),
         cuotaHistorica(2, '2026-01-19', 'PAGADA', 320_000, '2026-01-17'),
@@ -616,7 +1017,188 @@ describe('reconstruirPlanHistorico — lógica financiera', () => {
     const { prisma } = prismaDePrueba(abonado700);
     await expect(
       editarPlanAdministrativo(
-        prisma, 'prestamo-hist-1', { ...cambios, cantidadCuotas: 1 }, admin, unaSola),
+        prisma,
+        'prestamo-hist-1',
+        { ...cambios, cantidadCuotas: 1 },
+        admin,
+        unaSola,
+      ),
     ).rejects.toThrow(/supera el total del plan/);
+  });
+
+  it('ARTICULO histórico sin asiento previo: permite reconstruir retirando la inicial a 0 sin mover caja', async () => {
+    // Precio $1.490.000, inicial $210.000, monto $1.280.000 -> pasa a inicial 0, monto $1.490.000.
+    const calcularSinInicial = () => ({
+      monto: 1_490_000,
+      interesTotal: 0,
+      cantidad: 2,
+      plazoInteresMeses: null,
+      cuotas: [1, 2].map((numeroCuota) => ({
+        numeroCuota,
+        fechaVencimiento: dia(`2026-0${numeroCuota + 1}-05`),
+        monto: 745_000,
+        montoCapital: 745_000,
+        montoInteres: 0,
+        estado: 'PENDIENTE' as const,
+        montoPagado: 0,
+      })),
+    });
+    const { prisma, tx } = prismaDePrueba(creditoHistorico);
+    Object.assign(tx, {
+      journalEntry: { findFirst: jest.fn().mockResolvedValue(null) },
+      transaccion: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn(),
+      },
+    });
+    const cambiosSinInicial = {
+      ...cambios,
+      cantidadCuotas: 2,
+      cuotaInicial: 0,
+    };
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-1',
+      cambiosSinInicial,
+      admin,
+      calcularSinInicial,
+    );
+    expect(sim.ajusteVenta).toBeNull();
+    expect(sim.totalFinal).toBe(1_490_000);
+    // Abonado previo $740.000 sobre $1.490.000 -> saldo $750.000.
+    expect(sim.saldoPendiente).toBe(750_000);
+
+    await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-1',
+      cambiosSinInicial,
+      admin,
+      calcularSinInicial,
+      {
+        confirmar: {
+          ...cambiosSinInicial,
+          huella: sim.huella,
+          motivo: 'El cliente no dio cuota inicial; se financia completo.',
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger: undefined,
+        generarNumero: undefined,
+      },
+    );
+
+    expect(tx.prestamo.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          monto: 1_490_000,
+          cuotaInicial: 0,
+          saldoPendiente: 750_000,
+        }),
+      }),
+    );
+  });
+
+  it('ARTICULO contabilizado: al reconstruir retirando la inicial a 0 registra ajuste contable y movimiento de caja', async () => {
+    const calcularSinInicial = () => ({
+      monto: 1_490_000,
+      interesTotal: 0,
+      cantidad: 2,
+      plazoInteresMeses: null,
+      cuotas: [1, 2].map((numeroCuota) => ({
+        numeroCuota,
+        fechaVencimiento: dia(`2026-0${numeroCuota + 1}-05`),
+        monto: 745_000,
+        montoCapital: 745_000,
+        montoInteres: 0,
+        estado: 'PENDIENTE' as const,
+        montoPagado: 0,
+      })),
+    });
+    const { prisma, tx } = prismaDePrueba(creditoHistorico);
+    const transaccionCreate = jest.fn().mockResolvedValue({ id: 'tx-ajs-1' });
+    Object.assign(tx, {
+      journalEntry: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'venta-1',
+          lines: [{ cajaId: 'caja-oficina', accountCode: '1.1.1' }],
+        }),
+      },
+      transaccion: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: transaccionCreate,
+      },
+    });
+    const ledger = {
+      registrarAjusteCartera: jest.fn(),
+      registrarAjusteVentaArticulo: jest
+        .fn()
+        .mockResolvedValue({ id: 'asiento-venta-1' }),
+      registrarAjusteCostoArticulo: jest.fn(),
+      registrarExcedenteCuota: jest.fn(),
+    };
+    const cambiosSinInicial = {
+      ...cambios,
+      cantidadCuotas: 2,
+      cuotaInicial: 0,
+    };
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-1',
+      cambiosSinInicial,
+      admin,
+      calcularSinInicial,
+      { ledger },
+    );
+    expect(sim.ajusteVenta).toEqual({
+      precioAnterior: 1_490_000,
+      precioNuevo: 1_490_000,
+      inicialAnterior: 210_000,
+      inicialNueva: 0,
+      cajaId: 'caja-oficina',
+      cuentaCaja: '1.1.1',
+    });
+
+    await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-1',
+      cambiosSinInicial,
+      admin,
+      calcularSinInicial,
+      {
+        confirmar: {
+          ...cambiosSinInicial,
+          huella: sim.huella,
+          motivo: 'Anulación de inicial por error de captura.',
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger,
+        generarNumero: (p) => `${p}-001`,
+      },
+    );
+
+    expect(transaccionCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          numeroTransaccion: 'AJS-001',
+          cajaId: 'caja-oficina',
+          tipo: 'EGRESO',
+          monto: 210_000,
+          tipoReferencia: 'AJUSTE_CUOTA_INICIAL',
+        }),
+      }),
+    );
+    expect(ledger.registrarAjusteVentaArticulo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prestamoId: 'prestamo-hist-1',
+        precioAnterior: 1_490_000,
+        precioNuevo: 1_490_000,
+        inicialAnterior: 210_000,
+        inicialNueva: 0,
+        cajaId: 'caja-oficina',
+        cuentaCaja: '1.1.1',
+      }),
+      tx,
+    );
   });
 });
