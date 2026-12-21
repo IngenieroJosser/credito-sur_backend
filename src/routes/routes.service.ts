@@ -959,7 +959,7 @@ export class RoutesService {
     };
   }
 
-  async create(createRouteDto: CreateRouteDto) {
+  async create(createRouteDto: CreateRouteDto, actor?: RouteActor) {
     try {
       // El código se guarda siempre con el mismo formato (RT-NOMBRE): es lo que
       // se escribe en la columna "Ruta código" de las importaciones, y cuando
@@ -1071,38 +1071,43 @@ export class RoutesService {
           });
         }
 
+        // La auditoría va en la misma transacción: si falla, la ruta no queda
+        // creada sin rastro. El autor es quien la crea, no el cobrador asignado.
+        if (actor?.id) {
+          await this.auditService.create(
+            {
+              usuarioId: actor.id,
+
+              rolUsuario: actor.rol ?? null,
+
+              accion: 'CREAR_RUTA',
+
+              entidad: 'Ruta',
+
+              entidadId: createdRoute.id,
+
+              datosNuevos: {
+                codigo: createdRoute.codigo,
+
+                nombre: createdRoute.nombre,
+
+                descripcion: createdRoute.descripcion,
+
+                zona: createdRoute.zona,
+
+                cobrador: `${createdRoute.cobrador.nombres} ${createdRoute.cobrador.apellidos}`,
+
+                supervisor: createdRoute.supervisor
+                  ? `${createdRoute.supervisor.nombres} ${createdRoute.supervisor.apellidos}`
+                  : null,
+              },
+            },
+            tx,
+          );
+        }
+
         return createdRoute;
       });
-
-      // Registrar en auditoría
-
-      if (createRouteDto.cobradorId) {
-        await this.auditService.create({
-          usuarioId: createRouteDto.cobradorId,
-
-          accion: 'CREAR_RUTA',
-
-          entidad: 'Ruta',
-
-          entidadId: route.id,
-
-          datosNuevos: {
-            codigo: route.codigo,
-
-            nombre: route.nombre,
-
-            descripcion: route.descripcion,
-
-            zona: route.zona,
-
-            cobrador: `${route.cobrador.nombres} ${route.cobrador.apellidos}`,
-
-            supervisor: route.supervisor
-              ? `${route.supervisor.nombres} ${route.supervisor.apellidos}`
-              : null,
-          },
-        });
-      }
 
       if (createRouteDto.cobradorId) {
         await this.notificacionesService.create({
@@ -2158,6 +2163,37 @@ export class RoutesService {
           await tx.caja.updateMany({
             where: { rutaId: id, tipo: 'RUTA', activa: true },
             data: { responsableId: updateRouteDto.cobradorId },
+          });
+        }
+
+        // La auditoría de la edición va dentro de la misma transacción.
+        if (actor?.id) {
+          await tx.registroAuditoria.create({
+            data: {
+              usuarioId: actor.id,
+              rolUsuario: actor.rol ?? null,
+              accion: 'ACTUALIZAR_RUTA',
+              entidad: 'Ruta',
+              entidadId: route.id,
+              valoresAnteriores: {
+                codigo: existingRoute.codigo,
+                nombre: existingRoute.nombre,
+                descripcion: existingRoute.descripcion,
+                zona: existingRoute.zona,
+                cobradorId: existingRoute.cobradorId,
+                supervisorId: existingRoute.supervisorId,
+                coordinadorId: existingRoute.coordinadorId,
+              },
+              valoresNuevos: {
+                codigo: route.codigo,
+                nombre: route.nombre,
+                descripcion: route.descripcion,
+                zona: route.zona,
+                cobradorId: route.cobradorId,
+                supervisorId: route.supervisorId,
+                coordinadorId: route.coordinadorId,
+              },
+            },
           });
         }
 
@@ -4261,12 +4297,13 @@ export class RoutesService {
     },
     creadoPorId?: string,
     esUltimaJornada: boolean = true,
+    db: Pick<TransaccionPrisma, 'transaccion' | 'rutaJornada'> = this.prisma,
   ) {
     // Revisar si ya existen transacciones para esta jornada
     const { startDate: fechaOperativaStart, endDate: fechaOperativaEnd } =
       getBogotaStartEndOfDayFromKey(jornada.fechaOperativa);
 
-    const existingCierreRuta = await this.prisma.transaccion.findFirst({
+    const existingCierreRuta = await db.transaccion.findFirst({
       where: {
         cajaId: cajaRuta.id,
         tipoReferencia: 'CIERRE_RUTA',
@@ -4277,7 +4314,7 @@ export class RoutesService {
       },
     });
 
-    const existingDeudaCobrador = await this.prisma.transaccion.findFirst({
+    const existingDeudaCobrador = await db.transaccion.findFirst({
       where: {
         cajaId: cajaRuta.id,
         tipoReferencia: 'DEUDA_COBRADOR',
@@ -4345,7 +4382,7 @@ export class RoutesService {
     let cierreTransaccion = existingCierreRuta;
     if (existingCierreRuta) {
       // Actualizar el CIERRE_RUTA existente
-      cierreTransaccion = await this.prisma.transaccion.update({
+      cierreTransaccion = await db.transaccion.update({
         where: { id: existingCierreRuta.id },
         data: {
           descripcion: hayDescuadre
@@ -4356,7 +4393,7 @@ export class RoutesService {
       });
     } else {
       // Crear una nueva transacción CIERRE_RUTA
-      cierreTransaccion = await this.prisma.transaccion.create({
+      cierreTransaccion = await db.transaccion.create({
         data: {
           numeroTransaccion: `CR-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
           cajaId: cajaRuta.id,
@@ -4375,7 +4412,7 @@ export class RoutesService {
 
     // Enlazar la RutaJornada con el cierreTransaccionId si hace falta
     if (!jornada.cierreTransaccionId && cierreTransaccion) {
-      await this.prisma.rutaJornada.update({
+      await db.rutaJornada.update({
         where: { id: jornada.id },
         data: { cierreTransaccionId: cierreTransaccion.id },
       });
@@ -4387,7 +4424,7 @@ export class RoutesService {
 
       if (existingDeudaCobrador) {
         // Actualizar la DEUDA_COBRADOR existente
-        await this.prisma.transaccion.update({
+        await db.transaccion.update({
           where: { id: existingDeudaCobrador.id },
           data: {
             monto: deudaTotal,
@@ -4397,7 +4434,7 @@ export class RoutesService {
         });
       } else {
         // Crear una nueva DEUDA_COBRADOR
-        await this.prisma.transaccion.create({
+        await db.transaccion.create({
           data: {
             numeroTransaccion: `DC-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
             cajaId: cajaRuta.id,
@@ -4413,7 +4450,7 @@ export class RoutesService {
       }
     } else if (existingDeudaCobrador) {
       // Si ya no hay descuadre pero existía una DEUDA_COBRADOR, eliminarla
-      await this.prisma.transaccion.delete({
+      await db.transaccion.delete({
         where: { id: existingDeudaCobrador.id },
       });
     }
@@ -4440,43 +4477,57 @@ export class RoutesService {
     const hoyKey = getBogotaDayKey(new Date());
     const { startDate: inicioHoy } = getBogotaStartEndOfDayFromKey(hoyKey);
 
-    // Las jornadas de dias anteriores que siguen ABIERTAS pasan a PENDIENTE_CIERRE
-    await this.prisma.rutaJornada.updateMany({
-      where: {
-        rutaId,
-        estado: 'ABIERTA',
-        fechaOperativa: { lt: hoyKey },
-      },
-      data: { estado: 'PENDIENTE_CIERRE' },
-    });
+    /*
+     * La transición de estado y el recálculo de deudas van en una sola
+     * transacción con la ruta bloqueada: antes cada consulta podía escribir
+     * fuera de transacción y dos pantallas abiertas a la vez podían crear dos
+     * DEUDA_COBRADOR para el mismo día. El bloqueo serializa el trabajo por
+     * ruta y la segunda consulta encuentra el resultado de la primera.
+     */
+    const jornadasPendientes = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "rutas" WHERE id = ${rutaId} FOR UPDATE`;
 
-    // Traer TODAS las jornadas en PENDIENTE_CIERRE
-    const jornadasPendientes = await this.prisma.rutaJornada.findMany({
-      where: {
-        rutaId,
-        estado: 'PENDIENTE_CIERRE',
-      },
-      orderBy: {
-        fechaOperativa: 'asc',
-      },
-    });
+      // Las jornadas de dias anteriores que siguen ABIERTAS pasan a PENDIENTE_CIERRE
+      await tx.rutaJornada.updateMany({
+        where: {
+          rutaId,
+          estado: 'ABIERTA',
+          fechaOperativa: { lt: hoyKey },
+        },
+        data: { estado: 'PENDIENTE_CIERRE' },
+      });
 
-    // Recalcular las deudas de TODAS las jornadas pendientes
-    for (let i = 0; i < jornadasPendientes.length; i++) {
-      const jornada = jornadasPendientes[i];
-      const jornadaWithRuta = {
-        ...jornada,
-        ruta: ruta,
-      };
-      const esUltima = i === jornadasPendientes.length - 1;
-      await this.actualizarDeudasJornadaPendiente(
-        rutaId,
-        jornadaWithRuta,
-        cajaRuta,
-        creadoPorId,
-        esUltima,
-      );
-    }
+      // Traer TODAS las jornadas en PENDIENTE_CIERRE
+      const pendientes = await tx.rutaJornada.findMany({
+        where: {
+          rutaId,
+          estado: 'PENDIENTE_CIERRE',
+        },
+        orderBy: {
+          fechaOperativa: 'asc',
+        },
+      });
+
+      // Recalcular las deudas de TODAS las jornadas pendientes
+      for (let i = 0; i < pendientes.length; i++) {
+        const jornada = pendientes[i];
+        const jornadaWithRuta = {
+          ...jornada,
+          ruta: ruta,
+        };
+        const esUltima = i === pendientes.length - 1;
+        await this.actualizarDeudasJornadaPendiente(
+          rutaId,
+          jornadaWithRuta,
+          cajaRuta,
+          creadoPorId,
+          esUltima,
+          tx,
+        );
+      }
+
+      return pendientes;
+    });
 
     const jornadasExistentes = await this.prisma.rutaJornada.findMany({
       where: {
