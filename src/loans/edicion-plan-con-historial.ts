@@ -142,9 +142,17 @@ export function proyectarCuotasRestantes(
   /*
    * En créditos de artículo la deuda restante ya se calculó contra el
    * crédito, así que las mismas protecciones aplican: ni capital/interés
-   * negativos ni deuda sin cuotas que la cobre.
+   * negativos ni deuda sin cuotas que la cobre — salvo cuando se están
+   * corrigiendo explícitamente las obligaciones del calendario de un
+   * artículo (permitirLiquidar + articuloCalendario), donde las cuotas
+   * son solo calendario y no alteran la deuda pactada del bien.
    */
-  const planImposible = capital < 0 || interes < 0 || (cantidad === 0 && (capital !== 0 || interes !== 0));
+  const planImposible =
+    capital < 0 ||
+    interes < 0 ||
+    (cantidad === 0 &&
+      (capital !== 0 || interes !== 0) &&
+      !(opciones?.articuloCalendario && opciones?.permitirLiquidar));
   if (![capital, interes, saldo].every(Number.isSafeInteger) || planImposible ||
       (saldo <= 0 && !opciones?.permitirLiquidar)) {
     throw new BadRequestException('La propuesta reduce el importe por debajo de lo protegido o requiere liquidar el crédito.');

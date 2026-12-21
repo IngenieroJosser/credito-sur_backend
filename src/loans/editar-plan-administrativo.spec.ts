@@ -693,4 +693,61 @@ describe('editarPlanAdministrativo', () => {
       tx,
     );
   });
+
+  it('tolera corregir cuotas de artículo de 212.500 a 170.000 cuando no quedan cuotas futuras', async () => {
+    const creditoArticulo = {
+      ...creditoContabilizado,
+      tipoPrestamo: 'ARTICULO',
+      productoId: 'prod-1',
+      cantidadProducto: 1,
+      monto: 850_000,
+      cuotaInicial: 0,
+      precioVentaArticulo: 850_000,
+      interesTotal: 0,
+      saldoPendiente: 850_000,
+      cuotas: [1, 2, 3, 4].map((n) => ({
+        ...cuota(n, `2025-0${n}-10`),
+        monto: 212_500,
+        montoCapital: 212_500,
+        montoInteres: 0,
+      })),
+    };
+    const prisma = {
+      $transaction: jest.fn().mockImplementation((cb: (t: unknown) => unknown) =>
+        cb({
+          $queryRaw: jest.fn().mockResolvedValue([{ id: 'prestamo-1' }]),
+          prestamo: { findFirst: jest.fn().mockResolvedValue(creditoArticulo) },
+          aprobacion: { findFirst: jest.fn().mockResolvedValue(null) },
+          journalEntry: { findFirst: jest.fn().mockResolvedValue(null) },
+          transaccion: { findFirst: jest.fn().mockResolvedValue(null) },
+        }),
+      ),
+    } as unknown as PrismaService;
+    const calcular = () => ({
+      monto: 850_000,
+      interesTotal: 0,
+      cantidad: 4,
+      plazoInteresMeses: null,
+      cuotas: creditoArticulo.cuotas,
+    });
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-1',
+      {
+        version: 3,
+        correccionesCuotas: creditoArticulo.cuotas.map((c) => ({
+          cuotaId: c.id,
+          montoCapital: 170_000,
+          montoInteres: 0,
+        })),
+      },
+      admin,
+      calcular,
+      { confirmar: undefined, ledger, generarNumero: undefined },
+    );
+
+    expect(sim.cuotas?.every((c) => Number(c.monto) === 170_000)).toBe(true);
+    // La deuda del artículo sigue gobernada por precio − inicial ($850.000).
+    expect(sim.totalFinal).toBe(850_000);
+  });
 });

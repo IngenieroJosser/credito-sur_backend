@@ -60,3 +60,23 @@ it('no presume que un plan descuadrado refleja las obligaciones existentes', () 
     { capital: 100, interes: 10, cantidad: 1, frecuencia: 'MENSUAL', cambiaFrecuencia: false },
     '2026-12-10')).toThrow(/no concilia/);
 });
+
+it('permite corregir cuotas de artículo sin cuotas futuras aunque su suma difiera de la deuda del bien', () => {
+  const cuotas = [1, 2, 3, 4].map((n) =>
+    cuota(n, `2026-11-0${n}`, { monto: 170_000, montoCapital: 170_000, montoInteres: 0 }),
+  );
+  const plan = proyectarCuotasRestantes(
+    cuotas,
+    { capital: 680_000, interes: 0, saldo: 680_000, condonado: 0 },
+    { capital: 680_000, interes: 0, cantidad: 4, frecuencia: 'MENSUAL', cambiaFrecuencia: false },
+    '2026-12-10',
+    {
+      idsProtegidos: new Set(cuotas.map((c) => c.id)),
+      permitirLiquidar: true,
+      articuloCalendario: true,
+      articuloDeuda: { restante: 850_000, capital: 850_000, interes: 0 },
+    },
+  );
+  expect(plan.conservadas).toHaveLength(4);
+  expect(plan.futuras).toEqual([]);
+});
