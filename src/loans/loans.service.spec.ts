@@ -2241,6 +2241,72 @@ describe('LoansService accounting impact for approved loans', () => {
     },
   );
 
+  it('cuando esCarteraPrevia es true con fecha anterior y rol ADMIN no consulta ni descuenta caja', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-06-12T12:00:00-05:00'));
+    mockConfig.shouldAutoApproveCredits.mockResolvedValueOnce(false);
+
+    const fechaAntigua = new Date('2026-02-01T05:00:00.000Z');
+    const prisma = crearPrismaCreateLoanConRuta(
+      RolUsuario.ADMIN,
+      fechaAntigua,
+      true,
+    );
+
+    let result: Awaited<ReturnType<LoansService['createLoan']>> | undefined;
+    try {
+      result = await makeService(prisma).createLoan({
+        clienteId: 'cliente-1',
+        tipoPrestamo: TipoPrestamoDto.EFECTIVO,
+        monto: 500000,
+        tasaInteres: 10,
+        tasaInteresMora: 2,
+        plazoMeses: 1,
+        cantidadCuotas: 12,
+        frecuenciaPago: FrecuenciaPago.DIARIO,
+        fechaInicio: '2026-02-01',
+        creadoPorId: 'actor-admin',
+        esCarteraPrevia: true,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(prisma.caja.findFirst).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      id: 'prestamo-auto',
+      requiereAprobacion: false,
+    });
+  });
+
+  it('rechaza esCarteraPrevia si la fecha del crédito es hoy', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-06-12T12:00:00-05:00'));
+    const prisma = crearPrismaCreateLoanConRuta(
+      RolUsuario.ADMIN,
+      new Date('2026-06-12T05:00:00.000Z'),
+      true,
+    );
+
+    try {
+      await expect(
+        makeService(prisma).createLoan({
+          clienteId: 'cliente-1',
+          tipoPrestamo: TipoPrestamoDto.EFECTIVO,
+          monto: 500000,
+          tasaInteres: 10,
+          tasaInteresMora: 2,
+          plazoMeses: 1,
+          cantidadCuotas: 12,
+          frecuenciaPago: FrecuenciaPago.DIARIO,
+          fechaInicio: '2026-06-12',
+          creadoPorId: 'actor-admin',
+          esCarteraPrevia: true,
+        }),
+      ).rejects.toThrow('fecha anterior a hoy');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   describe('edición del crédito', () => {
     const credito = {
       id: 'prestamo-1',

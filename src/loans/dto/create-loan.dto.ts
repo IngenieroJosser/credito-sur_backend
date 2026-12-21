@@ -186,6 +186,10 @@ export class CreateLoanDto {
   @IsOptional()
   esContado?: boolean;
 
+  @Transform(({ value }) => value === true || value === 'true' || value === '1')
+  @IsOptional()
+  esCarteraPrevia?: boolean;
+
   @IsString()
   @IsOptional()
   idempotencyKey?: string;

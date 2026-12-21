@@ -1052,6 +1052,18 @@ export class LoansService implements OnModuleInit {
     let referenciaDesembolso: string | null = null;
     let referenciaCuotaInicial: string | null = null;
 
+    if (data.esCarteraPrevia) {
+      return {
+        transaccionIds,
+        journalEntryIds,
+        cajaOrigenId,
+        montoDesembolsado,
+        stockDescontado,
+        referenciaDesembolso,
+        referenciaCuotaInicial,
+      };
+    }
+
     const isArticulo =
       String(prestamo.tipoPrestamo || data.tipoPrestamo || '').toUpperCase() ===
       'ARTICULO';
@@ -4890,8 +4902,9 @@ export class LoansService implements OnModuleInit {
       const isArticulo =
         String(data.tipoPrestamo || '').toUpperCase() === 'ARTICULO';
 
-      // Validar capital en la caja que realmente responderá por el desembolso.
-      if (!isArticulo) {
+      // Validar capital en la caja que realmente responderá por el desembolso
+      // (salvo si es cartera previa anterior al sistema).
+      if (!isArticulo && !data.esCarteraPrevia) {
         const montoDesembolso = Number(data.monto || 0);
         const cajaOperacion = this.isOperatorWithBase(creador)
           ? await this.resolveCajaOperacionPrestamo(this.prisma, {
@@ -5125,6 +5138,19 @@ export class LoansService implements OnModuleInit {
         throw new BadRequestException(
           'No tienes permiso para crear créditos con fecha antigua.',
         );
+      }
+
+      if (data.esCarteraPrevia) {
+        if (!this.esRolAdminOSuperAdmin(creador.rol)) {
+          throw new BadRequestException(
+            'Solo administradores pueden registrar créditos de cartera previa sin movimiento de caja.',
+          );
+        }
+        if (fechaInicioKey >= hoyCreacionKey) {
+          throw new BadRequestException(
+            'Un crédito de cartera previa debe tener una fecha anterior a hoy.',
+          );
+        }
       }
 
       // La fecha de vencimiento del préstamo (fechaFin) se basa estrictamente en el plazoMeses usando helper
@@ -5587,6 +5613,7 @@ export class LoansService implements OnModuleInit {
                   ? String(data.fechaPrimerCobro)
                   : undefined,
                 esContado: !!data.esContado,
+                esCarteraPrevia: !!data.esCarteraPrevia,
                 idempotencyKey: idempotencyKey || null,
               },
               montoSolicitud: isFinanciamientoArticulo
