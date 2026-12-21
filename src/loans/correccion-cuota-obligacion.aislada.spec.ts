@@ -894,7 +894,7 @@ describeConBaseAislada(
         const cuota = m.credito.cuotas[0];
         await expect(intentoCorreccion(m, {
           cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 40000,
-        })).rejects.toThrow(/créditos importados/);
+        })).rejects.toThrow(/pagos reales/);
       } finally {
         await limpiar(m);
       }

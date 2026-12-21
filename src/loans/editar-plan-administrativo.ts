@@ -467,12 +467,19 @@ async function cargarYValidarEdicion(
   const correcciones = cambios.correccionesCuotas ?? [];
   const corrigeLiquidado =
     credito.estado === EstadoPrestamo.PAGADO && correcciones.length > 0;
+  const conPagoReal = new Set(
+    credito.cuotas
+      .filter((c) => (c._count?.detallesPago ?? 0) > 0)
+      .map((c) => c.id),
+  );
   if (
-    correcciones.some((c) => c.montoPagado !== undefined) &&
-    !credito.cargaHistoricaEn
+    !credito.cargaHistoricaEn &&
+    correcciones.some(
+      (c) => c.montoPagado !== undefined && conPagoReal.has(c.cuotaId),
+    )
   ) {
     throw new BadRequestException(
-      'El abonado de una cuota solo se corrige en créditos importados; los pagos reales se revierten desde el historial de pagos.',
+      'El abonado de una cuota con pagos reales se corrige desde el historial de pagos.',
     );
   }
   validarReglasEstadoYArticulo(credito, cambios, articulo, corrigeLiquidado);
