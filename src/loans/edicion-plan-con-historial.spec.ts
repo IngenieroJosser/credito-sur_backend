@@ -172,3 +172,52 @@ it('permite corregir cuotas de artículo sin cuotas futuras aunque su suma difie
   expect(plan.conservadas).toHaveLength(4);
   expect(plan.futuras).toEqual([]);
 });
+
+it('tolera bajar el interés aunque las cuotas protegidas ya hayan absorbido más interés que el nuevo total', () => {
+  const cuotas = [
+    cuota(1, '2026-10-21', {
+      monto: 300_000,
+      montoCapital: 200_000,
+      montoInteres: 100_000,
+      montoPagado: 300_000,
+      estado: 'PAGADA',
+      detalles: 1,
+    }),
+    cuota(2, '2026-11-21', {
+      monto: 300_000,
+      montoCapital: 200_000,
+      montoInteres: 100_000,
+      montoPagado: 300_000,
+      estado: 'PAGADA',
+      detalles: 1,
+    }),
+    cuota(3, '2026-12-21', {
+      monto: 300_000,
+      montoCapital: 200_000,
+      montoInteres: 100_000,
+    }),
+    cuota(4, '2027-01-21', {
+      monto: 300_000,
+      montoCapital: 200_000,
+      montoInteres: 100_000,
+    }),
+  ];
+  const plan = proyectarCuotasRestantes(
+    cuotas,
+    { capital: 800_000, interes: 400_000, saldo: 600_000, condonado: 0 },
+    {
+      capital: 800_000,
+      interes: 160_000,
+      cantidad: 4,
+      frecuencia: 'QUINCENAL',
+      cambiaFrecuencia: true,
+      primeraFutura: dia('2026-12-25'),
+    },
+    '2026-12-10',
+  );
+  expect(plan.conservadas).toHaveLength(2);
+  expect(plan.futuras).toHaveLength(2);
+  expect(plan.futuras.every((c) => c.montoInteres === 0)).toBe(true);
+  expect(plan.futuras.reduce((s, c) => s + c.monto, 0)).toBe(360_000);
+  expect(plan.saldo).toBe(360_000);
+});
