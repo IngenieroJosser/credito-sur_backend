@@ -2307,6 +2307,91 @@ describe('LoansService accounting impact for approved loans', () => {
     }
   });
 
+  it('diferencia las notificaciones de aprobación entre préstamo en efectivo y crédito de artículo', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-06-12T12:00:00-05:00'));
+    mockConfig.shouldAutoApproveCredits.mockResolvedValue(true);
+    mockNotifications.create.mockClear();
+
+    const fechaInicio = new Date('2026-06-11T05:00:00.000Z');
+    const prismaEfectivo = crearPrismaCreateLoanConRuta(
+      RolUsuario.ADMIN,
+      fechaInicio,
+      true,
+    );
+    const prismaArticulo = {
+      ...crearPrismaCreateLoanConRuta(RolUsuario.ADMIN, fechaInicio, true),
+      producto: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'prod-1',
+          nombre: 'Televisor 43',
+          costo: 1000000,
+          stock: 3,
+          activo: true,
+        }),
+      },
+    };
+    prismaArticulo.prestamo.create.mockResolvedValueOnce({
+      id: 'prestamo-art-1',
+      numeroPrestamo: 'CRED-000001',
+      clienteId: 'cliente-1',
+      productoId: 'prod-1',
+      tipoPrestamo: 'ARTICULO',
+      tipoAmortizacion: 'INTERES_SIMPLE',
+      monto: 1500000,
+      precioVentaArticulo: 1800000,
+      costoArticulo: 1000000,
+      cuotaInicial: 300000,
+      tasaInteres: 0,
+      plazoMeses: 3,
+      frecuenciaPago: 'MENSUAL',
+      cantidadCuotas: 3,
+      estado: EstadoPrestamo.ACTIVO,
+      estadoAprobacion: EstadoAprobacion.APROBADO,
+      fechaInicio,
+      producto: { id: 'prod-1', nombre: 'Televisor 43', stock: 3 },
+      cuotas: [],
+    });
+
+    try {
+      await makeService(prismaEfectivo).createLoan({
+        clienteId: 'cliente-1',
+        tipoPrestamo: TipoPrestamoDto.EFECTIVO,
+        monto: 500000,
+        tasaInteres: 10,
+        tasaInteresMora: 2,
+        plazoMeses: 1,
+        cantidadCuotas: 12,
+        frecuenciaPago: FrecuenciaPago.DIARIO,
+        fechaInicio: '2026-06-11',
+        creadoPorId: 'actor-admin',
+      });
+
+      await makeService(prismaArticulo).createLoan({
+        clienteId: 'cliente-1',
+        tipoPrestamo: TipoPrestamoDto.ARTICULO,
+        productoId: 'prod-1',
+        monto: 1500000,
+        tasaInteres: 0,
+        tasaInteresMora: 2,
+        plazoMeses: 3,
+        cantidadCuotas: 3,
+        frecuenciaPago: FrecuenciaPago.MENSUAL,
+        fechaInicio: '2026-06-11',
+        creadoPorId: 'actor-admin',
+        cuotaInicial: 300000,
+        esCarteraPrevia: true,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+
+    const titulos = (
+      mockNotifications.create.mock.calls as Array<[{ titulo?: string }]>
+    ).map(([arg]) => arg.titulo);
+    expect(titulos).toContain('Préstamo Creado y Aprobado');
+    expect(titulos).toContain('Crédito Creado y Aprobado');
+  });
+
   describe('edición del crédito', () => {
     const credito = {
       id: 'prestamo-1',

@@ -4348,10 +4348,19 @@ export class LoansService implements OnModuleInit {
         },
       });
 
+      const esArticuloAprobado =
+        String(prestamo.tipoPrestamo || '').toUpperCase() === 'ARTICULO';
+      const tituloAprobado = esArticuloAprobado
+        ? 'Crédito de Artículo Aprobado'
+        : 'Préstamo Aprobado';
+      const descripcionAprobado = esArticuloAprobado
+        ? `El crédito de artículo ${prestamo.numeroPrestamo}`
+        : `El préstamo ${prestamo.numeroPrestamo}`;
+
       // Notificar al Coordinador (INFO)
       await this.notificacionesService.notifyCoordinator({
-        titulo: 'Préstamo Aprobado',
-        mensaje: `El préstamo ${prestamo.numeroPrestamo} ha sido aprobado y activado.`,
+        titulo: tituloAprobado,
+        mensaje: `${descripcionAprobado} ha sido aprobado y activado.`,
         tipo: 'EXITO',
         entidad: 'PRESTAMO',
         entidadId: prestamo.id,
@@ -4373,8 +4382,8 @@ export class LoansService implements OnModuleInit {
       for (const admin of admins) {
         await this.notificacionesService.create({
           usuarioId: admin.id,
-          titulo: 'Préstamo Aprobado',
-          mensaje: `El préstamo ${prestamo.numeroPrestamo} para el cliente ${cliente?.nombres || ''} ${cliente?.apellidos || ''} ha sido aprobado y activado.`,
+          titulo: tituloAprobado,
+          mensaje: `${descripcionAprobado} para el cliente ${cliente?.nombres || ''} ${cliente?.apellidos || ''} ha sido aprobado y activado.`,
           tipo: 'EXITO',
           entidad: 'PRESTAMO',
           entidadId: prestamo.id,
@@ -5787,7 +5796,9 @@ export class LoansService implements OnModuleInit {
       if (!esAutoAprobado && !data.esContado) {
         try {
           await this.notificacionesService.notifyApprovers({
-            titulo: 'Nuevo crédito requiere aprobación',
+            titulo: isFinanciamientoArticulo
+              ? 'Nuevo crédito de artículo requiere aprobación'
+              : 'Nuevo préstamo requiere aprobación',
             mensaje: `${creador.nombres} ${creador.apellidos} solicitó un ${data.tipoPrestamo === TipoPrestamoDto.EFECTIVO ? 'préstamo' : 'crédito por un artículo'} para ${cliente.nombres} ${cliente.apellidos} por ${montoFinanciar.toLocaleString('es-CO', { style: 'currency', currency: 'COP' })}.`,
             tipo: 'PRESTAMO',
             entidad: 'Aprobacion',
@@ -5816,8 +5827,9 @@ export class LoansService implements OnModuleInit {
           await this.notificacionesService.create({
             usuarioId: data.creadoPorId,
             titulo: 'Solicitud enviada',
-            mensaje:
-              'Tu solicitud fue enviada con éxito y quedó pendiente de aprobación.',
+            mensaje: isFinanciamientoArticulo
+              ? 'Tu solicitud de crédito de artículo fue enviada con éxito y quedó pendiente de aprobación.'
+              : 'Tu solicitud de préstamo fue enviada con éxito y quedó pendiente de aprobación.',
             tipo: 'INFORMATIVO',
             entidad: 'Aprobacion',
             entidadId: aprobacion.id,
@@ -5860,10 +5872,14 @@ export class LoansService implements OnModuleInit {
                 usuarioId: admin.id,
                 titulo: data.esContado
                   ? 'Nueva Venta de Contado'
-                  : 'Préstamo Aprobado Automáticamente',
+                  : isFinanciamientoArticulo
+                    ? 'Crédito de Artículo Aprobado Automáticamente'
+                    : 'Préstamo Aprobado Automáticamente',
                 mensaje: data.esContado
                   ? `${creador.nombres} realizó una venta de contado para ${cliente.nombres} ${cliente.apellidos} por ${montoFinanciar.toLocaleString('es-CO', { style: 'currency', currency: 'COP' })}`
-                  : `${creador.nombres} ${creador.apellidos} creó y aprobó automáticamente un préstamo para ${cliente.nombres} ${cliente.apellidos} por ${montoFinanciar.toLocaleString('es-CO', { style: 'currency', currency: 'COP' })}`,
+                  : isFinanciamientoArticulo
+                    ? `${creador.nombres} ${creador.apellidos} creó y aprobó automáticamente un crédito de artículo (${articuloNombre}) para ${cliente.nombres} ${cliente.apellidos} por ${montoFinanciar.toLocaleString('es-CO', { style: 'currency', currency: 'COP' })}`
+                    : `${creador.nombres} ${creador.apellidos} creó y aprobó automáticamente un préstamo para ${cliente.nombres} ${cliente.apellidos} por ${montoFinanciar.toLocaleString('es-CO', { style: 'currency', currency: 'COP' })}`,
                 tipo: 'SISTEMA',
                 entidad: 'PRESTAMO',
                 entidadId: prestamo.id,
@@ -5909,8 +5925,14 @@ export class LoansService implements OnModuleInit {
         // Enviar notificaciones push a administradores
         await this.runCreateLoanSideEffect('push administradores', () =>
           this.pushService.sendPushNotification({
-            title: 'Préstamo Aprobado Automáticamente',
-            body: `${creador.nombres} ${creador.apellidos} creó y aprobó un préstamo por ${montoFinanciar.toLocaleString('es-CO', { style: 'currency', currency: 'COP' })}`,
+            title: data.esContado
+              ? 'Nueva Venta de Contado'
+              : isFinanciamientoArticulo
+                ? 'Crédito de Artículo Aprobado Automáticamente'
+                : 'Préstamo Aprobado Automáticamente',
+            body: data.esContado
+              ? `${creador.nombres} ${creador.apellidos} realizó una venta de contado (${articuloNombre}) por ${montoFinanciar.toLocaleString('es-CO', { style: 'currency', currency: 'COP' })}`
+              : `${creador.nombres} ${creador.apellidos} creó y aprobó un ${isFinanciamientoArticulo ? `crédito de artículo (${articuloNombre})` : 'préstamo'} por ${montoFinanciar.toLocaleString('es-CO', { style: 'currency', currency: 'COP' })}`,
             roleFilter: ['ADMIN', 'SUPER_ADMINISTRADOR'],
             data: {
               type: 'PRESTAMO_APROBADO',
@@ -5924,8 +5946,16 @@ export class LoansService implements OnModuleInit {
         await this.runCreateLoanSideEffect('notificar creador aprobado', () =>
           this.notificacionesService.create({
             usuarioId: data.creadoPorId,
-            titulo: 'Préstamo Creado y Aprobado',
-            mensaje: `El préstamo ${prestamo.numeroPrestamo} ha sido creado y aprobado automáticamente.`,
+            titulo: data.esContado
+              ? 'Venta de Contado Registrada'
+              : isFinanciamientoArticulo
+                ? 'Crédito Creado y Aprobado'
+                : 'Préstamo Creado y Aprobado',
+            mensaje: data.esContado
+              ? `La venta de contado ${prestamo.numeroPrestamo} ha sido registrada exitosamente.`
+              : isFinanciamientoArticulo
+                ? `El crédito de artículo ${prestamo.numeroPrestamo} ha sido creado y aprobado automáticamente.`
+                : `El préstamo ${prestamo.numeroPrestamo} ha sido creado y aprobado automáticamente.`,
             tipo: 'EXITO',
             entidad: 'PRESTAMO',
             entidadId: prestamo.id,
@@ -5935,8 +5965,16 @@ export class LoansService implements OnModuleInit {
         // Enviar notificación push al creador
         await this.runCreateLoanSideEffect('push creador aprobado', () =>
           this.pushService.sendPushNotification({
-            title: 'Préstamo Creado y Aprobado',
-            body: `Tu préstamo ${prestamo.numeroPrestamo} ha sido creado y aprobado automáticamente.`,
+            title: data.esContado
+              ? 'Venta de Contado Registrada'
+              : isFinanciamientoArticulo
+                ? 'Crédito Creado y Aprobado'
+                : 'Préstamo Creado y Aprobado',
+            body: data.esContado
+              ? `Tu venta de contado ${prestamo.numeroPrestamo} ha sido registrada exitosamente.`
+              : isFinanciamientoArticulo
+                ? `Tu crédito de artículo ${prestamo.numeroPrestamo} ha sido creado y aprobado automáticamente.`
+                : `Tu préstamo ${prestamo.numeroPrestamo} ha sido creado y aprobado automáticamente.`,
             userId: data.creadoPorId,
             data: {
               type: 'PRESTAMO_CREADO',
@@ -5963,7 +6001,9 @@ export class LoansService implements OnModuleInit {
         // Enviar notificaciones push a aprobadores principales.
         await this.runCreateLoanSideEffect('push aprobadores aprobación', () =>
           this.pushService.sendPushNotification({
-            title: 'Nuevo Préstamo Requiere Aprobación',
+            title: isFinanciamientoArticulo
+              ? 'Nuevo Crédito de Artículo Requiere Aprobación'
+              : 'Nuevo Préstamo Requiere Aprobación',
             body: `${creador.nombres} ${creador.apellidos} ha solicitado un ${data.tipoPrestamo === TipoPrestamoDto.EFECTIVO ? 'préstamo' : 'crédito de artículo'} por ${montoFinanciar.toLocaleString('es-CO', { style: 'currency', currency: 'COP' })}`,
             roleFilter: ['COORDINADOR', 'ADMIN', 'SUPER_ADMINISTRADOR'],
             data: {
