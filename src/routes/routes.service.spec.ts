@@ -1829,10 +1829,16 @@ describe('RoutesService role scoping', () => {
     jest.useRealTimers();
   });
 
+  /*
+   * El controller responde 403 al cobrador en `activar-hoy` (@Roles sin
+   * COBRADOR: la jornada la activa la oficina). Estas pruebas cubren el
+   * SEGUNDO candado del servicio: si el decorador se olvidara o alguien
+   * llamara al servicio por otra via, el cobrador no se activa ni su ruta.
+   */
   it('un cobrador no puede activar la jornada de una ruta ajena', async () => {
     const prisma = {
       ruta: {
-        findFirst: jest.fn().mockResolvedValue(null),
+        findFirst: jest.fn(),
       },
       caja: {
         findFirst: jest.fn(),
@@ -1847,55 +1853,28 @@ describe('RoutesService role scoping', () => {
       }),
     ).rejects.toBeInstanceOf(ForbiddenException);
 
-    expect(prisma.ruta.findFirst).toHaveBeenCalledWith({
-      where: {
-        id: 'ruta-ajena',
-        eliminadoEn: null,
-        cobradorId: 'cobrador-propio',
-      },
-      select: { id: true },
-    });
+    expect(prisma.ruta.findFirst).not.toHaveBeenCalled();
     expect(prisma.caja.findFirst).not.toHaveBeenCalled();
   });
 
-  it('un cobrador si puede activar la jornada de su propia ruta', async () => {
-    jest.useFakeTimers().setSystemTime(new Date('2026-06-12T04:15:00.000Z'));
+  it('un cobrador tampoco puede activar la jornada de su propia ruta', async () => {
+    const prisma = {
+      ruta: {
+        findFirst: jest.fn(),
+      },
+      caja: {
+        findFirst: jest.fn(),
+      },
+    };
 
-    const tx = txDeActivacion(null, {
-      id: 'activacion-cobrador',
-      fechaTransaccion: new Date('2026-06-12T04:15:00.000Z'),
-      tipoReferencia: 'ACTIVACION_RUTA',
-    });
-    const prisma = prismaDeActivacion(
-      tx,
-      jest.fn().mockResolvedValue({
-        id: 'ruta-1',
-        nombre: 'Ruta 1',
-        cobradorId: 'cobrador-1',
-        cobrador: {
-          id: 'cobrador-1',
-          nombres: 'Cobrador',
-          apellidos: 'Uno',
-        },
-        cajas: [{ id: 'caja-ruta-1' }],
+    await expect(
+      makeService(prisma).activarRutaHoy('ruta-1', {
+        id: 'cobrador-1',
+        rol: RolUsuario.COBRADOR,
       }),
-    );
+    ).rejects.toBeInstanceOf(ForbiddenException);
 
-    const resultado = await makeService(prisma).activarRutaHoy('ruta-1', {
-      id: 'cobrador-1',
-      rol: RolUsuario.COBRADOR,
-    });
-
-    expect(resultado.activadaHoy).toBe(true);
-    expect(tx.transaccion.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          idempotencyKey: 'ACTIVACION_RUTA:ruta-1:2026-06-11',
-        }),
-      }),
-    );
-
-    jest.useRealTimers();
+    expect(prisma.ruta.findFirst).not.toHaveBeenCalled();
   });
 
   it('detecta activaciones antiguas sin RutaJornada como cierres pendientes', async () => {

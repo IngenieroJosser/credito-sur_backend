@@ -383,9 +383,16 @@ export class RoutesService {
     // abrir la suya no es un permiso que tenga sobre rutas ajenas.
     await this.assertSupervisorOwnRoute(rutaId, actor);
 
-    // El cobrador activa su jornada (tambien encolada sin senal): solo la
-    // ruta que tiene asignada. Para los demas roles no hace nada.
-    await this.assertCollectorOwnRoute(rutaId, actor);
+    // `activar-hoy` es de oficina: el cobrador no puede concederse la jornada
+    // a si mismo —en la calle no puede autorizarse (ver
+    // docs/autorizacion-medida-rol-por-rol.md). El controller ya lo deja
+    // fuera por @Roles; esto es el segundo candado por si el decorador se
+    // olvida o alguien llega al servicio por otra via.
+    if (this.isCollector(actor)) {
+      throw new ForbiddenException(
+        'La jornada la activa la oficina; el cobrador no puede activarla.',
+      );
+    }
 
     if (this.isDomingoBogota()) {
       throw new BadRequestException(

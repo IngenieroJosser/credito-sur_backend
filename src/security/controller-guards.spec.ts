@@ -8,6 +8,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { AuthController } from '../auth/auth.controller';
 import { PaymentsController } from '../payments/payments.controller';
+import { RoutesController } from '../routes/routes.controller';
 import { CLAVE_PUBLICO } from '../auth/decorators/public.decorator';
 import { CLAVE_ROLES } from '../auth/decorators/roles.decorator';
 import { RolUsuario } from '@prisma/client';
@@ -99,6 +100,31 @@ describe('controller authentication guards', () => {
 
     expect(roles).toEqual(
       expect.arrayContaining([RolUsuario.COBRADOR, RolUsuario.SUPERVISOR]),
+    );
+  });
+
+  /**
+   * Activar la jornada es de oficina, no del cobrador.
+   *
+   * `autorizacion-medida-rol-por-rol.md` lo midio: «el cobrador no puede
+   * activar su propia jornada… en la calle no puede concederse la
+   * autorización a sí mismo». El respaldo offline cubre la activación YA
+   * confirmada por la oficina, no una auto-autorización sin señal.
+   */
+  it('activar la jornada no es del cobrador', () => {
+    const roles = (Reflect.getMetadata(
+      CLAVE_ROLES,
+      RoutesController.prototype.activarHoy,
+    ) ?? []) as RolUsuario[];
+
+    expect(roles.length).toBeGreaterThan(0);
+    expect(roles).not.toContain(RolUsuario.COBRADOR);
+    expect(roles).toEqual(
+      expect.arrayContaining([
+        RolUsuario.COORDINADOR,
+        RolUsuario.ADMIN,
+        RolUsuario.SUPER_ADMINISTRADOR,
+      ]),
     );
   });
 
