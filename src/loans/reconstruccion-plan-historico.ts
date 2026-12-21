@@ -142,24 +142,20 @@ async function verificarCuotasReemplazables(
   }
 }
 
-/** El plan viejo debe cuadrar consigo mismo antes de tocarlo. */
-function verificarConciliacionActual(credito: CreditoEdicion) {
+/** El plan viejo puede venir descuadrado frente a la cabecera; se devuelve si conciliaba o no. */
+function verificarConciliacionActual(credito: CreditoEdicion): boolean {
   const suma = (sel: (c: CreditoEdicion['cuotas'][number]) => number) =>
     pesos(credito.cuotas.reduce((s, c) => s + sel(c), 0));
   const totalPagado = suma((c) => Number(c.montoPagado));
   const saldo = suma((c) => Number(c.monto) - Number(c.montoPagado));
   const capital = suma((c) => Number(c.montoCapital));
   const interes = suma((c) => Number(c.montoInteres));
-  if (
-    totalPagado !== pesos(Number(credito.totalPagado)) ||
-    saldo !== pesos(Number(credito.saldoPendiente)) ||
-    capital !== pesos(Number(credito.monto)) ||
-    interes !== pesos(Number(credito.interesTotal))
-  ) {
-    throw new BadRequestException(
-      'El plan registrado no concilia con los totales del crédito. Revise los soportes antes de reconstruirlo.',
-    );
-  }
+  return (
+    totalPagado === pesos(Number(credito.totalPagado)) &&
+    saldo === pesos(Number(credito.saldoPendiente)) &&
+    capital === pesos(Number(credito.monto)) &&
+    interes === pesos(Number(credito.interesTotal))
+  );
 }
 
 function filaInstantanea(c: {
@@ -324,7 +320,7 @@ export async function reconstruirPlanHistorico(
   } = ctx;
   validarCamposDeReconstruccion(cambios, credito);
   await verificarCuotasReemplazables(tx, credito);
-  verificarConciliacionActual(credito);
+  const planAnteriorConciliado = verificarConciliacionActual(credito);
   const sinInicialArticulo =
     credito.tipoPrestamo === 'ARTICULO' && cambios.cuotaInicial === 0;
   const montoNuevo = sinInicialArticulo
@@ -408,7 +404,7 @@ export async function reconstruirPlanHistorico(
       (montoNuevo - Number(credito.monto)) +
       (interesNuevo - Number(credito.interesTotal)),
   );
-  if (saldoFinal !== saldoEsperado) {
+  if (planAnteriorConciliado && saldoFinal !== saldoEsperado) {
     throw new BadRequestException(
       'El saldo resultante no coincide con el registrado. Revise los soportes antes de reconstruir el plan.',
     );
