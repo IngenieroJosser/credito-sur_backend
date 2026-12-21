@@ -41,6 +41,11 @@ import {
  * Si una huella cambia, la pregunta NO es cuál es el número nuevo. Es qué se
  * movió: o el cambio era intencionado y se anota aquí el motivo, o es una
  * regresión. Poner el número nuevo sin mirar deja la prueba sin función.
+ *
+ * Cambio intencionado registrado: la paleta corporativa pasó a tonos suaves
+ * (sección B.2 del plan de pendientes). Se movieron las huellas de Excel y
+ * PDF de gastos, pagos e inventario —solo cambian colores, ni una fila, ni
+ * un importe— y las longitudes de los PDF por los nuevos literales.
  */
 
 jest.setTimeout(120000);
@@ -279,7 +284,7 @@ describe('reporte de gastos', () => {
         filas: 7,
         columnas: 9,
         celdas: 45,
-        huella: 'eed7e5478aa312b3ceca1879',
+        huella: 'c445ac689934c9ab26619074',
       },
     });
   });
@@ -306,8 +311,8 @@ describe('reporte de gastos', () => {
      * pagos- NO se movieron, que es la prueba de que la extraccion no
      * cambio nada mas.
      */
-    expect(data).toHaveLength(2008166);
-    expect(huellaPdf(data)).toBe('0ee13fede668675c8a57eed2');
+    expect(data).toHaveLength(2008174);
+    expect(huellaPdf(data)).toBe('9ca80023f10b53e25007f4d6');
   });
 
   it('dos corridas dan la misma huella, que es lo que hace valida la prueba', async () => {
@@ -353,18 +358,18 @@ const HUELLA_PAGOS = {
       filas: 13,
       columnas: 15,
       celdas: 119,
-      huella: '5b4b654d49e9916ee2506a80',
+      huella: '5e70880d0b4123a2fc8c8eb0',
     },
     'Por Cobrador': {
       filas: 8,
       columnas: 3,
       celdas: 15,
-      huella: '9aef021113ac2623a5a2b584',
+      huella: '3dfbdaf889dd97ce06ee37c8',
     },
   } as Record<string, HuellaHoja>,
   // Dos megas porque el PDF incrusta el logo sin comprimir en cada pagina.
-  pdfBytes: 2008269,
-  pdf: '2d754de89700d0f37d827c1c',
+  pdfBytes: 2008278,
+  pdf: 'ee11f6c3becea96167d2d57e',
 };
 
 describe('inventario', () => {
@@ -398,9 +403,9 @@ const HUELLA_INVENTARIO = {
       filas: 8,
       columnas: 10,
       celdas: 60,
-      huella: 'd311ce2c4c6c7a973ec7410e',
+      huella: 'daa9005fa6894b4d711af031',
     },
   } as Record<string, HuellaHoja>,
-  pdfBytes: 2008206,
-  pdf: '9f9df38cad0b669b22500ecf',
+  pdfBytes: 2008214,
+  pdf: '2990c1832292093a9b9dc7c0',
 };

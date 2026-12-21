@@ -62,7 +62,7 @@ export async function generarExcelFinanciero(
   const ws1 = workbook.addWorksheet('Resumen Financiero', {
     views: [{ state: 'frozen', ySplit: 4, showGridLines: false }],
     pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1 },
-    properties: { tabColor: { argb: 'FF059669' } },
+    properties: { tabColor: { argb: 'FF3E8E6E' } },
   });
   ws1.columns = [
     { header: 'Concepto', key: 'concepto', width: 28 },
@@ -75,7 +75,7 @@ export async function generarExcelFinanciero(
   t1.fill = {
     type: 'pattern',
     pattern: 'solid',
-    fgColor: { argb: 'FF059669' },
+    fgColor: { argb: 'FF3E8E6E' },
   };
   ws1.mergeCells('A1:C1');
   ws1.getRow(1).height = 32;
@@ -102,7 +102,7 @@ export async function generarExcelFinanciero(
     cell.fill = {
       type: 'pattern',
       pattern: 'solid',
-      fgColor: { argb: 'FF059669' },
+      fgColor: { argb: 'FF3E8E6E' },
     };
     cell.alignment = { horizontal: 'center', vertical: 'middle' };
   });
@@ -154,7 +154,7 @@ export async function generarExcelFinanciero(
     }
     // Utilidad negativa en rojo
     if (item.concepto === 'Utilidad Neta' && resumen.utilidad < 0) {
-      montoCell.font = { bold: true, color: { argb: 'FFDC2626' } };
+      montoCell.font = { bold: true, color: { argb: 'FFC0392B' } };
     }
   });
 
@@ -176,7 +176,7 @@ export async function generarExcelFinanciero(
   t2.fill = {
     type: 'pattern',
     pattern: 'solid',
-    fgColor: { argb: 'FF059669' },
+    fgColor: { argb: 'FF3E8E6E' },
   };
   ws2.mergeCells('A1:D1');
   ws2.getRow(1).height = 28;
@@ -198,7 +198,7 @@ export async function generarExcelFinanciero(
     cell.fill = {
       type: 'pattern',
       pattern: 'solid',
-      fgColor: { argb: 'FF059669' },
+      fgColor: { argb: 'FF3E8E6E' },
     };
     cell.alignment = { horizontal: 'center' };
   });
@@ -243,7 +243,7 @@ export async function generarExcelFinanciero(
   t3.fill = {
     type: 'pattern',
     pattern: 'solid',
-    fgColor: { argb: 'FF059669' },
+    fgColor: { argb: 'FF3E8E6E' },
   };
   ws3.mergeCells('A1:C1');
   ws3.getRow(1).height = 28;
@@ -265,7 +265,7 @@ export async function generarExcelFinanciero(
     cell.fill = {
       type: 'pattern',
       pattern: 'solid',
-      fgColor: { argb: 'FF059669' },
+      fgColor: { argb: 'FF3E8E6E' },
     };
     cell.alignment = { horizontal: 'center' };
   });

@@ -132,10 +132,10 @@ describe('los formateadores', () => {
   });
 
   it('el relleno de ExcelJS lleva los cuatro niveles que la libreria pide', () => {
-    expect(rellenoSolido('FF1A5F8A')).toEqual({
+    expect(rellenoSolido('FF3D6E8F')).toEqual({
       type: 'pattern',
       pattern: 'solid',
-      fgColor: { argb: 'FF1A5F8A' },
+      fgColor: { argb: 'FF3D6E8F' },
     });
   });
 });

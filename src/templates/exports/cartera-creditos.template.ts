@@ -257,7 +257,7 @@ export async function generarExcelCartera(
       label: 'MORA TOTAL',
       val: totales.mora,
       bg: 'FFFEF2F2',
-      color: 'FFDC2626',
+      color: 'FFC0392B',
     },
     {
       label: 'TOTAL RECAUDO',
@@ -424,7 +424,7 @@ export async function generarExcelCartera(
 
     // Días vencidos en rojo si > 0
     if ((fila.diasVencidos || 0) > 0) {
-      row.getCell(20).font = { bold: true, color: { argb: 'FFDC2626' } };
+      row.getCell(20).font = { bold: true, color: { argb: 'FFC0392B' } };
     }
   });
 

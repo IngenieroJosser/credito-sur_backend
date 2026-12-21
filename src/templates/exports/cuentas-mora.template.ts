@@ -23,7 +23,7 @@ import {
 
 // ─── Paleta corporativa ────────────────────────────────────────────────────────
 const COLOR = {
-  rojo: 'FFDC2626',
+  rojo: 'FFC0392B',
   rojoClaro: 'FFFEF2F2',
   rojoBorde: 'FFEF4444',
   gris: 'FF1E293B',
@@ -116,7 +116,7 @@ export async function generarExcelMora(
   const ws = workbook.addWorksheet('Cuentas en Mora', {
     views: [{ state: 'frozen', ySplit: 5, showGridLines: false }],
     pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1 },
-    properties: { tabColor: { argb: 'FFDC2626' } },
+    properties: { tabColor: { argb: 'FFC0392B' } },
   });
 
   ws.columns = [

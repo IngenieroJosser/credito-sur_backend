@@ -177,12 +177,12 @@ export function rellenoSolido(argb: string): ExcelJS.Fill {
  * gris pizarra propios— lo declara él, al lado de donde lo usa.
  */
 export const PALETA_XLSX = {
-  AZUL_DARK: 'FF1A5F8A',
-  AZUL_MED: 'FF2B7BB5',
+  AZUL_DARK: 'FF3D6E8F',
+  AZUL_MED: 'FF4A82A8',
   AZUL_SOFT: 'FFD6E9F5',
   AZUL_PALE: 'FFEBF4FB',
-  NAR_DARK: 'FFD4600A',
-  NAR_MED: 'FFF07A28',
+  NAR_DARK: 'FFB96F3C',
+  NAR_MED: 'FFDE8B4F',
   NAR_SOFT: 'FFFDE8D5',
   NAR_PALE: 'FFFEF3EC',
   BLANCO: 'FFFFFFFF',
@@ -219,33 +219,38 @@ export const PALETA_XLSX = {
  */
 export const PALETA_PDF = {
   /* Idénticos en los trece documentos, comprobado valor por valor. */
-  AZUL_CORPORATIVO: '#1A5F8A',
+  /*
+   * Tonos suaves y elegantes (decision de negocio, seccion B.2): los
+   * corporativos bajaron saturacion y el naranja se doró; los semanticos
+   * (rojo/verde/ambar) se suavizaron sin perder su lectura de estado.
+   */
+  AZUL_CORPORATIVO: '#3D6E8F',
   AZUL_SUAVE: '#D6E9F5',
-  NARANJA: '#F07A28',
+  NARANJA: '#DE8B4F',
   NARANJA_SUAVE: '#FDE8D5',
   BLANCO: '#FFFFFF',
   BORDE: '#E2E8F0',
   FILA_ALTERNA: '#F0F4F8',
   GRIS_FONDO: '#F7FAFC',
-  ROJO: '#DC2626',
+  ROJO: '#C0392B',
   ROJO_SUAVE: '#FEF2F2',
   ROJO_FILA: '#FECACA',
-  VERDE: '#059669',
-  AMBAR: '#D97706',
+  VERDE: '#3E8E6E',
+  AMBAR: '#C08A3E',
 
   /* Familia fría: los nueve reportes de listado. */
   TEXTO_LISTADO: '#475569',
   ATENUADO_LISTADO: '#94A3B8',
-  AZUL_MEDIO_LISTADO: '#2676AC',
+  AZUL_MEDIO_LISTADO: '#4A82A8',
   AZUL_PALIDO_LISTADO: '#F0F9FF',
-  NARANJA_OSCURO_LISTADO: '#D95C0F',
+  NARANJA_OSCURO_LISTADO: '#B96F3C',
 
   /* Familia cálida: el contrato y los tres exportables con hoja de cálculo. */
   TEXTO_DOCUMENTO: '#2D3748',
   ATENUADO_DOCUMENTO: '#718096',
-  AZUL_MEDIO_DOCUMENTO: '#2B7BB5',
+  AZUL_MEDIO_DOCUMENTO: '#4A82A8',
   AZUL_PALIDO_DOCUMENTO: '#EBF4FB',
-  NARANJA_OSCURO_DOCUMENTO: '#D4600A',
+  NARANJA_OSCURO_DOCUMENTO: '#B96F3C',
 } as const;
 
 /** El borde de una fila de datos: una línea fina abajo y otra a la derecha. */
