@@ -158,7 +158,7 @@ export async function generarExcelOperativo(
       ws.columns.findIndex((c) => c.key === 'eficiencia') + 1;
     if (eficienciaIdx > 0 && (fila.eficiencia ?? 100) < 70) {
       row.getCell(eficienciaIdx).font = {
-        color: { argb: 'FFDC2626' },
+        color: { argb: 'FFC0392B' },
         bold: true,
       };
     }

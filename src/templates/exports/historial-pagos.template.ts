@@ -4,7 +4,7 @@
  * ============================================================================
  * Usado en: payments.service.ts → exportPayments()
  * Genera reporte de pagos recibidos en el período con formato profesional.
- * Paleta corporativa: Azul #1A5F8A / Naranja #F07A28 / Blanco
+ * Paleta corporativa suave: Azul #3D6E8F / Naranja #DE8B4F / Blanco
  */
 
 import * as ExcelJS from 'exceljs';

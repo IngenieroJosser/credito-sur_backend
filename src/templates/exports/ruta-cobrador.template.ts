@@ -129,7 +129,7 @@ export async function generarExcelRutaCobrador(
   const ws = workbook.addWorksheet(`Ruta ${meta.rutaNombre}`, {
     views: [{ state: 'frozen', ySplit: 4, showGridLines: false }],
     pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1 },
-    properties: { tabColor: { argb: 'FF1A5F8A' } },
+    properties: { tabColor: { argb: 'FF3D6E8F' } },
   });
 
   ws.columns = [
@@ -199,7 +199,7 @@ export async function generarExcelRutaCobrador(
       wrapText: true,
     };
     cell.border = {
-      bottom: { style: 'thin', color: { argb: 'FFF07A28' } },
+      bottom: { style: 'thin', color: { argb: 'FFDE8B4F' } },
       right: { style: 'thin', color: { argb: 'FFFFFFFF' } },
     };
   });
@@ -238,11 +238,11 @@ export async function generarExcelRutaCobrador(
 
     const semCell = row.getCell(11);
     if (f.semaforo === 'ROJO')
-      semCell.font = { bold: true, color: { argb: 'FFDC2626' } };
+      semCell.font = { bold: true, color: { argb: 'FFC0392B' } };
     if (f.semaforo === 'AMARILLO')
-      semCell.font = { bold: true, color: { argb: 'FFD97706' } };
+      semCell.font = { bold: true, color: { argb: 'FFC08A3E' } };
     if (f.semaforo === 'VERDE')
-      semCell.font = { bold: true, color: { argb: 'FF059669' } };
+      semCell.font = { bold: true, color: { argb: 'FF3E8E6E' } };
   });
 
   ws.addRow([]);

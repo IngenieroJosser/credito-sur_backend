@@ -1,6 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { computeEficienciaRecaudo } from '../reports/meta-recaudo';
+import {
+  aporteDeCuotaAMeta,
+  cargarCuotasCandidatasMeta,
+  computeEficienciaRecaudo,
+} from '../reports/meta-recaudo';
 import { rangoFechaLibro } from '../accounting/fecha-contable';
 import { Prisma } from '@prisma/client';
 import { differenceInDays } from 'date-fns';
@@ -155,6 +159,62 @@ export class DashboardService {
 
   constructor(private prisma: PrismaService) {}
 
+  /**
+   * La meta de recaudo del periodo con la definicion canonica
+   * (`reports/meta-recaudo.ts`), la misma que usan los reportes operativos.
+   *
+   * Antes el tablero sumaba `cuota.monto` con `fechaVencimiento` dentro del
+   * rango, que es OTRA formula: no descuenta lo cobrado antes del periodo,
+   * no mira la fecha efectiva (una prorroga no mueve la cuota de periodo) y
+   * no arrastra la mora anterior. El mismo dia podia decir dos eficiencias
+   * distintas segun la pantalla que se mirara.
+   *
+   * Devuelve el total y el desglose por cobrador de ruta en una sola pasada:
+   * la regla se aplica cuota a cuota (`aporteDeCuotaAMeta`) y se acumula en
+   * los dos cortes. El `where` es un superconjunto — decide la regla, no el
+   * SQL, igual que en `reports.service`.
+   */
+  private async metasRecaudoDelPeriodo(
+    startDate: Date,
+    endDate: Date,
+    actor?: { id?: string; rol?: RolUsuario } | null,
+  ): Promise<{ total: number; porCobrador: Map<string, number> }> {
+    const periodo = {
+      inicio: getBogotaDayKey(startDate),
+      fin: getBogotaDayKey(endDate),
+    };
+
+    const cuotas = await cargarCuotasCandidatasMeta(this.prisma, {
+      startDate,
+      endDate,
+      filtroPrestamo: {
+        estado: {
+          in: [
+            EstadoPrestamo.ACTIVO,
+            EstadoPrestamo.EN_MORA,
+            EstadoPrestamo.PAGADO,
+          ],
+        },
+        ...this.ambitoPrestamo(actor),
+      },
+    });
+
+    let total = 0;
+    const porCobrador = new Map<string, number>();
+    for (const cuota of cuotas) {
+      const aporte = aporteDeCuotaAMeta(cuota, periodo);
+      if (aporte <= 0) continue;
+      total += aporte;
+      if (cuota.cobradorId) {
+        porCobrador.set(
+          cuota.cobradorId,
+          (porCobrador.get(cuota.cobradorId) || 0) + aporte,
+        );
+      }
+    }
+    return { total, porCobrador };
+  }
+
   async getDashboardData(
     timeFilter: string,
     actor?: { id?: string; rol?: RolUsuario },
@@ -217,28 +277,17 @@ export class DashboardService {
         actor,
       );
 
-      // Eficiencia: misma lógica de efectividad de cobrador (recaudo / meta)
-      // Meta = suma de cuotas con vencimiento en el período. Las cuotas iniciales
-      // se reportan aparte en contabilidad y no inflan la cobranza de pagos.
-      const metaCuotasRes = await this.prisma.cuota.aggregate({
-        where: {
-          fechaVencimiento: { gte: startDate, lte: endDate },
-          prestamo: {
-            eliminadoEn: null,
-            estado: {
-              in: [
-                EstadoPrestamo.ACTIVO,
-                EstadoPrestamo.EN_MORA,
-                EstadoPrestamo.PAGADO,
-              ],
-            },
-            ...ambitoPrestamo,
-          },
-        },
-        _sum: { monto: true },
-      });
-
-      const metaTotal = Number(metaCuotasRes._sum?.monto || 0);
+      // Eficiencia: recaudo / meta con la definicion canonica de meta
+      // (`metasRecaudoDelPeriodo`, la misma de los reportes operativos). Las
+      // cuotas iniciales se reportan aparte en contabilidad y no inflan la
+      // cobranza de pagos. El resultado se reutiliza abajo para la meta por
+      // cobrador de «Cobradores destacados»: una sola pasada por cuota.
+      const metasRecaudo = await this.metasRecaudoDelPeriodo(
+        startDate,
+        endDate,
+        actor,
+      );
+      const metaTotal = metasRecaudo.total;
       // Regla canonica: `src/reports/meta-recaudo.ts`. Aqui habia las dos
       // cosas que el cierre prohibe a la vez: `Math.min(100, ...)` recortaba
       // —recaudar el 150 % de la meta se veia como 100 %— y
@@ -472,7 +521,7 @@ export class DashboardService {
       const topCollectorsList: Array<{
         name: string;
         collected: number;
-        efficiency: number;
+        efficiency: number | null;
         trend: 'up' | 'down';
       }> = [];
 
@@ -493,46 +542,28 @@ export class DashboardService {
               new Map(rows.map((u) => [u.id, `${u.nombres} ${u.apellidos}`])),
           );
 
-        // La agrupación de metas por cobradorId requiere un JOIN que Prisma no
-        // expone via groupBy en relaciones anidadas. Se usa $queryRaw.
-        const metasRaw = await this.prisma.$queryRaw<
-          { cobrador_id: string; meta: number }[]
-        >`
-          SELECT r."cobradorId" AS cobrador_id,
-                 COALESCE(SUM(q."monto"), 0)::float8 AS meta
-          FROM cuotas q
-          JOIN "Prestamo" p ON p.id = q."prestamoId"
-          JOIN rutas r ON r.id = p."rutaId"
-          WHERE q."fechaVencimiento" BETWEEN ${startDate} AND ${endDate}
-            AND r."cobradorId" IN (${Prisma.join(cobradorIds)})
-            ${
-              this.esSupervisor(actor)
-                ? Prisma.sql`AND r."supervisorId" = ${String(actor!.id)}`
-                : Prisma.empty
-            }
-          GROUP BY r."cobradorId"
-        `;
-        const metasMap = new Map(
-          metasRaw.map((row) => [row.cobrador_id, Number(row.meta)]),
-        );
-
+        // La meta por cobrador ya viene calculada con la regla canonica en
+        // `metasRecaudo` (arriba): una sola pasada por cuota, acumulada por
+        // cobradorId y ya filtrada por el ambito del actor. Antes era un
+        // $queryRaw que sumaba `cuota.monto` con `fechaVencimiento` en el
+        // rango —otra formula— y ademas recortaba la eficiencia a 100 e
+        // inventaba 100 cuando la meta era cero.
         for (const item of topCollectorsRaw) {
           if (!item.cobradorId) continue;
           const name = usuariosMap.get(item.cobradorId);
           if (!name) continue;
-          const montoMeta = metasMap.get(item.cobradorId) ?? 0;
+          const montoMeta =
+            metasRecaudo.porCobrador.get(item.cobradorId) ?? 0;
           const collected = Number(item._sum.montoTotal ?? 0);
-          const efficiency =
-            montoMeta > 0
-              ? Math.min(100, (collected / montoMeta) * 100)
-              : collected > 0
-                ? 100
-                : 0;
+          const efficiency = computeEficienciaRecaudo(collected, montoMeta);
           topCollectorsList.push({
             name,
             collected,
-            efficiency: parseFloat(efficiency.toFixed(1)),
-            trend: efficiency >= 90 ? 'up' : 'down',
+            // `null` = «sin meta»: el cobrador no tenia nada que cobrar en el
+            // periodo, que no es un 0 % ni un 100 % inventado.
+            efficiency:
+              efficiency === null ? null : parseFloat(efficiency.toFixed(1)),
+            trend: efficiency !== null && efficiency >= 90 ? 'up' : 'down',
           });
         }
       }

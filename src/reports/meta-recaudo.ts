@@ -50,6 +50,7 @@
 
 import { Prisma } from '@prisma/client';
 
+import type { PrismaService } from '../prisma/prisma.service';
 import { getBogotaDayKey } from '../utils/date-utils';
 
 type FechaColumna = Date | string | null;
@@ -229,6 +230,156 @@ export function computeMetaRecaudoPeriodo(
     (suma, cuota) => suma + aporteDeCuotaAMeta(cuota, periodo),
     0,
   );
+}
+
+/**
+ * Una cuota candidata a la meta, ya cargada con lo que la regla necesita.
+ *
+ * `rutaId` y `cobradorId` no los usa la regla —son para AGRUPAR el resultado
+ * por ruta o por cobrador, que es lo que hacen los reportes— pero viajan en
+ * la misma fila para no pedir una segunda consulta.
+ */
+export interface CuotaCandidataMeta extends CuotaParaMetaRecaudo {
+  id: string;
+  rutaId: string | null;
+  cobradorId: string | null;
+}
+
+/**
+ * Las cuotas candidatas a la meta del periodo, con sus aplicaciones.
+ *
+ * EL UNICO sitio que arma esta consulta: la usaban `reports.service` (por
+ * ruta) y `dashboard.service` (por cobrador) con el mismo `where`, el mismo
+ * `select` y el mismo segundo viaje a `detallePago`. Dos copias es como se
+ * separan las formulas sin que nadie lo note.
+ *
+ * El `where` de cuota es un SUPERCONJUNTO de lo que la regla necesita:
+ * `aporteDeCuotaAMeta` decide, no el SQL. En concreto:
+ *
+ *  - Entran las cuotas que vencen (o tienen prorroga) hasta el fin del
+ *    periodo y siguen debiendo —`PENDIENTE`, `PARCIAL`, `VENCIDA`,
+ *    `PRORROGADA`— sin piso de antiguedad: la mora anterior sigue siendo
+ *    obligacion de recaudo.
+ *  - Entra una `PAGADA` solo si su `fechaPago` cae dentro del periodo: es la
+ *    regla 4 («lo cobrado dentro se vuelve a sumar»). Una pagada antes
+ *    aporta cero y una pagada sin `fechaPago` se trata como cobrada en el
+ *    pasado —no se sabe cuando fue—.
+ *
+ * `filtroPrestamo` es el ambito de cada consumidor (`rutaId IN (...)` en los
+ * reportes, el scope del supervisor en el tablero). El `eliminadoEn: null`
+ * va dentro porque es de la cuota, no del actor.
+ */
+export async function cargarCuotasCandidatasMeta(
+  prisma: PrismaService,
+  args: {
+    startDate: Date;
+    endDate: Date;
+    filtroPrestamo: Prisma.PrestamoWhereInput;
+  },
+): Promise<CuotaCandidataMeta[]> {
+  const cuotas = await prisma.cuota.findMany({
+    where: {
+      prestamo: {
+        eliminadoEn: null,
+        ...args.filtroPrestamo,
+      },
+      AND: [
+        {
+          OR: [
+            { fechaVencimiento: { lte: args.endDate } },
+            { fechaVencimientoProrroga: { lte: args.endDate } },
+          ],
+        },
+        {
+          OR: [
+            {
+              estado: {
+                in: [
+                  'PENDIENTE',
+                  'PARCIAL',
+                  'VENCIDA',
+                  'PRORROGADA',
+                ],
+              },
+            },
+            {
+              estado: 'PAGADA',
+              fechaPago: {
+                gte: args.startDate,
+                lte: args.endDate,
+              },
+            },
+          ],
+        },
+      ],
+    },
+    select: {
+      id: true,
+      estado: true,
+      monto: true,
+      montoPagado: true,
+      fechaPago: true,
+      fechaVencimiento: true,
+      fechaVencimientoProrroga: true,
+      prestamo: {
+        select: {
+          rutaId: true,
+          cargaHistoricaEn: true,
+          ruta: { select: { cobradorId: true } },
+        },
+      },
+    },
+  });
+
+  // Lo ya aplicado a estas cuotas ANTES de que empezara el periodo, pago a
+  // pago: es lo unico que la regla resta. Se piden solo los detalles
+  // anteriores al inicio y solo de las cuotas con algo cobrado —los
+  // posteriores aportarian cero y traerlos solo gasta memoria.
+  const cuotasConAlgoCobrado = cuotas
+    .filter((cuota) => Number(cuota.montoPagado || 0) > 0)
+    .map((cuota) => cuota.id);
+  const aplicacionesPorCuota = new Map<
+    string,
+    Array<{ fecha: Date; monto: number }>
+  >();
+  if (cuotasConAlgoCobrado.length > 0) {
+    const detalles = await prisma.detallePago.findMany({
+      where: {
+        cuotaId: { in: cuotasConAlgoCobrado },
+        pago: {
+          fechaPago: { lt: args.startDate },
+          reversion: null,
+        },
+      },
+      select: {
+        cuotaId: true,
+        monto: true,
+        pago: { select: { fechaPago: true } },
+      },
+    });
+    for (const detalle of detalles) {
+      const lista = aplicacionesPorCuota.get(detalle.cuotaId) || [];
+      lista.push({
+        fecha: detalle.pago.fechaPago,
+        monto: Number(detalle.monto || 0),
+      });
+      aplicacionesPorCuota.set(detalle.cuotaId, lista);
+    }
+  }
+
+  return cuotas.map((cuota) => ({
+    id: cuota.id,
+    estado: cuota.estado,
+    monto: cuota.monto,
+    montoPagado: cuota.montoPagado,
+    fechaPago: cuota.fechaPago,
+    fechaVencimiento: cuota.fechaVencimiento,
+    fechaVencimientoProrroga: cuota.fechaVencimientoProrroga,
+    cargaHistoricaEn: cuota.prestamo.cargaHistoricaEn,
+    aplicaciones: aplicacionesPorCuota.get(cuota.id) || [],
+    rutaId: cuota.prestamo.rutaId,
+    cobradorId: cuota.prestamo.ruta?.cobradorId ?? null,
+  }));
 }
 
 /**

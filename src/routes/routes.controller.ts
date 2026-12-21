@@ -297,6 +297,11 @@ export class RoutesController {
     RolUsuario.COORDINADOR,
     RolUsuario.ADMIN,
     RolUsuario.SUPER_ADMINISTRADOR,
+    // El cobrador tambien activa su jornada: sin senal no puede pedirle a la
+    // oficina que lo haga, y el servicio lo limita a SU ruta
+    // (`assertCollectorOwnRoute`). Los pagos que encole se validan al
+    // sincronizar, igual que siempre.
+    RolUsuario.COBRADOR,
   )
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Activar la ruta para el día de hoy (manual)' })

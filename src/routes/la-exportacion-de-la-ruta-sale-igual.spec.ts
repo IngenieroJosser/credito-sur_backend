@@ -198,7 +198,7 @@ describe('la exportacion de una ruta sale igual', () => {
         filas: 8,
         columnas: 14,
         celdas: 84,
-        huella: 'de17fba8e0b55aeb1a036b70',
+        huella: 'bb7f091bad28099c5891c955',
       },
     });
   });
@@ -206,8 +206,8 @@ describe('la exportacion de una ruta sale igual', () => {
   it('el PDF mantiene su huella y su tamano', async () => {
     const bytes = await servicio(dobleDePrisma()).exportarRuta('r1', 'pdf');
     expect({ bytes: bytes.length, huella: huellaPdf(bytes) }).toEqual({
-      bytes: 2008396,
-      huella: 'bb440994604f3718bb52f5fc',
+      bytes: 2008405,
+      huella: 'c11ae927abd9773d73c506c1',
     });
   });
 

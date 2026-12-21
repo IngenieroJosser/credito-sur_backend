@@ -32,9 +32,10 @@ import {
   RoutePerformanceDetail,
 } from './dto/responses-routes.dto';
 import {
+  cargarCuotasCandidatasMeta,
   computeEficienciaRecaudo,
   computeMetaRecaudoPeriodo,
-  type CuotaParaMetaRecaudo,
+  type CuotaCandidataMeta,
   type PeriodoDeMeta,
 } from './meta-recaudo';
 import {
@@ -1170,7 +1171,14 @@ export class ReportsService {
             cobradorId: r.cobradorId,
             meta: Number(r.metaDelDia || 0),
             recaudado: Number(r.cobranzaDelDia || 0),
-            eficiencia: Number(r.avanceDiario || 0),
+            // `avanceDiario` llega como 0 cuando la meta es cero (la ruta no
+            // tenia nada que cobrar), lo que no es un 0 % real sino «no
+            // aplicable»: el contrato del DTO es `null`, igual que en la rama
+            // de periodos. Un 0 aqui hundia el promedio del reporte.
+            eficiencia:
+              Number(r.metaDelDia || 0) > 0
+                ? Number(r.avanceDiario || 0)
+                : null,
             nuevosPrestamos: prestamosNuevos?.cantidad || 0,
             nuevosClientes: novedades.clientesPorRuta.get(r.id)?.size || 0,
             montoNuevosPrestamos: prestamosNuevos?.monto || 0,
@@ -1186,8 +1194,12 @@ export class ReportsService {
         (sum, rr) => sum + Number(rr.meta || 0),
         0,
       );
-      const porcentajeGlobal =
-        totalMeta > 0 ? Math.round((totalRecaudo / totalMeta) * 100) : 0;
+      // Misma regla que la rama de periodos: `null` cuando la meta total es
+      // cero (no habia nada que cobrar), sin redondear ni recortar.
+      const porcentajeGlobal = computeEficienciaRecaudo(
+        totalRecaudo,
+        totalMeta,
+      );
 
       const totalPrestamosNuevos = rendimientoRutas.reduce(
         (sum, rr) => sum + Number(rr.nuevosPrestamos || 0),
@@ -1201,15 +1213,17 @@ export class ReportsService {
         (sum, rr) => sum + Number(rr.montoNuevosPrestamos || 0),
         0,
       );
+      // El promedio solo entre las rutas donde la eficiencia es aplicable,
+      // igual que en la rama de periodos: una ruta sin nada que cobrar hoy
+      // no es un 0 %.
+      const eficienciasAplicables = rendimientoRutas
+        .map((rr) => rr.eficiencia)
+        .filter((e): e is number => typeof e === 'number');
       const efectividadPromedio =
-        rendimientoRutas.length > 0
-          ? Math.round(
-              rendimientoRutas.reduce(
-                (sum, rr) => sum + Number(rr.eficiencia || 0),
-                0,
-              ) / rendimientoRutas.length,
-            )
-          : 0;
+        eficienciasAplicables.length > 0
+          ? eficienciasAplicables.reduce((suma, e) => suma + e, 0) /
+            eficienciasAplicables.length
+          : null;
 
       return {
         totalRecaudo,
@@ -1262,59 +1276,16 @@ export class ReportsService {
           prestamo: { select: { rutaId: true } },
         },
       }),
-      // Las cuotas candidatas a la meta del periodo. El filtro es un
-      // SUPERCONJUNTO de lo que la regla necesita: decide
-      // `computeMetaRecaudoPeriodo`, no el SQL.
-      //
-      // Dos cosas cambian respecto del filtro anterior. `PRORROGADA` entra en
-      // la lista de estados que siguen debiendo: antes no estaba, asi que una
-      // cuota prorrogada que vencio antes del periodo desaparecia de la meta.
-      // Y se mira tambien `fechaVencimientoProrroga`, porque la fecha que
-      // decide el periodo es la EFECTIVA.
-      //
-      // Una cuota PAGADA cobrada ANTES del periodo no entra: aporta cero. Una
-      // PAGADA sin `fechaPago` tampoco, y eso es una decision: no se sabe
-      // cuando se cobro, y se trata como cobrada en el pasado, igual que antes.
-      this.prisma.cuota.findMany({
-        where: {
-          prestamo: {
-            rutaId: { in: routeIds },
-            estado: { in: ['ACTIVO', 'EN_MORA'] },
-          },
-          AND: [
-            {
-              OR: [
-                { fechaVencimiento: { lte: dateRange.endDate } },
-                { fechaVencimientoProrroga: { lte: dateRange.endDate } },
-              ],
-            },
-            {
-              OR: [
-                {
-                  estado: {
-                    in: ['PENDIENTE', 'PARCIAL', 'VENCIDA', 'PRORROGADA'],
-                  },
-                },
-                {
-                  estado: 'PAGADA',
-                  fechaPago: {
-                    gte: dateRange.startDate,
-                    lte: dateRange.endDate,
-                  },
-                },
-              ],
-            },
-          ],
-        },
-        select: {
-          id: true,
-          estado: true,
-          monto: true,
-          montoPagado: true,
-          fechaPago: true,
-          fechaVencimiento: true,
-          fechaVencimientoProrroga: true,
-          prestamo: { select: { rutaId: true, cargaHistoricaEn: true } },
+      // Las cuotas candidatas a la meta del periodo, ya con las aplicaciones
+      // previas al inicio cargadas. La consulta vive en
+      // `cargarCuotasCandidatasMeta` (meta-recaudo.ts): el tablero usa la
+      // misma y una segunda copia es como se separan las formulas.
+      cargarCuotasCandidatasMeta(this.prisma, {
+        startDate: dateRange.startDate,
+        endDate: dateRange.endDate,
+        filtroPrestamo: {
+          rutaId: { in: routeIds },
+          estado: { in: ['ACTIVO', 'EN_MORA'] },
         },
       }),
       this.cargarNovedadesPorRuta(
@@ -1334,60 +1305,19 @@ export class ReportsService {
       );
     }
 
-    // Lo ya aplicado a estas cuotas ANTES de que empezara el periodo, pago a
-    // pago. Se piden solo los detalles anteriores al inicio, que es lo unico
-    // que la regla usa, y solo de las cuotas que tienen algo cobrado: los
-    // detalles posteriores aportarian cero y traerlos solo gasta memoria.
-    const cuotasConAlgoCobrado = cuotas
-      .filter((cuota) => Number(cuota.montoPagado || 0) > 0)
-      .map((cuota) => cuota.id);
-    const aplicacionesPorCuota = new Map<
-      string,
-      Array<{ fecha: Date; monto: number }>
-    >();
-    if (cuotasConAlgoCobrado.length > 0) {
-      const detalles = await this.prisma.detallePago.findMany({
-        where: {
-          cuotaId: { in: cuotasConAlgoCobrado },
-          pago: { fechaPago: { lt: dateRange.startDate }, reversion: null },
-        },
-        select: {
-          cuotaId: true,
-          monto: true,
-          pago: { select: { fechaPago: true } },
-        },
-      });
-      for (const detalle of detalles) {
-        const lista = aplicacionesPorCuota.get(detalle.cuotaId) || [];
-        lista.push({
-          fecha: detalle.pago.fechaPago,
-          monto: Number(detalle.monto || 0),
-        });
-        aplicacionesPorCuota.set(detalle.cuotaId, lista);
-      }
-    }
-
     // La meta de cada ruta, con la definicion canonica. El periodo va en claves
-    // de dia de Bogota: comparar fechas en UTC corre el dia de noche.
+    // de dia de Bogota: comparar fechas en UTC corre el dia de noche. Las
+    // aplicaciones previas al periodo ya vienen cargadas en cada cuota.
     const periodo: PeriodoDeMeta = {
       inicio: getBogotaDayKey(dateRange.startDate),
       fin: getBogotaDayKey(dateRange.endDate),
     };
-    const cuotasPorRuta = new Map<string, CuotaParaMetaRecaudo[]>();
+    const cuotasPorRuta = new Map<string, CuotaCandidataMeta[]>();
     for (const cuota of cuotas) {
-      const rutaIdCuota = cuota.prestamo.rutaId;
+      const rutaIdCuota = cuota.rutaId;
       if (!rutaIdCuota) continue;
       const lista = cuotasPorRuta.get(rutaIdCuota) || [];
-      lista.push({
-        estado: cuota.estado,
-        monto: cuota.monto,
-        montoPagado: cuota.montoPagado,
-        fechaPago: cuota.fechaPago,
-        fechaVencimiento: cuota.fechaVencimiento,
-        fechaVencimientoProrroga: cuota.fechaVencimientoProrroga,
-        cargaHistoricaEn: cuota.prestamo.cargaHistoricaEn,
-        aplicaciones: aplicacionesPorCuota.get(cuota.id) || [],
-      });
+      lista.push(cuota);
       cuotasPorRuta.set(rutaIdCuota, lista);
     }
     const metaPorRuta = new Map<string, number>();

@@ -313,15 +313,15 @@ export async function generarExcelContable(
         pattern: 'solid',
         fgColor: { argb: 'FFFECACA' },
       };
-      row.getCell(6).font = { bold: true, color: { argb: 'FFDC2626' } };
+      row.getCell(6).font = { bold: true, color: { argb: 'FFC0392B' } };
     }
 
     // Ingresos en verde, egresos en rojo
     const tipoCell = row.getCell(2);
     if (t.tipo === 'INGRESO')
-      tipoCell.font = { color: { argb: 'FF059669' }, bold: true };
+      tipoCell.font = { color: { argb: 'FF3E8E6E' }, bold: true };
     else if (t.tipo === 'EGRESO')
-      tipoCell.font = { color: { argb: 'FFDC2626' }, bold: true };
+      tipoCell.font = { color: { argb: 'FFC0392B' }, bold: true };
   });
 
   const buffer = await workbook.xlsx.writeBuffer();

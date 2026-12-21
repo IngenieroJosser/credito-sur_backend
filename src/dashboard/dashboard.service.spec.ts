@@ -27,6 +27,9 @@ function buildPrismaMock(overrides: DobleDePrisma = {}) {
       aggregate: jest.fn().mockResolvedValue({ _sum: { monto: 0 } }),
       findMany: jest.fn().mockResolvedValue([]),
     },
+    detallePago: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     usuario: {
       findUnique: jest.fn().mockResolvedValue(null),
       findMany: jest.fn().mockResolvedValue([]),
@@ -50,18 +53,36 @@ function buildPrismaMock(overrides: DobleDePrisma = {}) {
 }
 
 describe('DashboardService accounting-backed collections', () => {
-  it('consulta la meta del top de cobradores con las tablas y claves de PostgreSQL', async () => {
+  it('la meta del top de cobradores sale de la regla canonica, no de un SQL paralelo', async () => {
+    /*
+     * Antes esta prueba vigilaba un $queryRaw que sumaba `cuota.monto` por
+     * `fechaVencimiento`: otra formula, que no descuenta lo cobrado antes del
+     * periodo ni mira la fecha efectiva. La meta ahora la calcula
+     * `metasRecaudoDelPeriodo` con `aporteDeCuotaAMeta`, la misma regla de los
+     * reportes operativos. Lo que hay que vigilar es eso: que la consulta de
+     * cuotas pida el superconjunto que la regla necesita y que la eficiencia
+     * salga del aporte canonico.
+     */
+    const cuotaDelMes = {
+      id: 'cuota-1',
+      estado: 'PENDIENTE',
+      monto: 1000,
+      montoPagado: 0,
+      fechaPago: null,
+      fechaVencimiento: new Date(),
+      fechaVencimientoProrroga: null,
+      prestamo: {
+        cargaHistoricaEn: null,
+        ruta: { cobradorId: 'cobrador-1' },
+      },
+    };
     const base = buildPrismaMock();
-    const $queryRaw = jest.fn((partes: TemplateStringsArray) => {
-      const sql = partes.join('?');
-      if (!sql.includes('AS cobrador_id')) return Promise.resolve([{ total: 0, monto: 0 }]);
-      expect(sql).toMatch(/FROM cuotas q/);
-      expect(sql).toMatch(/JOIN rutas r/);
-      expect(sql).not.toContain('::uuid');
-      return Promise.resolve([{ cobrador_id: 'cobrador-1', meta: 1000 }]);
-    });
     const prisma = {
       ...base,
+      cuota: {
+        ...base.cuota,
+        findMany: jest.fn().mockResolvedValue([cuotaDelMes]),
+      },
       pago: {
         ...base.pago,
         groupBy: jest.fn().mockResolvedValue([{ cobradorId: 'cobrador-1', _sum: { montoTotal: 250 } }]),
@@ -70,10 +91,15 @@ describe('DashboardService accounting-backed collections', () => {
         ...base.usuario,
         findMany: jest.fn().mockResolvedValue([{ id: 'cobrador-1', nombres: 'Persona', apellidos: 'Prueba' }]),
       },
-      $queryRaw,
     };
-    await new DashboardService(comoPrisma(prisma)).getDashboardData('month');
-    expect($queryRaw.mock.calls.some(([partes]) => partes.join('').includes('AS cobrador_id'))).toBe(true);
+    const result = await new DashboardService(comoPrisma(prisma)).getDashboardData('month');
+    // 250 recaudados sobre una meta canonica de 1000 = 25 %, no el recorte a
+    // 100 ni el 0/100 inventado de antes.
+    expect(result.topCollectors[0]).toMatchObject({
+      name: 'Persona Prueba',
+      collected: 250,
+      efficiency: 25,
+    });
   });
 
   it('usa ledger PAGO como fuente del recaudo del dashboard', async () => {
@@ -167,7 +193,23 @@ describe('DashboardService accounting-backed collections', () => {
       },
       cuota: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { monto: 200000 } }),
-        findMany: jest.fn().mockResolvedValue([]),
+        // La meta canonica del cobrador: una cuota impaga de 200.000 con
+        // vencimiento hoy aporta 200.000 enteros (nada cobrado antes).
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'cuota-1',
+            estado: 'PENDIENTE',
+            monto: 200000,
+            montoPagado: 0,
+            fechaPago: null,
+            fechaVencimiento: new Date(),
+            fechaVencimientoProrroga: null,
+            prestamo: {
+              cargaHistoricaEn: null,
+              ruta: { cobradorId: 'cobrador-1' },
+            },
+          },
+        ]),
         groupBy: jest.fn().mockResolvedValue([]),
       },
       transaccion: {
@@ -177,7 +219,8 @@ describe('DashboardService accounting-backed collections', () => {
       // $queryRaw se llama en este orden:
       // 1. Conteo de cuentas en mora
       // 2. Cuotas objetivo en getTrendData/processTrendData
-      // 3. Metas de cobradores del top
+      // (La meta del top de cobradores ya no es SQL: sale de cuota.findMany
+      // con la regla canonica, mockeada arriba.)
       $queryRaw: jest
         .fn()
         .mockResolvedValueOnce([{ total: 0, monto: 0 }])

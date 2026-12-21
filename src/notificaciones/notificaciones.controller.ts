@@ -11,6 +11,11 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 
 import { RequestConUsuario } from '../common/types';
 
+// Solo JwtAuthGuard, sin RolesGuard: los dos endpoints son del propio usuario
+// (`findAll` filtra por req.user.id y `markAsRead` exige el dueño en el where),
+// y TODOS los roles las necesitan —el cobrador recibe avisos de ruta, el
+// supervisor de aprobaciones, etc. Un @Roles aqui solo podria restringir de
+// mas, nunca de menos.
 @Controller('notificaciones')
 @UseGuards(JwtAuthGuard)
 export class NotificacionesController {

@@ -284,7 +284,7 @@ export async function generarExcelVencidas(
 
     // Resaltar días vencidos altos
     if (fila.diasVencidos > 90) {
-      row.getCell(5).font = { bold: true, color: { argb: 'FFDC2626' } };
+      row.getCell(5).font = { bold: true, color: { argb: 'FFC0392B' } };
     }
   });
 
