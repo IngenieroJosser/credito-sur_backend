@@ -281,6 +281,67 @@ const makeService = (prisma: DobleDePrisma) => {
 };
 
 describe('RoutesService role scoping', () => {
+  /*
+   * Dobles compartidos de `activarRutaHoy`: los escenarios de activación
+   * armaban a mano el mismo `tx` y el mismo `prisma`, y la copia contaba como
+   * duplicación. Las diferencias reales (activación previa, respuesta de
+   * `ruta.findFirst`, create extra fuera de la tx) entran por parámetro.
+   */
+  const txDeActivacion = (
+    activacionPrevia: unknown = null,
+    activacionCreada: unknown = {
+      id: 'activacion-nueva',
+      fechaTransaccion: new Date('2026-06-12T04:15:00.000Z'),
+      tipoReferencia: 'ACTIVACION_RUTA',
+    },
+  ) => ({
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    transaccion: {
+      findFirst: jest.fn().mockResolvedValue(activacionPrevia),
+      create: jest.fn().mockResolvedValue(activacionCreada),
+    },
+    rutaJornada: {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      upsert: jest.fn().mockResolvedValue({ id: 'jornada-1' }),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    registroAuditoria: {
+      create: jest.fn().mockResolvedValue({ id: 'aud-1' }),
+    },
+  });
+
+  const prismaDeActivacion = (
+    tx: ReturnType<typeof txDeActivacion>,
+    findFirstRuta: jest.Mock,
+    opciones: {
+      transaccionCreate?: boolean;
+      transaction?: jest.Mock;
+    } = {},
+  ) => ({
+    ruta: { findFirst: findFirstRuta },
+    caja: {
+      findFirst: jest.fn().mockResolvedValue({ id: 'caja-ruta-1' }),
+    },
+    transaccion: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      ...(opciones.transaccionCreate
+        ? { create: jest.fn().mockResolvedValue({ id: 'activacion-fuera' }) }
+        : {}),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    rutaJornada: {
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    $transaction:
+      opciones.transaction ??
+      jest
+        .fn()
+        .mockImplementation((callback: (t: unknown) => unknown) =>
+          callback(tx),
+        ),
+  });
+
   it('incluye obligaciones pendientes de revisión y excluye préstamos rechazados en daily visits', async () => {
     const prisma = {
       asignacionRuta: {
@@ -1657,64 +1718,40 @@ describe('RoutesService role scoping', () => {
   it('bloquea la caja y revalida activación dentro de la transacción al activar ruta', async () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-06-01T12:00:00.000Z'));
 
-    const tx = {
-      $queryRaw: jest.fn().mockResolvedValue([]),
-      transaccion: {
-        findFirst: jest.fn().mockResolvedValue({
-          id: 'activacion-existente',
-          fechaTransaccion: new Date('2026-06-01T12:00:00.000Z'),
-          tipoReferencia: 'ACTIVACION_RUTA',
+    const tx = txDeActivacion({
+      id: 'activacion-existente',
+      fechaTransaccion: new Date('2026-06-01T12:00:00.000Z'),
+      tipoReferencia: 'ACTIVACION_RUTA',
+    });
+    const prisma = prismaDeActivacion(
+      tx,
+      jest
+        .fn()
+        .mockResolvedValueOnce({
+          id: 'ruta-1',
+          nombre: 'Ruta 1',
+          cobradorId: 'cobrador-1',
+        })
+        .mockResolvedValueOnce({
+          id: 'ruta-1',
+          nombre: 'Ruta 1',
+          cobrador: {
+            id: 'cobrador-1',
+            nombres: 'Cobrador',
+            apellidos: 'Uno',
+          },
+          cajas: [{ id: 'caja-ruta-1' }],
         }),
-        create: jest.fn().mockResolvedValue({ id: 'activacion-nueva' }),
+      {
+        transaccionCreate: true,
+        transaction: jest.fn().mockImplementation((input) => {
+          if (typeof input === 'function') {
+            return input(tx);
+          }
+          return Promise.all(input);
+        }),
       },
-      rutaJornada: {
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-        upsert: jest.fn().mockResolvedValue({ id: 'jornada-1' }),
-        findMany: jest.fn().mockResolvedValue([]),
-      },
-      registroAuditoria: {
-        create: jest.fn().mockResolvedValue({ id: 'aud-1' }),
-      },
-    };
-    const prisma = {
-      ruta: {
-        findFirst: jest
-          .fn()
-          .mockResolvedValueOnce({
-            id: 'ruta-1',
-            nombre: 'Ruta 1',
-            cobradorId: 'cobrador-1',
-          })
-          .mockResolvedValueOnce({
-            id: 'ruta-1',
-            nombre: 'Ruta 1',
-            cobrador: {
-              id: 'cobrador-1',
-              nombres: 'Cobrador',
-              apellidos: 'Uno',
-            },
-            cajas: [{ id: 'caja-ruta-1' }],
-          }),
-      },
-      caja: {
-        findFirst: jest.fn().mockResolvedValue({ id: 'caja-ruta-1' }),
-      },
-      transaccion: {
-        findFirst: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockResolvedValue({ id: 'activacion-fuera' }),
-        findMany: jest.fn().mockResolvedValue([]),
-      },
-      rutaJornada: {
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-        findMany: jest.fn().mockResolvedValue([]),
-      },
-      $transaction: jest.fn().mockImplementation((input) => {
-        if (typeof input === 'function') {
-          return input(tx);
-        }
-        return Promise.all(input);
-      }),
-    };
+    );
 
     await makeService(prisma).activarRutaHoy('ruta-1', { id: 'admin-1' });
 
@@ -1753,58 +1790,31 @@ describe('RoutesService role scoping', () => {
   it('crea activaciones con idempotencyKey por fecha operativa Bogota', async () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-06-12T04:15:00.000Z'));
 
-    const tx = {
-      $queryRaw: jest.fn().mockResolvedValue([]),
-      transaccion: {
-        findFirst: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockResolvedValue({
-          id: 'activacion-nueva',
-          fechaTransaccion: new Date('2026-06-12T04:15:00.000Z'),
-          tipoReferencia: 'ACTIVACION_RUTA',
+    const tx = txDeActivacion(null, {
+      id: 'activacion-nueva',
+      fechaTransaccion: new Date('2026-06-12T04:15:00.000Z'),
+      tipoReferencia: 'ACTIVACION_RUTA',
+    });
+    const prisma = prismaDeActivacion(
+      tx,
+      jest
+        .fn()
+        .mockResolvedValueOnce({
+          id: 'ruta-1',
+          nombre: 'Ruta 1',
+          cobradorId: 'cobrador-1',
+        })
+        .mockResolvedValueOnce({
+          id: 'ruta-1',
+          nombre: 'Ruta 1',
+          cobrador: {
+            id: 'cobrador-1',
+            nombres: 'Cobrador',
+            apellidos: 'Uno',
+          },
+          cajas: [{ id: 'caja-ruta-1' }],
         }),
-      },
-      rutaJornada: {
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-        upsert: jest.fn().mockResolvedValue({ id: 'jornada-1' }),
-        findMany: jest.fn().mockResolvedValue([]),
-      },
-      registroAuditoria: {
-        create: jest.fn().mockResolvedValue({ id: 'aud-1' }),
-      },
-    };
-    const prisma = {
-      ruta: {
-        findFirst: jest
-          .fn()
-          .mockResolvedValueOnce({
-            id: 'ruta-1',
-            nombre: 'Ruta 1',
-            cobradorId: 'cobrador-1',
-          })
-          .mockResolvedValueOnce({
-            id: 'ruta-1',
-            nombre: 'Ruta 1',
-            cobrador: {
-              id: 'cobrador-1',
-              nombres: 'Cobrador',
-              apellidos: 'Uno',
-            },
-            cajas: [{ id: 'caja-ruta-1' }],
-          }),
-      },
-      caja: {
-        findFirst: jest.fn().mockResolvedValue({ id: 'caja-ruta-1' }),
-      },
-      transaccion: {
-        findFirst: jest.fn().mockResolvedValue(null),
-        findMany: jest.fn().mockResolvedValue([]),
-      },
-      rutaJornada: {
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-        findMany: jest.fn().mockResolvedValue([]),
-      },
-      $transaction: jest.fn().mockImplementation((callback) => callback(tx)),
-    };
+    );
 
     await makeService(prisma).activarRutaHoy('ruta-1', { id: 'admin-1' });
 
@@ -1851,52 +1861,25 @@ describe('RoutesService role scoping', () => {
   it('un cobrador si puede activar la jornada de su propia ruta', async () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-06-12T04:15:00.000Z'));
 
-    const tx = {
-      $queryRaw: jest.fn().mockResolvedValue([]),
-      transaccion: {
-        findFirst: jest.fn().mockResolvedValue(null),
-        create: jest.fn().mockResolvedValue({
-          id: 'activacion-cobrador',
-          fechaTransaccion: new Date('2026-06-12T04:15:00.000Z'),
-          tipoReferencia: 'ACTIVACION_RUTA',
-        }),
-      },
-      rutaJornada: {
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-        upsert: jest.fn().mockResolvedValue({ id: 'jornada-1' }),
-        findMany: jest.fn().mockResolvedValue([]),
-      },
-      registroAuditoria: {
-        create: jest.fn().mockResolvedValue({ id: 'aud-1' }),
-      },
-    };
-    const prisma = {
-      ruta: {
-        findFirst: jest.fn().mockResolvedValue({
-          id: 'ruta-1',
-          nombre: 'Ruta 1',
-          cobradorId: 'cobrador-1',
-          cobrador: {
-            id: 'cobrador-1',
-            nombres: 'Cobrador',
-            apellidos: 'Uno',
-          },
-          cajas: [{ id: 'caja-ruta-1' }],
-        }),
-      },
-      caja: {
-        findFirst: jest.fn().mockResolvedValue({ id: 'caja-ruta-1' }),
-      },
-      transaccion: {
-        findFirst: jest.fn().mockResolvedValue(null),
-        findMany: jest.fn().mockResolvedValue([]),
-      },
-      rutaJornada: {
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-        findMany: jest.fn().mockResolvedValue([]),
-      },
-      $transaction: jest.fn().mockImplementation((callback) => callback(tx)),
-    };
+    const tx = txDeActivacion(null, {
+      id: 'activacion-cobrador',
+      fechaTransaccion: new Date('2026-06-12T04:15:00.000Z'),
+      tipoReferencia: 'ACTIVACION_RUTA',
+    });
+    const prisma = prismaDeActivacion(
+      tx,
+      jest.fn().mockResolvedValue({
+        id: 'ruta-1',
+        nombre: 'Ruta 1',
+        cobradorId: 'cobrador-1',
+        cobrador: {
+          id: 'cobrador-1',
+          nombres: 'Cobrador',
+          apellidos: 'Uno',
+        },
+        cajas: [{ id: 'caja-ruta-1' }],
+      }),
+    );
 
     const resultado = await makeService(prisma).activarRutaHoy('ruta-1', {
       id: 'cobrador-1',
