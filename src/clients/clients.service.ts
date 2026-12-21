@@ -178,11 +178,6 @@ export class ClientsService {
     private readonly configuracionService: ConfiguracionService,
   ) {}
 
-  private esRolAdminOSuperAdmin(rol?: string | null): boolean {
-    const normalized = String(rol || '').toUpperCase();
-    return normalized === 'ADMIN' || normalized === 'SUPER_ADMINISTRADOR';
-  }
-
   async create(createClientDto: CreateClientDto) {
     if (!createClientDto.creadoPorId)
       throw new UnauthorizedException('Usuario autenticado requerido');
@@ -1783,8 +1778,7 @@ export class ClientsService {
           }
 
           const autoAprobar =
-            (await this.configuracionService.shouldAutoApproveClients()) ||
-            this.esRolAdminOSuperAdmin(solicitante.rol);
+            await this.configuracionService.shouldAutoApproveClients();
           const estadoInicial = autoAprobar ? 'APROBADO' : 'PENDIENTE';
 
           const { clienteRestaurado, aprobacion } = await this.prisma.$transaction(async (tx) => {
@@ -1794,7 +1788,6 @@ export class ClientsService {
                 eliminadoEn: null,
                 version: { increment: 1 },
                 estadoAprobacion: estadoInicial,
-                aprobadoPorId: autoAprobar ? solicitadoPorId : null,
                 nombres: data.nombres,
                 apellidos: data.apellidos,
                 telefono: data.telefono,
@@ -1964,10 +1957,9 @@ export class ClientsService {
       // Generar código único para el cliente
       const codigo = `CLI-${Date.now().toString().slice(-6)}`;
 
-      // Flujo de aprobación: ADMIN y SUPER_ADMINISTRADOR siempre autoaprueban
+      // Flujo de aprobación
       const autoAprobar =
-        (await this.configuracionService.shouldAutoApproveClients()) ||
-        this.esRolAdminOSuperAdmin(solicitante.rol);
+        await this.configuracionService.shouldAutoApproveClients();
       const estadoInicial = autoAprobar ? 'APROBADO' : 'PENDIENTE';
 
       // 1. Crear el cliente en la base de datos
@@ -1988,7 +1980,6 @@ export class ClientsService {
           referencia2Telefono: data.referencia2Telefono,
           creadoPorId: solicitadoPorId,
           estadoAprobacion: estadoInicial,
-          ...(autoAprobar ? { aprobadoPorId: solicitadoPorId } : {}),
           nivelRiesgo: 'VERDE',
           puntaje: 100,
         },

@@ -71,15 +71,6 @@ describe('ClientsService', () => {
     broadcastDashboardsActualizados: jest.fn(),
   };
 
-  const mockNotificacionesService = {
-    notifyApprovers: jest.fn().mockResolvedValue({}),
-    create: jest.fn().mockResolvedValue({}),
-  };
-
-  const mockConfiguracionService = {
-    shouldAutoApproveClients: jest.fn().mockResolvedValue(false),
-  };
-
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -94,7 +85,7 @@ describe('ClientsService', () => {
         },
         {
           provide: NotificacionesService,
-          useValue: mockNotificacionesService,
+          useValue: {},
         },
         {
           provide: NotificacionesGateway,
@@ -102,7 +93,7 @@ describe('ClientsService', () => {
         },
         {
           provide: ConfiguracionService,
-          useValue: mockConfiguracionService,
+          useValue: {},
         },
       ],
     }).compile();
@@ -251,101 +242,6 @@ describe('ClientsService', () => {
       await expect(intento).rejects.toBeInstanceOf(ConflictException);
       await expect(intento).rejects.toThrow('1098765432');
       expect(prismaService.cliente.create).not.toHaveBeenCalled();
-    });
-
-    it.each([RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR])(
-      'autoaprueba cliente creado por %s aunque la configuración global sea false',
-      async (rol) => {
-        mockConfiguracionService.shouldAutoApproveClients.mockResolvedValueOnce(
-          false,
-        );
-        mockPrismaService.cliente.findFirst.mockResolvedValueOnce(null);
-        mockPrismaService.usuario.findUnique.mockResolvedValueOnce({
-          id: 'actor-admin',
-          rol,
-        });
-        mockPrismaService.cliente.create.mockResolvedValueOnce({
-          id: 'cliente-auto',
-          codigo: 'CLI-123456',
-          estadoAprobacion: 'APROBADO',
-        });
-        mockPrismaService.aprobacion.create.mockResolvedValueOnce({
-          id: 'aprobacion-auto',
-        });
-
-        const result = await service.createClient({
-          nombres: 'Laura',
-          apellidos: 'Gómez',
-          dni: '1099887766',
-          telefono: '3001112233',
-          creadoPorId: 'actor-admin',
-        });
-
-        expect(mockPrismaService.cliente.create).toHaveBeenCalledWith({
-          data: expect.objectContaining({
-            estadoAprobacion: 'APROBADO',
-            aprobadoPorId: 'actor-admin',
-          }),
-        });
-        expect(mockPrismaService.aprobacion.create).toHaveBeenCalledWith({
-          data: expect.objectContaining({
-            estado: 'APROBADO',
-            aprobadoPorId: 'actor-admin',
-          }),
-        });
-        expect(
-          mockNotificacionesService.notifyApprovers,
-        ).not.toHaveBeenCalled();
-        expect(result).toMatchObject({
-          clienteId: 'cliente-auto',
-          aprobacionId: 'aprobacion-auto',
-          mensaje: 'Cliente creado y aprobado automáticamente.',
-        });
-      },
-    );
-
-    it('deja en revisión el cliente creado por COBRADOR cuando la configuración global es false', async () => {
-      mockConfiguracionService.shouldAutoApproveClients.mockResolvedValueOnce(
-        false,
-      );
-      mockPrismaService.cliente.findFirst.mockResolvedValueOnce(null);
-      mockPrismaService.usuario.findUnique
-        .mockResolvedValueOnce({
-          id: 'cobrador-1',
-          rol: RolUsuario.COBRADOR,
-        })
-        .mockResolvedValueOnce({
-          nombres: 'Carlos',
-          apellidos: 'Cobrador',
-        });
-      mockPrismaService.cliente.create.mockResolvedValueOnce({
-        id: 'cliente-pend',
-        codigo: 'CLI-654321',
-        estadoAprobacion: 'PENDIENTE',
-      });
-      mockPrismaService.aprobacion.create.mockResolvedValueOnce({
-        id: 'aprobacion-pend',
-      });
-
-      const result = await service.createClient({
-        nombres: 'Pedro',
-        apellidos: 'Rojas',
-        dni: '1099887755',
-        telefono: '3004445566',
-        creadoPorId: 'cobrador-1',
-      });
-
-      expect(mockPrismaService.cliente.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          estadoAprobacion: 'PENDIENTE',
-        }),
-      });
-      expect(mockNotificacionesService.notifyApprovers).toHaveBeenCalled();
-      expect(result).toMatchObject({
-        clienteId: 'cliente-pend',
-        aprobacionId: 'aprobacion-pend',
-        mensaje: 'Cliente creado exitosamente. Pendiente de aprobación.',
-      });
     });
   });
 
