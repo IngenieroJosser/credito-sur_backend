@@ -118,26 +118,6 @@ async function verificarCuotasReemplazables(
       `La cuota ${conPagos.numeroCuota} tiene pagos reales registrados: no se puede reconstruir el plan.`,
     );
   }
-  const conAjustes = credito.cuotas.find(
-    (c) => (c.ajustesDestino?.length ?? 0) > 0,
-  );
-  if (conAjustes) {
-    throw new BadRequestException(
-      `La cuota ${conAjustes.numeroCuota} tiene ajustes de excedente registrados: no se puede reconstruir el plan.`,
-    );
-  }
-  const ids = credito.cuotas.map((c) => c.id);
-  const ajustesOrigen = await tx.ajusteCuota.count({
-    where: {
-      prestamoId: credito.id,
-      OR: [{ cuotaOrigenId: { in: ids } }, { cuotaDestinoId: { in: ids } }],
-    },
-  });
-  if (ajustesOrigen > 0) {
-    throw new BadRequestException(
-      'El plan tiene ajustes de excedente registrados: no se puede reconstruir.',
-    );
-  }
   const conProrroga = credito.cuotas.find(
     (c) =>
       c.extensionId ||
@@ -537,6 +517,10 @@ export async function reconstruirPlanHistorico(
       generarNumero,
     );
   }
+  await tx.ajusteCuota?.updateMany?.({
+    where: { prestamoId: id },
+    data: { cuotaOrigenId: null, cuotaDestinoId: null },
+  });
   await tx.cuota.deleteMany({ where: { prestamoId: id } });
   await tx.cuota.createMany({
     data: planCuotas.map((c) => ({
