@@ -364,9 +364,10 @@ function objetivosDeExcedente(
 }
 
 /**
- * Fase de capital del tratamiento CAPITAL: prepago desde el final del
- * cronograma, con la misma regla del abono extraordinario (condona el
- * interés no corrido). Devuelve el remanente sin aplicar.
+ * Fase de capital del tratamiento CAPITAL: prepago desde la primera cuota
+ * futura hacia adelante (la siguiente cuota recibe el excedente), con la
+ * misma regla del abono extraordinario (condona el interés no corrido).
+ * Devuelve el remanente sin aplicar.
  */
 function aplicarPrepagoCapital(
   cuotas: readonly CuotaMotor[],
@@ -378,7 +379,7 @@ function aplicarPrepagoCapital(
 ): number {
   const futuras = [...cuotas]
     .filter((c) => !exigible(c))
-    .sort((a, b) => b.numeroCuota - a.numeroCuota);
+    .sort((a, b) => a.numeroCuota - b.numeroCuota);
   for (const cuota of futuras) {
     if (truncCop(restante) <= 0) break;
     if (Number(cuota.montoInteresMora) > 0) continue;
@@ -437,7 +438,7 @@ function aplicarPrepagoACuota(
  *   capital. El remanente queda a favor del cliente.
  * - CAPITAL: replica el abono extraordinario — primero las cuotas
  *   exigibles con la cascada normal y luego prepago de capital desde la
- *   última cuota hacia atrás, condonando el interés no corrido.
+ *   primera cuota futura hacia adelante, condonando el interés no corrido.
  * - SALDO_FAVOR / DEVOLUCION: no tocan ninguna cuota.
  *
  * Nunca crea pagos ni detalles: el dinero ya fue recibido y el Pago y su
@@ -509,7 +510,7 @@ export function distribuirExcedente(
 /**
  * Reparte un solo excedente: primero la cascada sobre las cuotas objetivo
  * del tratamiento y después, solo en CAPITAL, el prepago de capital desde
- * el final del cronograma. Lo que sobre queda como remanente a favor.
+ * la primera cuota futura. Lo que sobre queda como remanente a favor.
  */
 function distribuirUnExcedente(
   excedente: ExcedenteOrigen,
@@ -534,8 +535,8 @@ function distribuirUnExcedente(
     }
   }
 
-  // Fase de capital (solo CAPITAL): prepago desde el final del cronograma,
-  // con la misma regla del abono extraordinario.
+  // Fase de capital (solo CAPITAL): prepago desde la primera cuota futura
+  // hacia adelante, con la misma regla del abono extraordinario.
   if (tratamiento === 'CAPITAL' && truncCop(restante) > 0) {
     restante = aplicarPrepagoCapital(cuotas, restante, excedente.cuotaId, exigible, mutar, resultado);
   }

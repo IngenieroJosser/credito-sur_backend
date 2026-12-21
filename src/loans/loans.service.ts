@@ -2705,9 +2705,9 @@ export class LoansService implements OnModuleInit {
         motivoBloqueoPlan: motivoBloqueoPlan(prestamo, cuotasDelPrestamo),
         montoPrestado,
         // Lo que el cliente acabara pagando, no lo que se pacto. Un abono
-        // extraordinario prepaga capital desde el final del cronograma y
-        // condona el interes no corrido de esas cuotas, asi que hay que
-        // restarlo o el expediente anuncia un total que ya nadie debe.
+        // extraordinario prepaga capital de las cuotas futuras (empezando por
+        // la siguiente) y condona el interes no corrido de esas cuotas, asi que
+        // hay que restarlo o el expediente anuncia un total que ya nadie debe.
         // `interesTotal` se conserva intacto: son las condiciones originales, y
         // `interesCondonado` viaja en el `...prestamo` para quien las compare.
         // En un credito sin abonos la columna es 0 y la cifra no cambia.

@@ -12,10 +12,10 @@
  * ── La regla aprobada ───────────────────────────────────────────────────────
  *
  * El abono cubre primero lo EXIGIBLE -lo que vence ese dia o antes- y lo que
- * sobra prepaga capital desde el FINAL del cronograma: el credito termina
- * antes, las proximas cuotas quedan intactas con su fecha y su valor, y el
- * interes no corrido de las cuotas canceladas se condona (el interes de
- * Credisur es plano, se calcula una vez al abrir el credito).
+ * sobra prepaga capital de las cuotas futuras en orden ascendente (empezando
+ * por la siguiente cuota): el interes no corrido de las cuotas adelantadas se
+ * condona (el interes de Credisur es plano, se calcula una vez al abrir el
+ * credito).
  *
  * ── Que vigila esta prueba ──────────────────────────────────────────────────
  *
@@ -93,7 +93,7 @@ const cronograma = (opciones: {
 
 const HOY = new Date('2026-12-09T15:00:00.000-05:00');
 
-describe('un abono extraordinario no adelanta las proximas cuotas', () => {
+describe('un abono extraordinario prepaga capital desde la siguiente cuota futura', () => {
   it('el caso reproducido: 300.000 sobre cuotas de 40.000 sin interes', () => {
     const cuotas = cronograma({
       cuotas: 20,
@@ -106,17 +106,17 @@ describe('un abono extraordinario no adelanta las proximas cuotas', () => {
     const plan = servicio().calcularAbono({ cuotas }, 300_000, HOY);
     const porId = new Map(plan.cuotasActualizar.map((c) => [c.id, c]));
 
-    // Ninguna de las proximas cuotas se toca: el cobrador sigue visitando.
-    for (const n of [1, 2, 3, 4, 5, 6, 7, 8]) {
-      expect(porId.has(`c${n}`)).toBe(false);
-    }
-
-    // El plan se acorta por el final.
-    for (const n of [14, 15, 16, 17, 18, 19, 20]) {
+    // Prepaga desde la primera cuota futura hacia adelante (c1..c7 pagadas, c8 parcial).
+    for (const n of [1, 2, 3, 4, 5, 6, 7]) {
       expect(porId.get(`c${n}`)?.estado).toBe(EstadoCuota.PAGADA);
     }
-    expect(porId.get('c13')?.estado).toBe(EstadoCuota.PARCIAL);
-    expect(porId.get('c13')?.montoPagado).toBe(20_000);
+    expect(porId.get('c8')?.estado).toBe(EstadoCuota.PARCIAL);
+    expect(porId.get('c8')?.montoPagado).toBe(20_000);
+
+    // Las cuotas restantes del cronograma siguen intactas.
+    for (const n of [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) {
+      expect(porId.has(`c${n}`)).toBe(false);
+    }
 
     // Sin interes pactado no hay nada que condonar.
     expect(plan.interesCondonado).toBe(0);
@@ -133,7 +133,7 @@ describe('un abono extraordinario no adelanta las proximas cuotas', () => {
 
     const plan = servicio().calcularAbono({ cuotas }, 300_000, HOY);
 
-    // 300.000 / 30.000 de capital = 10 cuotas canceladas, de la 20 a la 11.
+    // 300.000 / 30.000 de capital = 10 cuotas canceladas, de la 1 a la 10.
     expect(plan.cuotasActualizar).toHaveLength(10);
     expect(plan.interesCondonado).toBe(60_000);
 
@@ -148,7 +148,7 @@ describe('un abono extraordinario no adelanta las proximas cuotas', () => {
     }
   });
 
-  it('cubre primero lo exigible y solo despues prepaga el final', () => {
+  it('cubre primero lo exigible y solo despues prepaga desde la siguiente cuota futura', () => {
     const cuotas = cronograma({
       cuotas: 10,
       capital: 30_000,
@@ -168,14 +168,14 @@ describe('un abono extraordinario no adelanta las proximas cuotas', () => {
     }
     expect(plan.interesTotal).toBe(18_000);
 
-    // Quedan 42.000 de excedente: una cuota del final (30.000 de capital) y
-    // 12.000 sobre la penultima.
-    expect(porId.get('c10')?.estado).toBe(EstadoCuota.PAGADA);
-    expect(porId.get('c9')?.estado).toBe(EstadoCuota.PARCIAL);
-    expect(porId.get('c9')?.montoPagado).toBe(12_000);
+    // Quedan 42.000 de excedente: la siguiente cuota futura (30.000 de capital)
+    // y 12.000 sobre la quinta.
+    expect(porId.get('c4')?.estado).toBe(EstadoCuota.PAGADA);
+    expect(porId.get('c5')?.estado).toBe(EstadoCuota.PARCIAL);
+    expect(porId.get('c5')?.montoPagado).toBe(12_000);
 
-    // Las cuotas 4 a 8 -las proximas- siguen intactas.
-    for (const n of [4, 5, 6, 7, 8]) {
+    // Las cuotas 6 a 10 siguen intactas.
+    for (const n of [6, 7, 8, 9, 10]) {
       expect(porId.has(`c${n}`)).toBe(false);
     }
   });

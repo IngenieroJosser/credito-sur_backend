@@ -47,7 +47,7 @@ it('solo acepta como pago ordinario el importe pendiente registrado, no el impor
   ]);
 });
 
-it('aplica un abono con cuota de la ruta igual que en oficina: exigible y luego extremo final', () => {
+it('aplica un abono con cuota de la ruta igual que en oficina: exigible y luego siguiente cuota futura', () => {
   const credito = {
     cuotas: [
       cuota(1, '2026-12-10'),
@@ -64,7 +64,7 @@ it('aplica un abono con cuota de la ruta igual que en oficina: exigible y luego 
   expect(ruta).toEqual(oficina);
   expect(ruta.cuotasActualizar.map((c) => c.id)).toEqual([
     'cuota-1',
-    'cuota-3',
+    'cuota-2',
   ]);
   expect(ruta.interesCondonado).toBe(5_000);
 });
@@ -83,7 +83,7 @@ it('identifica la condonacion por cuota, separada del dinero recibido', () => {
   expect(plan.detallesPago).toMatchObject([
     { cuotaId: 'cuota-1', monto: 50_000, interesCondonado: 0 },
     {
-      cuotaId: 'cuota-3',
+      cuotaId: 'cuota-2',
       monto: 22_500,
       interesCondonado: 2_500,
       montoCuotaResultante: 47_500,

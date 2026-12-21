@@ -268,7 +268,8 @@ function aplicarEnCuota(
 }
 
 /**
- * Un abono extraordinario NO adelanta las proximas cuotas.
+ * Un abono extraordinario cubre primero lo exigible y luego PREPAGA CAPITAL
+ * de las cuotas futuras, empezando por la siguiente.
  *
  * ── El defecto que esto corrige ─────────────────────────────────────────────
  *
@@ -286,18 +287,18 @@ function aplicarEnCuota(
  *  1. Las cuotas EXIGIBLES -las que vencen ese dia o antes- se cubren con la
  *     cascada normal (mora -> interes -> capital). Es dinero que ya se debia.
  *
- *  2. Lo que sobre es un PREPAGO DE CAPITAL y se aplica desde el FINAL del
- *     cronograma hacia atras. Las proximas cuotas quedan intactas, con su
- *     fecha y su valor, asi que el cliente se sigue visitando y el credito
- *     termina antes. Decision del negocio, aprobada explicitamente.
+ *  2. Lo que sobre es un PREPAGO DE CAPITAL y se aplica desde la PRIMERA
+ *     cuota futura hacia adelante: el dinero adelanta la cuota siguiente
+ *     (y si la cubre, la que sigue), que queda paga antes de tiempo.
+ *     Decision del negocio, aprobada explicitamente.
  *
  * ── El interes no corrido se condona ────────────────────────────────────────
  *
  * El interes de Credisur es plano: se calcula una vez al abrir el credito y se
  * reparte entre las cuotas. Quien paga por adelantado no debe el interes de
- * las semanas que ya no va a deber, asi que al cancelar una cuota del final se
- * le quita su parte de interes y el abono solo tiene que cubrir su CAPITAL.
- * Tambien aprobada explicitamente.
+ * la parte que ya cubrio, asi que al adelantar capital de una cuota se le
+ * quita su parte de interes proporcional y el abono solo tiene que cubrir
+ * su CAPITAL. Tambien aprobada explicitamente.
  *
  * No hay asiento contable por esa condonacion: la cartera contable (1.3.1) se
  * carga con el CAPITAL -`montoFinanciado` es `prestamo.monto`-, y el interes
@@ -380,11 +381,12 @@ function aplicarPrepagoFuturas(
   detallesPago: DetallePagoAbono[],
   cuotasActualizar: CuotaActualizar[],
 ) {
-  // Fase 2: prepago de capital desde el final del cronograma.
+  // Fase 2: prepago de capital desde la primera cuota futura hacia adelante
+  // (la siguiente cuota es la que recibe el excedente).
   const futuras = cuotasBase
     .filter((cuota) => !esExigible(cuota))
     .slice()
-    .sort((a, b) => Number(b.numeroCuota) - Number(a.numeroCuota));
+    .sort((a, b) => Number(a.numeroCuota) - Number(b.numeroCuota));
 
   let excedente = excedenteInicial;
   let capitalTotal = 0;
