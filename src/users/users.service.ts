@@ -27,6 +27,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
 import { getBogotaStartEndOfDay } from '../utils/date-utils';
+import { rangoFechaLibro } from '../accounting/fecha-contable';
 import { textoRecortado } from '../common/texto.util';
 import {
   frasePorAccion,
@@ -1270,14 +1271,21 @@ export class UsersService {
           where: {
             accountCode: { startsWith: '3.' },
             NOT: { accountCode: { startsWith: '3.4' } },
-            journalEntry: { createdAt: { gte: startDate, lte: endDate } },
+            // Fecha contable efectiva (fechaContable ?? createdAt), igual que
+            // el libro y el dashboard; antes solo miraba createdAt y un pago
+            // con fecha efectiva distinta caia en el dia equivocado.
+            journalEntry: {
+              is: { OR: rangoFechaLibro(startDate, endDate) },
+            },
           },
           _sum: { creditAmount: true, debitAmount: true },
         }),
         this.prisma.journalLine.aggregate({
           where: {
             accountCode: { startsWith: '4.' },
-            journalEntry: { createdAt: { gte: startDate, lte: endDate } },
+            journalEntry: {
+              is: { OR: rangoFechaLibro(startDate, endDate) },
+            },
           },
           _sum: { debitAmount: true, creditAmount: true },
         }),

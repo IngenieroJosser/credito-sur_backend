@@ -10,13 +10,28 @@ import { PrismaService } from '../prisma/prisma.service';
 import { objetoDeJson } from '../common/json.util';
 import { codigoDeError, mensajeDeError } from '../common/error.util';
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { Client } from 'pg';
 import { BackupExcelService, ExportOmitida } from './backup-excel.service';
 import { formatBogotaOffsetIso } from '../utils/date-utils';
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Cuántas tablas base quedaron en la base restaurada.
+ *
+ * Se compara con las que el propio volcado declara (ver
+ * `tablasQueDeclaraElVolcado`): así la comprobación de completitud no depende
+ * de una lista de nombres escrita a mano —el modelo `Cuota` se mapea a la tabla
+ * `cuotas`, y una migración los cambia—.
+ */
+const CONSULTA_TABLAS = `SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`;
+
+/** Cuántos usuarios tiene la base restaurada, para distinguir «restauró» de «restauró vacío». */
+const CONSULTA_USUARIOS = 'SELECT count(*)::int AS n FROM "Usuario"';
 
 /**
  * ¿La exportación del Excel se omitió por memoria?
@@ -534,5 +549,203 @@ export class BackupService {
         'No se pudo ejecutar el backup (pg_dump)',
       );
     }
+  }
+
+  /**
+   * La conexión de «mantenimiento»: donde crear y borrar la base desechable.
+   *
+   * Se toma de `PG_RESTORE_URL` si está puesta, y si no de `DATABASE_URL`
+   * cambiando el nombre de la base por `postgres` (que existe en cualquier
+   * PostgreSQL). No se restaura NUNCA sobre la base de la aplicación: esta
+   * conexión solo sirve para `CREATE DATABASE` / `DROP DATABASE`.
+   *
+   * En un proveedor administrado —Neon— donde la base por defecto no admite
+   * `CREATE DATABASE`, hay que fijar `PG_RESTORE_URL` a una base donde sí.
+   */
+  private urlDeRestauracion(): URL {
+    const crudo = process.env.PG_RESTORE_URL || process.env.DATABASE_URL;
+    if (!crudo) {
+      throw new BadRequestException(
+        'No hay conexión para verificar la restauración: configura PG_RESTORE_URL o DATABASE_URL.',
+      );
+    }
+
+    const url = new URL(crudo);
+    // libpq no reconoce los parámetros del cliente Prisma.
+    for (const parametro of [
+      'schema',
+      'connection_limit',
+      'pool_timeout',
+      'pgbouncer',
+    ]) {
+      url.searchParams.delete(parametro);
+    }
+    if (!process.env.PG_RESTORE_URL) {
+      url.pathname = '/postgres';
+    }
+    return url;
+  }
+
+  /**
+   * Cuántas tablas declara el volcado, leídas de su propio catálogo.
+   *
+   * No se listan nombres a mano: se cuentan las entradas `TABLE` del archivo
+   * (las `TABLE DATA` —las filas— no cuentan, por eso el lookahead). Restaurar
+   * menos tablas que las declaradas significa que el esquema no entró completo,
+   * que es justo el fallo que destapó A.19.
+   */
+  private async tablasQueDeclaraElVolcado(volcado: string): Promise<number> {
+    const { stdout } = await execFileAsync(
+      this.getPgRestorePath(),
+      ['--list', volcado],
+      { timeout: 60 * 1000, maxBuffer: 8 * 1024 * 1024 },
+    );
+    return String(stdout)
+      .split('\n')
+      .filter((linea) => /^\d+;\s+\d+\s+\d+\s+TABLE\s+(?!DATA\b)/.test(linea))
+      .length;
+  }
+
+  /**
+   * Restaura el volcado en una base DESECHABLE y comprueba que sirve (A.19).
+   *
+   * ── Por qué hacía falta ───────────────────────────────────────────────────
+   *
+   * Hasta ahora «respaldo verificado» quería decir que `pg_restore --list`
+   * había leído el catálogo del archivo. Eso demuestra que el `.dump` no está
+   * truncado, pero NO que la base se levante de él: el catálogo se lee sin
+   * ejecutar una sola sentencia del volcado. Un respaldo nunca restaurado no
+   * es un respaldo; es una hipótesis.
+   *
+   * ── Cómo, sin tocar la base real ─────────────────────────────────────────
+   *
+   * Se crea una base nueva —`credisur_verif_<aleatorio>`— en el MISMO servidor,
+   * se restaura ahí el volcado con `--exit-on-error`, se comprueba que quedaron
+   * tantas tablas como el volcado declara y que hay usuarios, y se borra la base
+   * en `finally`, pase lo que pase. La base de la aplicación no se toca:
+   * `--dbname` apunta solo a la desechable.
+   */
+  async verificarRestauracion(id: string) {
+    // `getArtifactPath` ya valida que la corrida exista, esté EXITOSA y tenga
+    // volcado: una sola definición decide qué es «un respaldo con volcado».
+    const info = await this.getArtifactPath(id, 'dump');
+    const volcado = resolve(info.path);
+
+    try {
+      await stat(volcado);
+    } catch {
+      throw new NotFoundException(
+        'El volcado ya no está en el disco. El disco del servidor es efímero: regenera el respaldo o guarda el archivo antes de verificarlo.',
+      );
+    }
+
+    const base = this.urlDeRestauracion();
+    const desechable = `credisur_verif_${randomBytes(4).toString('hex')}`;
+    const urlDesechable = new URL(base.href);
+    urlDesechable.pathname = `/${desechable}`;
+
+    // La contraseña no viaja en la línea de comandos: se pasa por PGPASSWORD.
+    const clave = decodeURIComponent(urlDesechable.password);
+    const urlSinClave = new URL(urlDesechable.href);
+    urlSinClave.password = '';
+
+    const startedMs = Date.now();
+    const admin = new Client({ connectionString: base.href });
+    let creada = false;
+    const problemas: string[] = [];
+    let tablasEsperadas: number | null = null;
+    let tablasRestauradas: number | null = null;
+    let usuarios: number | null = null;
+
+    try {
+      // Cuántas tablas DEBE traer el volcado, según su propio catálogo, antes
+      // de crear nada.
+      tablasEsperadas = await this.tablasQueDeclaraElVolcado(volcado);
+
+      await admin.connect();
+      await admin.query(`CREATE DATABASE "${desechable}"`);
+      creada = true;
+
+      await execFileAsync(
+        this.getPgRestorePath(),
+        [
+          '--dbname',
+          urlSinClave.href,
+          '--no-owner',
+          '--no-privileges',
+          '--exit-on-error',
+          volcado,
+        ],
+        {
+          timeout: 30 * 60 * 1000,
+          maxBuffer: 4 * 1024 * 1024,
+          env: { ...process.env, ...(clave ? { PGPASSWORD: clave } : {}) },
+        },
+      );
+
+      // Conectar a la base restaurada y mirar dentro. Que `pg_restore` salga
+      // con 0 no basta: hay volcados que restauran un esquema sin las tablas
+      // del negocio (o vacío), y eso se lee como «restaurado» sin serlo.
+      const ver = new Client({ connectionString: urlDesechable.href });
+      await ver.connect();
+      try {
+        const conteoTablas = await ver.query<{ n: number }>(CONSULTA_TABLAS);
+        tablasRestauradas = conteoTablas.rows[0]?.n ?? 0;
+        if (tablasEsperadas !== null && tablasRestauradas < tablasEsperadas) {
+          problemas.push(
+            `La base restaurada tiene ${tablasRestauradas} tablas y el volcado declara ${tablasEsperadas}: la restauración quedó incompleta.`,
+          );
+        } else {
+          const conteo = await ver.query<{ n: number }>(CONSULTA_USUARIOS);
+          usuarios = conteo.rows[0]?.n ?? null;
+          if (!usuarios) {
+            problemas.push(
+              'La base restaurada no tiene ni un usuario: el volcado se restauró sin datos.',
+            );
+          }
+        }
+      } finally {
+        await ver.end().catch(() => undefined);
+      }
+    } catch (err) {
+      problemas.push(mensajeDeError(err, 'No se pudo restaurar el volcado'));
+    } finally {
+      if (creada) {
+        // Cortar las conexiones que dejó el restaurador antes de poder borrar.
+        await admin
+          .query(
+            'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1',
+            [desechable],
+          )
+          .catch(() => undefined);
+        await admin.query(`DROP DATABASE IF EXISTS "${desechable}"`).catch((e) =>
+          this.logger.warn(
+            `[backup] no se pudo borrar la base de verificación «${desechable}»: ${mensajeDeError(e)}`,
+          ),
+        );
+      }
+      await admin.end().catch(() => undefined);
+    }
+
+    const restauracion = {
+      verificada: problemas.length === 0,
+      revisadoEn: new Date().toISOString(),
+      baseDesechable: desechable,
+      elapsedMs: Date.now() - startedMs,
+      tablasEsperadas,
+      tablasRestauradas,
+      usuarios,
+      problemas,
+    };
+
+    const run = await this.prisma.backupRun.findUnique({ where: { id } });
+    await this.prisma.backupRun.update({
+      where: { id },
+      data: {
+        metadata: { ...objetoDeJson(run?.metadata), restauracion },
+      },
+    });
+
+    return restauracion;
   }
 }

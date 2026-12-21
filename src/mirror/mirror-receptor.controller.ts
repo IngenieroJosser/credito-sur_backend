@@ -12,7 +12,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { createHmac, timingSafeEqual } from 'crypto';
-import { mensajeDeError, pilaDeError } from '../common/error.util';
+import { mensajeDeError, pilaDeError, codigoDeError } from '../common/error.util';
 
 /**
  * El lado que RECIBE la replica, en el VPS espejo.
@@ -31,7 +31,6 @@ import { mensajeDeError, pilaDeError } from '../common/error.util';
 @Controller('mirror-sync')
 export class MirrorReceptorController {
   private readonly logger = new Logger(MirrorReceptorController.name);
-  private readonly usedNonces = new Map<string, number>();
   private readonly allowedModels = new Set([
     'Notificacion',
     'Cliente',
@@ -150,14 +149,25 @@ export class MirrorReceptorController {
       throw new UnauthorizedException('Firma de sincronización inválida');
     }
 
-    const nonceExpiry = currentTime + toleranceWindowMs;
-    for (const [nonce, expiresAt] of this.usedNonces) {
-      if (expiresAt <= currentTime) this.usedNonces.delete(nonce);
+    // Nonce anti-replay persistido en la base (A.18). Un `Map` en memoria no
+    // sirve con varias instancias: el nonce que registra una no lo ve la otra,
+    // y el mismo payload firmado entra por la segunda. El índice único de
+    // `nonces_espejo` es la frontera real; el `create` que choca (P2002) es un
+    // replay. Se limpian los caducados sin bloquear la respuesta.
+    const nonceExpiry = new Date(currentTime + toleranceWindowMs);
+    try {
+      await this.prisma.nonceEspejo.create({
+        data: { nonce: nonceHeader, expiraEn: nonceExpiry },
+      });
+    } catch (e) {
+      if (codigoDeError(e) === 'P2002') {
+        throw new UnauthorizedException('Solicitud de sincronización repetida');
+      }
+      throw e;
     }
-    if (this.usedNonces.has(nonceHeader)) {
-      throw new UnauthorizedException('Solicitud de sincronización repetida');
-    }
-    this.usedNonces.set(nonceHeader, nonceExpiry);
+    void this.prisma.nonceEspejo
+      .deleteMany({ where: { expiraEn: { lt: new Date(currentTime) } } })
+      .catch(() => undefined);
 
     if (!this.allowedModels.has(model) || !this.allowedActions.has(action)) {
       throw new UnauthorizedException('Modelo u operación no permitidos');

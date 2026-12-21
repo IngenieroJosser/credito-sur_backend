@@ -38,6 +38,18 @@ export class BackupController {
     return this.backupService.runManualBackup();
   }
 
+  /**
+   * Restaura el volcado en una base desechable y dice si sirve (A.19).
+   *
+   * Se pide a mano y no en cada respaldo: levanta una base entera en el mismo
+   * servidor, y eso no es gratis. Es la comprobación que convierte «hay un
+   * archivo» en «la base se puede levantar de ese archivo».
+   */
+  @Post(':id/verificar')
+  verificar(@Param('id') id: string) {
+    return this.backupService.verificarRestauracion(id);
+  }
+
   @Get(':id/download')
   async download(
     @Param('id') id: string,

@@ -2215,7 +2215,12 @@ export class AccountingService {
   }
 
   /**
-   * Obtener saldo disponible de una ruta (recaudo del día - gastos)
+   * Saldo y movimiento de la caja de una ruta para un dia o rango.
+   *
+   * `saldoDisponible`/`saldoCaja`/`baseEfectivo` son el saldo en libros de la
+   * caja (`Caja.saldoActual`), que es lo que el libro mueve y el arqueo exige.
+   * `recaudoDelDia`, `gastosDelDia` y `netoPeriodo` son solo el resumen del
+   * periodo elegido: no son el limite para egresar.
    */
   async getSaldoDisponibleRuta(
     rutaId: string,
@@ -2740,33 +2745,31 @@ export class AccountingService {
     });
     if (!caja) throw new NotFoundException('Caja no encontrada');
 
-    // VALIDACIÓN: Si es un egreso de caja de ruta, verificar saldo disponible
-    if (data.tipo === 'EGRESO' && caja.tipo === 'RUTA') {
-      if (caja.rutaId) {
-        // Caja de ruta normal: validar saldo disponible del día
-        const saldoInfo = await this.getSaldoDisponibleRuta(caja.rutaId);
-        if (data.monto > saldoInfo.saldoDisponible) {
-          throw new BadRequestException(
-            `Saldo insuficiente. Disponible: $${saldoInfo.saldoDisponible.toLocaleString()}, Recaudo del día: $${saldoInfo.recaudoDelDia.toLocaleString()}, Gastos del día: $${saldoInfo.gastosDelDia.toLocaleString()}`,
-          );
-        }
-
-        // Regla de negocio: los egresos realizados por el cobrador en su ruta se consideran deuda del cobrador
-        // (cuenta por cobrar), por lo que no deben afectar la utilidad del negocio.
-        if (!data.tipoReferencia) {
-          data.tipoReferencia = 'DEUDA_COBRADOR';
-        }
-      } else {
-        // Caja de supervisor (rutaId null): validar saldo actual de la caja
-        const saldoDisponible = Number(caja.saldoActual || 0);
-        if (data.monto > saldoDisponible) {
-          throw new BadRequestException(
-            `Saldo insuficiente. Disponible: $${saldoDisponible.toLocaleString('es-CO')}`,
-          );
-        }
-        // Para supervisor, no asumir automáticamente DEUDA_COBRADOR
-      }
+    // Regla de negocio: los egresos realizados por el cobrador en su ruta se
+    // consideran deuda del cobrador (cuenta por cobrar), por lo que no deben
+    // afectar la utilidad del negocio. La caja de supervisor (rutaId null) no
+    // asume DEUDA_COBRADOR automaticamente.
+    if (
+      data.tipo === 'EGRESO' &&
+      caja.tipo === 'RUTA' &&
+      caja.rutaId &&
+      !data.tipoReferencia
+    ) {
+      data.tipoReferencia = 'DEUDA_COBRADOR';
     }
+
+    // El saldo del egreso se valida DENTRO de la transaccion, con la fila de
+    // la caja bloqueada (ver mas abajo). Antes se leia aqui, fuera de la
+    // transaccion y por una consulta aparte: dos egresos simultaneos veian el
+    // mismo saldo y ambos pasaban.
+    //
+    // El criterio es el saldo en libros (`Caja.saldoActual`), no "recaudo del
+    // dia - gastos del dia". El libro mueve `saldoActual` con cada
+    // `cajaDelta`, el arqueo exige exactamente ese saldo y la verificacion
+    // nocturna lo compara contra el libro; una caja puede traer efectivo de
+    // dias anteriores y la suma del dia lo ignoraria.
+    //
+    // El parametro `caja` de arriba solo decide tipo de cuenta y notificacion.
 
     // Caso Especial: Si hay caja origen, es una transferencia/consolidación
     if (data.cajaOrigenId) {
@@ -2849,6 +2852,32 @@ export class AccountingService {
     }
 
     const transaccion = await this.prisma.$transaction(async (tx) => {
+      // 0. Bloquear la caja y validar el saldo con la misma foto que usara el
+      // libro. `FOR NO KEY UPDATE` es compatible con el `KEY SHARE` de las
+      // llaves foraneas (igual que en LedgerService) y excluyente entre
+      // movimientos de saldo. La validacion corre solo con egresos; los
+      // demas tipos no restan saldo.
+      if (data.tipo === 'EGRESO') {
+        const filasCaja = await tx.$queryRaw<
+          Array<{ saldoActual: Prisma.Decimal; nombre: string }>
+        >`
+          SELECT "saldoActual", nombre FROM cajas WHERE id = ${data.cajaId} FOR NO KEY UPDATE
+        `;
+        if (!filasCaja || filasCaja.length === 0) {
+          throw new NotFoundException('Caja no encontrada');
+        }
+        const saldoActual = Number(filasCaja[0].saldoActual || 0);
+        if (data.monto > saldoActual) {
+          const pesos = (v: number) =>
+            `$${Math.round(v).toLocaleString('es-CO')}`;
+          throw new BadRequestException(
+            `No hay suficiente efectivo en ${filasCaja[0].nombre}. ` +
+              `Necesita ${pesos(data.monto)} y hay ${pesos(saldoActual)}: ` +
+              `faltan ${pesos(data.monto - saldoActual)}.`,
+          );
+        }
+      }
+
       // 1. Crear transacción histórica
       const t = await tx.transaccion.create({
         data: {
@@ -4288,244 +4317,6 @@ export class AccountingService {
       mapped = mapped.filter((m) => m.cajaTipo === 'RUTA');
     }
     return mapped;
-  }
-
-  private async assertNoOfflinePendienteAntesArqueo(
-    // Solo se lee `responsableId`: se declara ese y nada mas. Pedir la Caja completa
-    // obligaria a los llamadores a traerla entera para nada.
-    caja: { responsableId?: string | null } | null | undefined,
-    cierreTimestamp: Date,
-  ) {
-    // Guarda de tipo y no `.filter(Boolean)`: ese no estrecha, y el arreglo seguia
-    // siendo `(string | null | undefined)[]` donde Prisma pide `string[]`. Es la tercera
-    // vez que aparece este mismo patron en el repo.
-    const usuarioIds = [caja?.responsableId].filter(
-      (id): id is string => typeof id === 'string' && id.length > 0,
-    );
-    const pendingSyncCount = await this.prisma.colaSincronizacion.count({
-      where: {
-        estado: { in: ['PENDIENTE', 'ERROR', 'CONFLICTO'] },
-        creadoEn: { lte: cierreTimestamp },
-        ...(usuarioIds.length ? { usuarioCreadorId: { in: usuarioIds } } : {}),
-      },
-    });
-
-    const pendingConflictCount = await this.prisma.syncConflict.count({
-      where: {
-        estadoResolucion: 'PENDIENTE',
-        creadoEn: { lte: cierreTimestamp },
-        ...(usuarioIds.length ? { creadoPorId: { in: usuarioIds } } : {}),
-      },
-    });
-
-    if (pendingSyncCount > 0 || pendingConflictCount > 0) {
-      throw new BadRequestException(
-        `No se puede registrar el arqueo: existen ${pendingSyncCount + pendingConflictCount} registros offline/conflictos pendientes anteriores al cierre.`,
-      );
-    }
-  }
-
-  private async getCandidatosSobranteRuta(caja: Caja, cierreTimestamp: Date) {
-    if (!caja?.rutaId) {
-      return [];
-    }
-
-    const diaKey = getBogotaDayKey(cierreTimestamp);
-    const { startDate: inicioHoy, endDate: finHoy } =
-      getBogotaStartEndOfDayFromKey(diaKey);
-    const inicioAyer = new Date(inicioHoy.getTime() - 86_400_000);
-
-    const cuotas = await this.prisma.cuota.findMany({
-      where: {
-        fechaVencimiento: { gte: inicioAyer, lte: finHoy },
-        estado: { in: ['PENDIENTE', 'VENCIDA', 'PARCIAL'] },
-        prestamo: {
-          estado: { in: ['ACTIVO', 'EN_MORA'] },
-          eliminadoEn: null,
-          rutaId: caja.rutaId,
-        },
-      },
-      include: {
-        prestamo: {
-          select: {
-            id: true,
-            numeroPrestamo: true,
-            cliente: {
-              select: { id: true, nombres: true, apellidos: true },
-            },
-            pagos: {
-              where: { reversion: null },
-              orderBy: { fechaPago: 'desc' },
-              take: 1,
-              select: { fechaPago: true },
-            },
-          },
-        },
-      },
-      orderBy: { fechaVencimiento: 'asc' },
-      take: 25,
-    });
-
-    return cuotas
-      .filter((cuota) => {
-        const ultimoPago = cuota?.prestamo?.pagos?.[0]?.fechaPago;
-        return (
-          !ultimoPago || new Date(ultimoPago).getTime() < inicioHoy.getTime()
-        );
-      })
-      .map((cuota) => ({
-        cuotaId: cuota.id,
-        numeroCuota: cuota.numeroCuota,
-        fechaVencimiento: formatBogotaOffsetIso(cuota.fechaVencimiento),
-        monto: Number(cuota.monto || 0),
-        montoPagado: Number(cuota.montoPagado || 0),
-        saldoCuota: Math.max(
-          0,
-          Number(cuota.monto || 0) - Number(cuota.montoPagado || 0),
-        ),
-        prestamoId: cuota.prestamo.id,
-        numeroPrestamo: cuota.prestamo.numeroPrestamo,
-        clienteId: cuota.prestamo.cliente.id,
-        cliente:
-          `${cuota.prestamo.cliente.nombres} ${cuota.prestamo.cliente.apellidos}`.trim(),
-      }));
-  }
-
-  async registrarArqueo(
-    cajaId: string,
-    data: {
-      efectivoReal: number;
-      saldoSistema: number;
-      diferencia: number;
-      observaciones?: string;
-    },
-    userId: string,
-  ) {
-    const caja = await this.prisma.caja.findUnique({ where: { id: cajaId } });
-    if (!caja) throw new NotFoundException('Caja no encontrada');
-
-    // El arqueo es un ajuste de dinero real: el sistema NO puede fiarse del
-    // `diferencia`/`saldoSistema` que manda el cliente — con esos campos un
-    // rol de oficina podia crear un INGRESO o EGRESO arbitrario en cualquier
-    // caja. El efectivo contado si es dato del arqueador (es lo que hay en el
-    // cajon), pero la diferencia se calcula aqui contra el saldo real.
-    const efectivoReal = Number(data.efectivoReal);
-    const saldoSistema = Number(caja.saldoActual);
-    if (!Number.isFinite(efectivoReal) || efectivoReal < 0) {
-      throw new BadRequestException('El efectivo contado debe ser un número mayor o igual a cero.');
-    }
-    if (!Number.isFinite(saldoSistema)) {
-      throw new BadRequestException('La caja no tiene un saldo válido para arquear.');
-    }
-    const diferencia = efectivoReal - saldoSistema;
-
-    const cierreTimestamp = new Date();
-    await this.assertNoOfflinePendienteAntesArqueo(caja, cierreTimestamp);
-
-    const montoAjuste = Math.abs(diferencia);
-    const referenciaId = `SS:${saldoSistema}|ER:${efectivoReal}|DF:${diferencia}`;
-    const descripcionBase = 'Arqueo de Caja';
-    const descripcion = data.observaciones
-      ? `${descripcionBase}: ${data.observaciones}`
-      : descripcionBase;
-
-    // Si no hay diferencia, registramos evento neutro para historial (monto 0)
-    if (montoAjuste === 0) {
-      return this.prisma.$transaction(async (tx) => {
-        const transaccion = await tx.transaccion.create({
-          data: {
-            numeroTransaccion: this.generarNumeroTransaccion('ARQ'),
-            cajaId,
-            tipo: TipoTransaccion.TRANSFERENCIA,
-            monto: 0,
-            descripcion,
-            creadoPorId: userId,
-            tipoReferencia: 'ARQUEO',
-            referenciaId,
-          },
-        });
-        await this.auditarContable(tx, {
-          usuarioId: userId,
-          accion: 'ARQUEO_REGISTRADO',
-          entidad: 'Caja',
-          entidadId: cajaId,
-          datosNuevos: {
-            transaccionId: transaccion.id,
-            efectivoReal,
-            saldoSistema,
-            diferencia: 0,
-            observaciones: data.observaciones ?? null,
-          },
-        });
-        return transaccion;
-      });
-    }
-
-    const candidatosSobrante =
-      diferencia > 0
-        ? await this.getCandidatosSobranteRuta(caja, cierreTimestamp)
-        : [];
-
-    // Con diferencia: registrar ajuste como ingreso/egreso para cuadrar
-    const tipoAjuste =
-      diferencia > 0
-        ? TipoTransaccion.INGRESO
-        : TipoTransaccion.EGRESO;
-
-    return this.prisma.$transaction(async (tx) => {
-      // 1. Crear transacción histórica
-      const transaccion = await tx.transaccion.create({
-        data: {
-          numeroTransaccion: this.generarNumeroTransaccion('ARQ'),
-          cajaId,
-          tipo: tipoAjuste,
-          monto: montoAjuste,
-          descripcion,
-          creadoPorId: userId,
-          tipoReferencia: 'ARQUEO',
-          referenciaId,
-        },
-      });
-
-      // 2. Registrar asiento contable y ajustar saldo
-      await this.ledgerService.registrarArqueoDescuadre(
-        {
-          arqueoId: transaccion.id,
-          diferencia,
-          cajaId,
-          createdBy: userId,
-        },
-        tx,
-      );
-
-      await this.auditarContable(tx, {
-        usuarioId: userId,
-        accion: 'ARQUEO_REGISTRADO',
-        entidad: 'Caja',
-        entidadId: cajaId,
-        datosNuevos: {
-          transaccionId: transaccion.id,
-          efectivoReal,
-          saldoSistema,
-          diferencia,
-          tipoAjuste,
-          observaciones: data.observaciones ?? null,
-        },
-      });
-
-      return {
-        ...transaccion,
-        ...(diferencia > 0
-          ? {
-              alertaSobrante: {
-                mensaje:
-                  'Hay sobrante de efectivo. Revise posibles clientes en mora reciente de esta ruta.',
-                candidatos: candidatosSobrante,
-              },
-            }
-          : {}),
-      };
-    });
   }
 
   // =====================

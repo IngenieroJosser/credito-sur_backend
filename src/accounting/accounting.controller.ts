@@ -221,30 +221,6 @@ export class AccountingController {
     return this.accountingService.getDesglosePagosCaja(id, fecha);
   }
 
-  @Post('cajas/:id/arqueos')
-  @Roles(
-    RolUsuario.SUPER_ADMINISTRADOR,
-    RolUsuario.ADMIN,
-    RolUsuario.CONTADOR,
-    RolUsuario.COORDINADOR,
-  )
-  registrarArqueo(
-    @Param('id') id: string,
-    @Request() req: RequestConUsuario,
-    @Body()
-    body: {
-      efectivoReal: number;
-      saldoSistema: number;
-      diferencia: number;
-      observaciones?: string;
-    },
-  ) {
-    if (!req.user || !req.user.id) {
-      throw new UnauthorizedException('Usuario no autenticado');
-    }
-    return this.accountingService.registrarArqueo(id, body, req.user.id);
-  }
-
   // =====================
   // TRANSACCIONES / MOVIMIENTOS
   // =====================

@@ -8,8 +8,8 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import Redis from 'ioredis';
-import { verify } from 'jsonwebtoken';
 import { mensajeDeError } from '../error.util';
+import { verificarTokenSesion } from '../../auth/token-sesion';
 
 type RateLimitBucket = {
   count: number;
@@ -401,20 +401,10 @@ export class RateLimitGuard implements CanActivate {
       return undefined;
     }
 
-    const secreto = process.env.JWT_SECRET;
-    if (!secreto) return undefined;
-
-    try {
-      const contenido = verify(cabecera.slice(7).trim(), secreto);
-      if (typeof contenido === 'string') return undefined;
-      const sub = contenido.sub;
-      return typeof sub === 'string' && sub ? sub : undefined;
-    } catch {
-      // Token invalido o caducado: no es asunto de este guarda decirlo
-      // -`JwtAuthGuard` lo hara con su 401-. Aqui solo significa que no se sabe
-      // quien es, asi que se cuenta por IP.
-      return undefined;
-    }
+    // Misma verificación (clave y tope de 8 h) que usa JwtStrategy.
+    // Token inválido o caducado: no es asunto de este guarda decirlo
+    // -JwtAuthGuard lo hará con su 401-. Aquí solo significa que se cuenta por IP.
+    return verificarTokenSesion(cabecera.slice(7).trim())?.sub;
   }
 
   private resolveForwardedIp(request: Request): string | undefined {

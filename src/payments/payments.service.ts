@@ -653,7 +653,7 @@ export class PaymentsService {
       where: {
         rutaId,
         fechaOperativa,
-        estado: { in: ['CERRADA', 'REGULARIZADA', 'ANULADA'] },
+        estado: { in: ['CERRADA', 'REGULARIZADA'] },
       },
       select: { estado: true },
     });
