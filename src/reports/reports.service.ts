@@ -1170,7 +1170,14 @@ export class ReportsService {
             cobradorId: r.cobradorId,
             meta: Number(r.metaDelDia || 0),
             recaudado: Number(r.cobranzaDelDia || 0),
-            eficiencia: Number(r.avanceDiario || 0),
+            // `avanceDiario` llega como 0 cuando la meta es cero (la ruta no
+            // tenia nada que cobrar), lo que no es un 0 % real sino «no
+            // aplicable»: el contrato del DTO es `null`, igual que en la rama
+            // de periodos. Un 0 aqui hundia el promedio del reporte.
+            eficiencia:
+              Number(r.metaDelDia || 0) > 0
+                ? Number(r.avanceDiario || 0)
+                : null,
             nuevosPrestamos: prestamosNuevos?.cantidad || 0,
             nuevosClientes: novedades.clientesPorRuta.get(r.id)?.size || 0,
             montoNuevosPrestamos: prestamosNuevos?.monto || 0,
@@ -1186,8 +1193,12 @@ export class ReportsService {
         (sum, rr) => sum + Number(rr.meta || 0),
         0,
       );
-      const porcentajeGlobal =
-        totalMeta > 0 ? Math.round((totalRecaudo / totalMeta) * 100) : 0;
+      // Misma regla que la rama de periodos: `null` cuando la meta total es
+      // cero (no habia nada que cobrar), sin redondear ni recortar.
+      const porcentajeGlobal = computeEficienciaRecaudo(
+        totalRecaudo,
+        totalMeta,
+      );
 
       const totalPrestamosNuevos = rendimientoRutas.reduce(
         (sum, rr) => sum + Number(rr.nuevosPrestamos || 0),
@@ -1201,15 +1212,17 @@ export class ReportsService {
         (sum, rr) => sum + Number(rr.montoNuevosPrestamos || 0),
         0,
       );
+      // El promedio solo entre las rutas donde la eficiencia es aplicable,
+      // igual que en la rama de periodos: una ruta sin nada que cobrar hoy
+      // no es un 0 %.
+      const eficienciasAplicables = rendimientoRutas
+        .map((rr) => rr.eficiencia)
+        .filter((e): e is number => typeof e === 'number');
       const efectividadPromedio =
-        rendimientoRutas.length > 0
-          ? Math.round(
-              rendimientoRutas.reduce(
-                (sum, rr) => sum + Number(rr.eficiencia || 0),
-                0,
-              ) / rendimientoRutas.length,
-            )
-          : 0;
+        eficienciasAplicables.length > 0
+          ? eficienciasAplicables.reduce((suma, e) => suma + e, 0) /
+            eficienciasAplicables.length
+          : null;
 
       return {
         totalRecaudo,
