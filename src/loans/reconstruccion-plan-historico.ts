@@ -327,16 +327,11 @@ export async function reconstruirPlanHistorico(
   verificarConciliacionActual(credito);
   const sinInicialArticulo =
     credito.tipoPrestamo === 'ARTICULO' && cambios.cuotaInicial === 0;
-  const montoNuevo = sinInicialArticulo ? entrada.monto : Number(credito.monto);
+  const montoNuevo = sinInicialArticulo
+    ? entrada.monto
+    : pesos(calculado.monto);
+  const interesNuevo = pesos(calculado.interesTotal);
   const inicialNueva = sinInicialArticulo ? 0 : Number(credito.cuotaInicial);
-  if (
-    pesos(calculado.monto) !== pesos(montoNuevo) ||
-    pesos(calculado.interesTotal) !== pesos(Number(credito.interesTotal))
-  ) {
-    throw new BadRequestException(
-      'La reconstrucción conserva el capital y el interés del crédito. Si el nuevo plan cambia esos valores, ajuste el plan con la edición normal.',
-    );
-  }
   const ajusteVenta: AjusteVentaEdicion | null =
     sinInicialArticulo && Number(credito.cuotaInicial) !== 0
       ? (await resolverAjustesDeCapital(tx, entrada, cambios, ledger))
@@ -409,7 +404,9 @@ export async function reconstruirPlanHistorico(
   const totalPlan = pesos(planCuotas.reduce((s, c) => s + c.monto, 0));
   const saldoFinal = pesos(totalPlan - avance.totalPagado);
   const saldoEsperado = pesos(
-    Number(credito.saldoPendiente) + (montoNuevo - Number(credito.monto)),
+    Number(credito.saldoPendiente) +
+      (montoNuevo - Number(credito.monto)) +
+      (interesNuevo - Number(credito.interesTotal)),
   );
   if (saldoFinal !== saldoEsperado) {
     throw new BadRequestException(
@@ -464,11 +461,11 @@ export async function reconstruirPlanHistorico(
 
   const resultado: ResultadoEdicionPlan = {
     huella,
-    interesTotal: Number(credito.interesTotal),
+    interesTotal: interesNuevo,
     devolucion: null,
     totalFinal:
       montoNuevo +
-      Number(credito.interesTotal) -
+      interesNuevo -
       Number(credito.interesCondonado),
     ajusteCartera: null,
     ajusteVenta,
@@ -538,7 +535,14 @@ export async function reconstruirPlanHistorico(
   await tx.prestamo.update({
     where: { id, version: credito.version, eliminadoEn: null },
     data: {
-      ...(sinInicialArticulo ? { monto: montoNuevo, cuotaInicial: 0 } : {}),
+      ...(sinInicialArticulo
+        ? { monto: montoNuevo, cuotaInicial: 0 }
+        : montoNuevo !== pesos(Number(credito.monto))
+          ? { monto: montoNuevo }
+          : {}),
+      ...(interesNuevo !== pesos(Number(credito.interesTotal))
+        ? { interesTotal: interesNuevo }
+        : {}),
       cantidadCuotas: planCuotas.length,
       frecuenciaPago: frecuencia,
       plazoMeses: plazoNuevo,
