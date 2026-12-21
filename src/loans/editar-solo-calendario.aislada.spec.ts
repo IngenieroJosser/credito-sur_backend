@@ -219,26 +219,25 @@ describeConBaseAislada(
       ).rejects.toMatchObject({ status: 400 });
     });
 
-    it('rechaza créditos sin carga histórica', async () => {
+    it('también permite regenerar calendario en créditos recientes sin carga histórica', async () => {
       const clave = randomUUID().slice(0, 12);
       const { usuario, credito } = await crearCreditoHistorico(clave);
       await prisma.prestamo.update({
         where: { id: credito.id },
         data: { cargaHistoricaEn: null },
       });
-      await expect(
-        editarPlanAdministrativo(
-          prisma,
-          credito.id,
-          {
-            version: credito.version,
-            soloCalendario: true,
-            fechaPrimerCobro: '2025-04-15',
-          },
-          { id: usuario.id, rol: RolUsuario.ADMIN },
-          calcular,
-        ),
-      ).rejects.toMatchObject({ status: 400 });
+      const res = await editarPlanAdministrativo(
+        prisma,
+        credito.id,
+        {
+          version: credito.version,
+          soloCalendario: true,
+          fechaPrimerCobro: '2025-04-15',
+        },
+        { id: usuario.id, rol: RolUsuario.ADMIN },
+        calcular,
+      );
+      expect(res.huella).toBeTruthy();
     });
 
     it('acepta créditos con prórrogas y las corre el mismo delta del vencimiento', async () => {

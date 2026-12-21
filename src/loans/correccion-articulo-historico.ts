@@ -261,6 +261,7 @@ function estadoNuevoDelPlan(
   hoy: string,
 ) {
   if (estadoAnterior === EstadoPrestamo.BORRADOR) return estadoAnterior;
+  if (plan.despues.saldo <= 0) return EstadoPrestamo.PAGADO;
   return plan.cambios.some(
     (c) =>
       c.despues.pagado < c.despues.monto &&

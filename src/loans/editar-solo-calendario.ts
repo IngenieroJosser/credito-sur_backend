@@ -152,11 +152,6 @@ async function cargarYValidarCreditoCalendario(
       'El crédito cambió. Vuelva a abrir el expediente para editarlo.',
     );
   }
-  if (!credito.cargaHistoricaEn) {
-    throw new BadRequestException(
-      'La corrección de calendario completo está disponible para créditos de carga histórica.',
-    );
-  }
   if (
     credito.estado !== EstadoPrestamo.ACTIVO &&
     credito.estado !== EstadoPrestamo.EN_MORA

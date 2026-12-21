@@ -342,11 +342,6 @@ export async function reconstruirPlanHistorico(
     ledger,
     generarNumero,
   } = ctx;
-  if (!credito.cargaHistoricaEn) {
-    throw new BadRequestException(
-      'La reconstrucción del plan solo aplica a créditos importados como cartera histórica.',
-    );
-  }
   validarCamposDeReconstruccion(cambios, credito);
   await verificarCuotasReemplazables(tx, credito);
   verificarConciliacionActual(credito);

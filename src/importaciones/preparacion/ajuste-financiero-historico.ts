@@ -96,9 +96,12 @@ export function prepararCorreccionFinanciera(
   const { precio, inicial, abonosPosterioresALaInicial: historico } = condiciones;
   const monto = precio - inicial;
   if (![precio, inicial, historico].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 9_999_999_999) ||
-      monto <= 0 || historico > monto || base.cuotas.length < 1 || base.cuotas.length > 3600) {
+      monto <= 0 || base.cuotas.length < 1 || base.cuotas.length > 3600) {
     throw new Error('Las condiciones confirmadas no forman una obligación válida.');
   }
+  const historicoAplicable = Math.min(historico, Math.max(0, monto - (
+    base.pagos.reduce((s, p) => s + p.monto, 0)
+  )));
   /*
    * El plan persistido no tiene por qué ser el repartido "perfecto" en
    * pesos: una edición administrativa previa puede haber movido montos de
@@ -144,7 +147,7 @@ export function prepararCorreccionFinanciera(
   if (plan.some(c => c.monto <= 0 || c.monto > 99_999_999)) {
     throw new Error('El plan propuesto no cabe en cuotas válidas en pesos.');
   }
-  let porAplicar = historico;
+  let porAplicar = historicoAplicable;
   const cambios = base.cuotas.map((antes, i) => {
     const propuesto = plan[i];
     const pagoReal = realPorCuota.get(antes.id) ?? 0;
@@ -189,11 +192,8 @@ export function prepararCorreccionFinanciera(
     return { antes, despues: { ...antes, monto: cuota, capital: cuota, pagado, estado }, pagoReal, abonoHistorico };
   });
   reconciliarFechasPago(cambios);
-  const pagado = historico + real;
-  const saldo = monto - pagado;
-  if (saldo === 0 && credito.estado !== 'BORRADOR') {
-    throw new Error('El ajuste requiere un cierre de crédito con autorización separada.');
-  }
+  const pagado = historicoAplicable + real;
+  const saldo = Math.max(0, monto - pagado);
   if (saldo < 0 || porAplicar !== 0) throw new Error('La obligación no puede contener un exceso de pago.');
   const despues: ImportesFicha = {
     monto, precio, inicial, saldo, pagado, capitalPagado: pagado,
@@ -204,7 +204,7 @@ export function prepararCorreccionFinanciera(
     despues,
     cambios,
     abonadoHistoricoAntes: aplicadoAntes - real,
-    abonadoHistoricoDespues: historico,
+    abonadoHistoricoDespues: historicoAplicable,
     pagosPosterioresConservados: real,
   };
 }
