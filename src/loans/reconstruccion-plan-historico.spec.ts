@@ -294,20 +294,19 @@ describe('reconstruirPlanHistorico', () => {
     );
   });
 
-  it('rechaza créditos que no son de carga histórica', async () => {
+  it('también permite reconstruir el plan en créditos creados en el sistema sin carga histórica', async () => {
     const { prisma } = prismaDePrueba({
       ...creditoHistorico,
       cargaHistoricaEn: null,
     });
-    await expect(
-      editarPlanAdministrativo(
-        prisma,
-        'prestamo-hist-1',
-        cambios,
-        admin,
-        calcularDosCuotas,
-      ),
-    ).rejects.toThrow(/cartera histórica/);
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
+    );
+    expect(sim.huella).toBeTruthy();
   });
 
   it('rechaza cuando una cuota tiene pagos reales detrás', async () => {

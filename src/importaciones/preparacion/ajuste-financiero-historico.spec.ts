@@ -118,4 +118,17 @@ describe('prepararCorreccionFinanciera con datos supuestos por la importación',
       '2026-12-10',
     )).toThrow(/supera la nueva obligación/);
   });
+
+  it('tolera que los abonos previos superen el monto a financiar dejando saldo en cero', () => {
+    const plan = prepararCorreccionFinanciera(
+      creditoBase,
+      baseConAbonoSupuesto(),
+      { precio: 4_900_000, inicial: 1_000_000, abonosPosterioresALaInicial: 4_120_000 },
+      '2026-12-10',
+    );
+    expect(plan.despues.monto).toBe(3_900_000);
+    expect(plan.despues.saldo).toBe(0);
+    expect(plan.despues.pagado).toBe(3_900_000);
+    expect(plan.cambios.every((c) => c.despues.estado === 'PAGADA')).toBe(true);
+  });
 });

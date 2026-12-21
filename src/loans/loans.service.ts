@@ -5323,6 +5323,9 @@ export class LoansService implements OnModuleInit {
               frecuenciaPago: data.frecuenciaPago,
               cantidadCuotas,
               cuotaInicial: data.cuotaInicial || 0,
+              ...(data.esCarteraPrevia
+                ? { cargaHistoricaEn: new Date() }
+                : {}),
               fechaInicio,
               fechaPrimerCobro: fechaPrimerCobroParsed,
               fechaFin,
