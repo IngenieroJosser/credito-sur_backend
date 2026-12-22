@@ -74,6 +74,7 @@ const CORRECCIONES: CorreccionPlan[] = [
   },
 ];
 const ACCION_AUDITORIA = 'CORRECCION_PLANES_HISTORICOS_ARRANQUE';
+const ACCION_REPARACION_AGREGADOS = 'REPARACION_AGREGADOS_PLAN_ARTICULO';
 
 @Injectable()
 export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstrap {
@@ -110,7 +111,7 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
     correccion: CorreccionPlan,
     actor: UsuarioAutenticado,
   ): Promise<void> {
-    if (await yaFueAuditadoArranque(this.prisma, ACCION_AUDITORIA, correccion.prestamoId)) return;
+    const yaAuditado = await yaFueAuditadoArranque(this.prisma, ACCION_AUDITORIA, correccion.prestamoId);
 
     const prestamo = await this.prisma.prestamo.findFirst({
       where: { id: correccion.prestamoId, eliminadoEn: null },
@@ -122,6 +123,10 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
         cantidadCuotas: true,
         estado: true,
         saldoPendiente: true,
+        capitalPagado: true,
+        totalPagado: true,
+        interesPagado: true,
+        interesMoraPagado: true,
         cliente: { select: { nombres: true, apellidos: true } },
         cuotas: {
           select: { estado: true, monto: true, montoPagado: true },
@@ -147,6 +152,16 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
       );
       return;
     }
+    if (yaAuditado) {
+      /*
+       * Crédito ya corregido: la reconstrucción inicial no recalculaba
+       * capitalPagado/totalPagado y el "Resumen de la Cuenta" del artículo
+       * mostraba el saldo viejo. Se verifica y repara una sola vez.
+       */
+      await this.repararAgregados(correccion, prestamo, correccion.nombre);
+      return;
+    }
+
     /*
      * Guardia contra el orden de arranque: la materialización de cuotas por
      * saldo descubierto puede dejar el crédito con la misma cantidadCuotas
@@ -299,6 +314,68 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
     );
   }
 
+
+  private async repararAgregados(
+    correccion: CorreccionPlan,
+    prestamo: {
+      id: string;
+      numeroPrestamo: string;
+      capitalPagado: unknown;
+      totalPagado: unknown;
+      interesPagado: unknown;
+      interesMoraPagado: unknown;
+      cuotas: { montoPagado: unknown }[];
+    },
+    nombreCliente: string,
+  ): Promise<void> {
+    const abonado = prestamo.cuotas.reduce(
+      (s, c) => s + Number(c.montoPagado ?? 0),
+      0,
+    );
+    const anteriores = {
+      capitalPagado: Number(prestamo.capitalPagado ?? 0),
+      totalPagado: Number(prestamo.totalPagado ?? 0),
+      interesPagado: Number(prestamo.interesPagado ?? 0),
+      interesMoraPagado: Number(prestamo.interesMoraPagado ?? 0),
+    };
+    const descuadrado =
+      anteriores.capitalPagado !== abonado ||
+      anteriores.totalPagado !== abonado ||
+      anteriores.interesPagado !== 0 ||
+      anteriores.interesMoraPagado !== 0;
+    if (!descuadrado) return;
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.prestamo.update({
+        where: { id: prestamo.id },
+        data: {
+          capitalPagado: abonado,
+          totalPagado: abonado,
+          interesPagado: 0,
+          interesMoraPagado: 0,
+          estadoSincronizacion: 'PENDIENTE',
+          version: { increment: 1 },
+        },
+      });
+      await registrarAuditoriaArranque(tx, {
+        accion: ACCION_REPARACION_AGREGADOS,
+        prestamoId: prestamo.id,
+        motivo: `Agregados de pago recalculados desde las cuotas del plan corregido de ${correccion.nombre}.`,
+        script: 'correccion-planes-historicos-arranque.ts',
+        cliente: nombreCliente,
+        valoresAnteriores: anteriores,
+        valoresNuevos: {
+          capitalPagado: abonado,
+          totalPagado: abonado,
+          interesPagado: 0,
+          interesMoraPagado: 0,
+        },
+      });
+    });
+    this.logger.log(
+      `${prestamo.numeroPrestamo}: agregados de pago de ${correccion.nombre} reparados (abonado en cuotas ${formatCurrency(abonado)}).`,
+    );
+  }
 
   private async sellarAuditoria(
     prestamoId: string,
