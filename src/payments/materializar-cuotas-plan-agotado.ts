@@ -57,14 +57,28 @@ export function planMaterializacion(
   return { cantidad, valorCuota, valorAjustado: valorCuota !== base };
 }
 
-/** Valor de la cuota regular: la última del plan, salvo que sea un
- * remanente menor a la mitad de la penúltima (cuota final ajustada). */
+/**
+ * Valor de «la misma cuota» del plan: el monto más frecuente entre las cuotas
+ * (moda). La última cuota puede ser un remanente ajustado y una cuota
+ * adicional puede tener valor arbitrario — la moda representa la cuota
+ * regular que el cliente realmente paga.
+ */
 function valorCuotaRegular(cuotas: { monto: unknown }[]): number {
-  const montos = cuotas.map((c) => trunc(num(c.monto))).filter((m) => m > 0);
-  if (montos.length === 0) return 0;
-  const ultima = montos[montos.length - 1];
-  const penultima = montos.length > 1 ? montos[montos.length - 2] : ultima;
-  return ultima < penultima / 2 ? penultima : ultima;
+  const frecuencias = new Map<number, number>();
+  for (const c of cuotas) {
+    const m = trunc(num(c.monto));
+    if (m <= 0) continue;
+    frecuencias.set(m, (frecuencias.get(m) ?? 0) + 1);
+  }
+  let mejor = 0;
+  let veces = 0;
+  for (const [monto, n] of frecuencias) {
+    if (n > veces || (n === veces && monto > mejor)) {
+      mejor = monto;
+      veces = n;
+    }
+  }
+  return mejor;
 }
 
 const selectCuotas = {
