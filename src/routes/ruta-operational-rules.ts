@@ -383,19 +383,42 @@ export const resolveCuotaObjetivoOperativa = (
    * entre dos cuotas con la misma clave ganaba la de índice menor. El `<`
    * estricto de aquí hace exactamente eso.
    */
+  /*
+   * Dos niveles, en una sola pasada:
+   *
+   *  1. La cuota cobrable más antigua que TODAVÍA NO tiene abonos: es la
+   *     «cuota del periodo» que el cobrador sale a pedir completa, igual
+   *     que en la tarjeta física — una cuota a la que el cliente ya dio un
+   *     abono no se vuelve a ofrecer como cuota; su remanente queda como
+   *     deuda dentro del saldo y lo absorbe la cascada del siguiente pago.
+   *  2. Si todas las cobrables ya tienen abonos, la más antigua de todas:
+   *     es la única deuda que queda por ofrecer.
+   *
+   * El empate se resuelve como antes: gana la de índice menor.
+   */
   let elegida: CuotaOperativa | null = null;
   let claveElegida = '';
+  let elegidaConAbono: CuotaOperativa | null = null;
+  let claveConAbono = '';
 
   for (const cuota of cuotas) {
     const clave = claveCuotaActiva(cuota);
     if (!clave || clave > fechaOperativa) continue;
+    const tieneAbono = Number(cuota.montoPagado ?? 0) > 0;
+    if (tieneAbono) {
+      if (elegidaConAbono === null || clave < claveConAbono) {
+        elegidaConAbono = cuota;
+        claveConAbono = clave;
+      }
+      continue;
+    }
     if (elegida === null || clave < claveElegida) {
       elegida = cuota;
       claveElegida = clave;
     }
   }
 
-  return elegida;
+  return elegida ?? elegidaConAbono;
 };
 
 /**

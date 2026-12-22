@@ -762,11 +762,27 @@ function elegirCuotaObjetivo(
     return getCuotaFechaEfectivaKeyRuta(cuota) <= fechaKey;
   });
 
-  const cuotaNoPagadaVencida = cuotasHastaFecha.find((cuota) => {
-    return !CUOTA_ESTADOS_TERMINALES.has(
-      String(cuota.estado || '').toUpperCase(),
-    );
-  });
+  /*
+   * La cuota que se ofrece es la más antigua que todavía NO tiene abonos:
+   * una cuota a la que el cliente ya dio un abono no vuelve a aparecer
+   * como «la cuota a cobrar» — su remanente queda dentro de la deuda y lo
+   * absorbe la cascada del siguiente pago. Si TODAS las vencidas tienen
+   * abonos, se ofrece la más antigua de todas (es la única deuda que
+   * queda por cobrar).
+   */
+  const cuotaNoPagadaVencida =
+    cuotasHastaFecha.find(
+      (cuota) =>
+        !CUOTA_ESTADOS_TERMINALES.has(
+          String(cuota.estado || '').toUpperCase(),
+        ) &&
+        Number(cuota.montoPagado ?? 0) === 0,
+    ) ??
+    cuotasHastaFecha.find((cuota) => {
+      return !CUOTA_ESTADOS_TERMINALES.has(
+        String(cuota.estado || '').toUpperCase(),
+      );
+    });
 
   const cuotaPagadaHistorica = cuotasHastaFecha.at(-1) ?? null;
 
