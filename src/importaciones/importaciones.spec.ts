@@ -2024,18 +2024,18 @@ describe('Las fórmulas del Excel dan lo mismo que el sistema', () => {
     cuotas: number,
     plazoMeses: number,
   ) => {
-    // =ROUND(monto*tasa*MAX(1,INT(plazo))/100,0)
+    // =INT(monto*tasa*MAX(1,INT(plazo))/100)
     //
     // INT(plazo) trunca a meses completos: la empresa cobra el interés por
-    // meses enteros (5 quincenas = 2,5 meses → 2 meses de interés).
+    // meses enteros (5 quincenas = 2,5 meses → 2 meses de interés), y el INT
+    // final trunca el resultado igual que el sistema (nunca cobra de más).
     //
     // El orden importa. Dividir la tasa primero da un residuo de coma flotante
     // distinto, y en 1 de cada 450 casos el redondeo cae para el otro lado.
     // Esta transcripción tenía la división adelante y por eso podía pasar
     // aunque la plantilla se hubiera separado del sistema.
-    const interesTotal = Math.round(
-      (monto * tasa * Math.max(1, Math.floor(plazoMeses))) / 100,
-    );
+    const mesesInteres = Math.max(1, Math.floor(plazoMeses));
+    const interesTotal = Math.trunc((monto * tasa * mesesInteres) / 100);
     // =monto+interés
     const totalPagar = monto + interesTotal;
     // =INT((total-interés)/cuotas)+INT(interés/cuotas)
