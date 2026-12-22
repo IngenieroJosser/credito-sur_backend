@@ -101,12 +101,11 @@ export class CorreccionCarmenBejaranoArranque implements OnApplicationBootstrap 
       );
       return;
     }
-    if (!prestamo.cargaHistoricaEn) {
-      this.logger.warn(
-        `El crédito ${prestamo.numeroPrestamo} de Carmen Bejarano no tiene carga histórica: se omite la corrección de pagos.`,
-      );
-      return;
-    }
+    /*
+     * No se exige carga histórica: el crédito de Carmen se creó en el
+     * sistema (ART-000003) y los pagos mal registrados son DetallePago
+     * reales. El patrón sufijo-con-detalles + prefijo limpio es la guarda.
+     */
 
     const cuotas = prestamo.cuotas;
     const detallesAntes = new Map(

@@ -250,10 +250,13 @@ export class DashboardService {
       // no depende de cuándo se creó. Un préstamo creado hace 6 meses puede estar en mora hoy.
       // Importante: evitar falsos positivos por fechas guardadas en UTC (cuotas que vencen HOY).
 
-      // Calcular capital prestado del período (suma de montos de préstamos aprobados/efectivos)
+      // Calcular capital prestado del período (suma de montos de préstamos aprobados/efectivos).
+      // Se filtra por `fechaInicio` (fecha efectiva del desembolso), no por
+      // `creadoEn`: un crédito histórico registrado hoy con inicio de hace
+      // meses pertenece al período en que se entregó el dinero, no a hoy.
       const capitalPrestado = await this.prisma.prestamo.aggregate({
         where: {
-          creadoEn: { gte: startDate, lte: endDate },
+          fechaInicio: { gte: startDate, lte: endDate },
           estado: {
             in: [
               EstadoPrestamo.ACTIVO,

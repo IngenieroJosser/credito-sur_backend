@@ -322,7 +322,7 @@ describe('las aprobaciones pendientes del panel son un estado, no un período', 
     const conPeriodo = prisma.prestamo.aggregate.mock.calls
       .map((c) => c[0])
       .filter((a: { where?: Record<string, unknown> }) =>
-        Object.prototype.hasOwnProperty.call(a?.where ?? {}, 'creadoEn'),
+        Object.prototype.hasOwnProperty.call(a?.where ?? {}, 'fechaInicio'),
       );
 
     expect(conPeriodo.length).toBeGreaterThan(0);
