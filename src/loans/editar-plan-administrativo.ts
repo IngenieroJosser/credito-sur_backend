@@ -882,6 +882,25 @@ function construirPlanEditado(
         excedentes: [] as ExcedenteOrigen[],
       };
   const idsProtegidos = new Set(correcciones.map((c) => c.cuotaId));
+  /*
+   * Edición exclusivamente de obligaciones: solo viajan correcciones de
+   * cuota (y su tratamiento de excedente), sin tocar monto, plazo,
+   * frecuencia, producto ni fechas del plan. En artículos la deuda la
+   * mandan precio e inicial —el calendario es solo forma de cobro— así
+   * que ninguna cuota se libera ni se regenera: cada corrección aplica en
+   * el lugar y el resto del plan queda intacto.
+   */
+  const CAMPOS_QUE_REHACEN_PLAN = new Set([
+    'monto', 'cuotaInicial', 'tasaInteres', 'plazoMeses', 'cantidadCuotas',
+    'frecuenciaPago', 'tipoAmortizacion', 'fechaInicio', 'fechaPrimerCobro',
+    'fechaSiguienteCuota', 'precioPactado', 'productoId', 'soloCalendario',
+    'reconstruirPlan',
+  ]);
+  const edicionSoloObligaciones =
+    correcciones.length > 0 &&
+    !Object.entries(cambios).some(
+      ([k, v]) => v !== undefined && CAMPOS_QUE_REHACEN_PLAN.has(k),
+    );
   const deltaCapital = correcciones.length
     ? cuotasCorregidas.reduce(
         (s, c) => s + c.montoCapital - c.antes.montoCapital,
@@ -1046,6 +1065,7 @@ function construirPlanEditado(
         permitirLiquidar: correcciones.length > 0,
         articuloCalendario: articulo,
         articuloDeuda,
+        conservarPlanCompleto: edicionSoloObligaciones && !!articulo,
         historiaAsumida: !!credito.cargaHistoricaEn,
       },
     );
