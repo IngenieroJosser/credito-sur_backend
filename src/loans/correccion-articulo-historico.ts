@@ -224,17 +224,14 @@ function resolverCalendario(
          * calendario. Sin esta opción la proyección rechazaba el mismo
          * plan solo por incluir fechas.
          */
-        { permitirLiquidar: true },
+        { permitirLiquidar: true, historiaAsumida: true },
       )
     : null;
-  if (
-    calendario?.conservadas.length &&
-    (calendarioEntrada?.fechaInicio || primerCobro)
-  ) {
-    throw new BadRequestException(
-      'El inicio y el primer cobro tienen historial. Indique el próximo vencimiento del tramo futuro.',
-    );
-  }
+  /*
+   * La corrección de artículo histórico ya opera sobre un calendario
+   * importado: inicio y primer cobro también son corregibles aunque haya
+   * cuotas conservadas.
+   */
   if (!calendario) return null;
   return {
     conservadas: calendario.conservadas.length,
