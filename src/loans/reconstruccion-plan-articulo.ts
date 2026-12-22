@@ -190,6 +190,15 @@ export async function reconstruirPlanArticuloHistorico(
 
     const hoy = getBogotaDayKey(new Date());
     const saldoNuevo = datos.precio - datos.inicial - datos.abonos;
+    /*
+     * Agregados de pago del crédito: el plan nuevo es todo capital (las
+     * cuotas se crean con montoInteres = 0 y las guardas excluyen mora e
+     * interés condonado), así que lo abonado en cuotas ES el capital
+     * pagado. Sin esto `capitalPagado`/`totalPagado` quedan con el valor
+     * de la importación y el "Resumen de la Cuenta" del artículo muestra
+     * un saldo viejo (saldoArticulo = obligación − capitalPagado − ...).
+     */
+    const abonadoCuotas = nuevas.reduce((s, c) => s + c.montoPagado, 0);
     const estadoNuevo = nuevas.some(
       (c) => c.montoPagado < c.monto && getBogotaDayKey(c.fechaVencimiento) < hoy,
     )
@@ -225,6 +234,13 @@ export async function reconstruirPlanArticuloHistorico(
         saldoPendiente: saldoNuevo,
         estado: estadoNuevo,
         fechaFin: nuevas[nuevas.length - 1].fechaVencimiento,
+        monto: financiado,
+        precioVentaArticulo: datos.precio,
+        cuotaInicial: datos.inicial,
+        capitalPagado: abonadoCuotas,
+        totalPagado: abonadoCuotas,
+        interesPagado: 0,
+        interesMoraPagado: 0,
         estadoSincronizacion: 'PENDIENTE',
         version: { increment: 1 },
       },
@@ -242,6 +258,8 @@ export async function reconstruirPlanArticuloHistorico(
         cantidadCuotas: datos.cantidadCuotas,
         estado: estadoNuevo,
         saldo: saldoNuevo,
+        capitalPagado: abonadoCuotas,
+        totalPagado: abonadoCuotas,
         cuotas: nuevas.map((c) => ({
           cuota: c.numeroCuota,
           monto: c.monto,

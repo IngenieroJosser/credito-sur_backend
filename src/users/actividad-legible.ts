@@ -59,6 +59,7 @@ export const FRASES: Record<string, string> = {
   CORRECCION_PLAN_HISTORICO_MANUAL: 'Corrigió el plan de un crédito histórico',
   CORRECCION_PLANES_HISTORICOS_ARRANQUE: 'Corrigió los planes de créditos históricos',
   MATERIALIZAR_CUOTAS_SALDO_DESCUBIERTO: 'Materializó cuotas de créditos con saldo pendiente',
+  REPARACION_AGREGADOS_PLAN_ARTICULO: 'Recalculó los agregados de pago de un crédito',
   AJUSTE_SISTEMA: 'Eliminó cuotas duplicadas de un crédito',
 
   // Dinero
