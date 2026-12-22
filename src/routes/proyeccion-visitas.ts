@@ -746,6 +746,7 @@ function computeCuotaObjetivo(prestamo: PrestamoOperativo, fechaKey: string) {
     cuotaObjetivo,
     cuotasVencidasPendientes,
     fechaKey,
+    Number(prestamo.saldoPendiente ?? 0),
   );
 }
 
@@ -792,6 +793,7 @@ function describirCuotaObjetivo(
   cuotaObjetivo: CuotaOperativa,
   cuotasVencidasPendientes: CuotaOperativa[],
   fechaKey: string,
+  saldoPendienteCredito: number,
 ) {
   const estado = String(cuotaObjetivo.estado || '').toUpperCase();
   const estadoTerminal = CUOTA_ESTADOS_TERMINALES.has(estado);
@@ -813,8 +815,20 @@ function describirCuotaObjetivo(
 
   const saldoCuota = estadoTerminal ? 0 : Math.max(0, montoCuota - montoPagado);
 
+  /*
+   * Lo que el cobrador sale a cobrar es la CUOTA NORMAL del periodo, no el
+   * remanente de una cuota parcial: en la tarjeta física la cuota no se
+   * "devuelve" — el cliente abona lo que puede y el siguiente pago sigue
+   * avanzando. Pedir el remanente ($90.000 de una cuota de $180.000) haría
+   * que la ruta mostrara una cifra que en la calle nadie espera; el dinero
+   * se distribuye igual en cascada (lo que sobre de la cuota parcial lo
+   * absorbe la siguiente). El tope es el saldo total del crédito: si la
+   * parcial es la última deuda, no se puede pedir más de lo que se debe.
+   */
   const saldoExigibleEnFechaOperativa =
-    estadoTerminal || esCuotaFuturaEnFechaOperativa ? 0 : saldoCuota;
+    estadoTerminal || esCuotaFuturaEnFechaOperativa
+      ? 0
+      : Math.min(montoCuota, Math.max(0, saldoPendienteCredito));
 
   const puedePagar = saldoExigibleEnFechaOperativa > 0;
   const puedeReprogramar = !estadoTerminal && !esCuotaFuturaEnFechaOperativa;

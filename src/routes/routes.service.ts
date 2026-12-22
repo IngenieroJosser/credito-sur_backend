@@ -892,14 +892,14 @@ export class RoutesService {
               0,
           ),
           montoPagado: Number(cuotaObjetivoBase.montoPagado ?? 0),
-          saldoExigibleEnFechaOperativa: Math.max(
-            0,
+          // Misma regla que `describirCuotaObjetivo`: lo exigible es la cuota
+          // normal del periodo (no el remanente de una parcial), topeada por
+          // el saldo total del crédito.
+          saldoExigibleEnFechaOperativa: Math.min(
             Number(
-              cuotaObjetivoBase.saldoExigibleEnFechaOperativa ??
-                Number(
-                  cuotaObjetivoBase.montoCuota ?? cuotaObjetivoBase.monto ?? 0,
-                ) - Number(cuotaObjetivoBase.montoPagado ?? 0),
+              cuotaObjetivoBase.montoCuota ?? cuotaObjetivoBase.monto ?? 0,
             ),
+            Math.max(0, Number(p.saldoPendiente ?? 0)),
           ),
           fechaEfectiva: getCuotaFechaEfectivaKeyRuta(cuotaObjetivoBase),
         };
