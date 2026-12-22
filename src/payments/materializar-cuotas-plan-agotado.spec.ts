@@ -26,14 +26,14 @@ describe('planMaterializacion', () => {
   it('ajusta el valor hacia arriba si el faltante exigiría demasiadas cuotas', () => {
     const plan = planMaterializacion(10_000_000, 1_000);
     expect(plan?.valorAjustado).toBe(true);
-    expect(plan?.cantidad).toBeLessThanOrEqual(60);
+    expect(plan?.cantidad).toBeLessThanOrEqual(120);
     expect(plan!.cantidad * plan!.valorCuota).toBeGreaterThanOrEqual(10_000_000);
   });
 
   it('nunca devuelve valor de cuota menor a 1 y acota el número de cuotas', () => {
     const plan = planMaterializacion(500, 0);
     expect(plan?.valorCuota).toBeGreaterThanOrEqual(1);
-    expect(plan?.cantidad).toBe(56);
+    expect(plan?.cantidad).toBe(100);
     expect(plan!.cantidad * plan!.valorCuota).toBeGreaterThanOrEqual(500);
   });
 });

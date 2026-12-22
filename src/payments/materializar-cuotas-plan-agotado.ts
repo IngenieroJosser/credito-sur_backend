@@ -31,7 +31,7 @@ import { Logger } from '@nestjs/common';
 const trunc = (n: number) => Math.trunc(n + 0.0000001);
 const num = (v: unknown) => Number(v ?? 0);
 
-const MAX_CUOTAS_POR_CORRIDA = 60;
+const MAX_CUOTAS_POR_CORRIDA = 120;
 
 export type PlanMaterializacion = {
   cantidad: number;

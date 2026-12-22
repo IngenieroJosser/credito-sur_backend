@@ -10,8 +10,15 @@ import { UsuarioAutenticado } from '../common/types';
  * si reintentar al próximo arranque.
  */
 
+type EscrituraAuditoria = {
+  registroAuditoria: {
+    create(args: { data: Record<string, unknown> }): Promise<unknown>;
+    findFirst(args: unknown): Promise<unknown>;
+  };
+};
+
 export async function yaFueAuditadoArranque(
-  prisma: PrismaService,
+  prisma: EscrituraAuditoria,
   accion: string,
   entidadId: string,
 ): Promise<boolean> {
@@ -23,7 +30,7 @@ export async function yaFueAuditadoArranque(
 }
 
 export async function registrarAuditoriaArranque(
-  prisma: PrismaService,
+  prisma: EscrituraAuditoria,
   datos: {
     accion: string;
     prestamoId: string;
