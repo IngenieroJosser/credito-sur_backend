@@ -1077,17 +1077,34 @@ function construirPlanEditado(
         ),
       0,
     );
+    const capitalExcedente = excedenteResult.aplicaciones.reduce(
+      (s, a) => s + a.montoCapital,
+      0,
+    );
+    const interesExcedente = excedenteResult.aplicaciones.reduce(
+      (s, a) => s + a.montoInteres,
+      0,
+    );
+    const moraExcedente = excedenteResult.aplicaciones.reduce(
+      (s, a) => s + a.montoInteresMora,
+      0,
+    );
     const capitalPagado =
-      Number(credito.capitalPagado) + (ajustesPagado?.capital ?? 0);
+      Number(credito.capitalPagado) +
+      (ajustesPagado?.capital ?? 0) +
+      capitalExcedente;
     const interesPagado =
-      Number(credito.interesPagado) + (ajustesPagado?.interes ?? 0);
+      Number(credito.interesPagado) +
+      (ajustesPagado?.interes ?? 0) +
+      interesExcedente;
+    const moraPagada = Number(credito.interesMoraPagado ?? 0) + moraExcedente;
     saldoFinal = Math.max(
       0,
       Math.round(
         (montoEfectivo +
           interesTotalEfectivo -
           Number(credito.interesCondonado ?? 0) -
-          Number(credito.interesMoraPagado ?? 0) -
+          moraPagada -
           capitalPagado -
           interesPagado +
           moraPendiente -
@@ -1736,17 +1753,37 @@ function datosActualizacionPrestamo(
     margenArticulo,
     saldoPendiente: plan.saldoFinal,
     interesTotal: plan.interesTotalEfectivo,
-    // Abonado corregido en cartera histórica: los acumulados del préstamo
-    // se mueven con él (la mora pagada nunca cambia: la histórica no la cubre).
+    // Abonado corregido y excedentes aplicados: los acumulados del préstamo
+    // reflejan tanto lo cubierto en las cuotas corregidas como el capital/
+    // interés/mora aplicado a otras cuotas mediante excedentes.
     totalPagado: plan.ajustesPagado?.total
       ? Number(credito.totalPagado) + plan.ajustesPagado.total
       : undefined,
-    capitalPagado: plan.ajustesPagado?.capital
-      ? Number(credito.capitalPagado) + plan.ajustesPagado.capital
-      : undefined,
-    interesPagado: plan.ajustesPagado?.interes
-      ? Number(credito.interesPagado) + plan.ajustesPagado.interes
-      : undefined,
+    capitalPagado: (() => {
+      const capitalExcedente = plan.excedenteResult.aplicaciones.reduce(
+        (s, a) => s + a.montoCapital,
+        0,
+      );
+      const delta = (plan.ajustesPagado?.capital ?? 0) + capitalExcedente;
+      return delta ? Number(credito.capitalPagado) + delta : undefined;
+    })(),
+    interesPagado: (() => {
+      const interesExcedente = plan.excedenteResult.aplicaciones.reduce(
+        (s, a) => s + a.montoInteres,
+        0,
+      );
+      const delta = (plan.ajustesPagado?.interes ?? 0) + interesExcedente;
+      return delta ? Number(credito.interesPagado) + delta : undefined;
+    })(),
+    interesMoraPagado: (() => {
+      const moraExcedente = plan.excedenteResult.aplicaciones.reduce(
+        (s, a) => s + a.montoInteresMora,
+        0,
+      );
+      return moraExcedente
+        ? Number(credito.interesMoraPagado ?? 0) + moraExcedente
+        : undefined;
+    })(),
     interesCondonado:
       plan.excedenteResult.interesCondonadoAdicional > 0
         ? Number(credito.interesCondonado) +

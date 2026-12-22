@@ -105,3 +105,80 @@ export function desglosePagosPorCuota(
   }
   return resultado;
 }
+
+export interface AjusteConOrigenYDestino extends AjusteParaDesglose {
+  cuotaOrigenId: string | null;
+  tratamiento: string;
+}
+
+export interface ExcedentesDeCuota {
+  excedenteEnviado: number;
+  excedentesEnviados: Array<{
+    numeroCuotaDestino: number | null;
+    monto: number;
+    tratamiento: string;
+  }>;
+  excedenteRecibido: number;
+  excedentesRecibidos: Array<{
+    numeroCuotaOrigen: number | null;
+    monto: number;
+    tratamiento: string;
+  }>;
+}
+
+/**
+ * Resume por cuota los excedentes enviados hacia otras cuotas (o saldo a
+ * favor) y los recibidos desde cuotas anteriores, para que el plan de pagos
+ * muestre tanto lo abonado exacto a la cuota como el excedente que dio el
+ * cliente.
+ */
+export function enriquecerExcedentesPorCuota(
+  cuotas: readonly { id: string; numeroCuota: number }[],
+  ajustes: readonly AjusteConOrigenYDestino[],
+): Map<string, ExcedentesDeCuota> {
+  const resultado = new Map<string, ExcedentesDeCuota>();
+  if (!ajustes.length) return resultado;
+
+  const numeroPorId = new Map(cuotas.map((c) => [c.id, c.numeroCuota]));
+  const obtener = (id: string): ExcedentesDeCuota => {
+    let actual = resultado.get(id);
+    if (!actual) {
+      actual = {
+        excedenteEnviado: 0,
+        excedentesEnviados: [],
+        excedenteRecibido: 0,
+        excedentesRecibidos: [],
+      };
+      resultado.set(id, actual);
+    }
+    return actual;
+  };
+
+  for (const a of ajustes) {
+    const monto = num(a.monto);
+    if (monto <= 0) continue;
+    if (a.cuotaOrigenId) {
+      const origen = obtener(a.cuotaOrigenId);
+      origen.excedenteEnviado += monto;
+      origen.excedentesEnviados.push({
+        numeroCuotaDestino: a.cuotaDestinoId
+          ? (numeroPorId.get(a.cuotaDestinoId) ?? null)
+          : null,
+        monto,
+        tratamiento: a.tratamiento,
+      });
+    }
+    if (a.cuotaDestinoId) {
+      const destino = obtener(a.cuotaDestinoId);
+      destino.excedenteRecibido += monto;
+      destino.excedentesRecibidos.push({
+        numeroCuotaOrigen: a.cuotaOrigenId
+          ? (numeroPorId.get(a.cuotaOrigenId) ?? null)
+          : null,
+        monto,
+        tratamiento: a.tratamiento,
+      });
+    }
+  }
+  return resultado;
+}
