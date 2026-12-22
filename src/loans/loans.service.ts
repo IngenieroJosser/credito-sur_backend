@@ -50,7 +50,10 @@ import {
 import { etiquetaTipoAmortizacion } from '../importaciones/interes-credito';
 import { calcularFechaVencimiento } from './utils/amortizacion.utils';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
-import { desglosePagosPorCuota } from './desglose-pagos-cuota';
+import {
+  desglosePagosPorCuota,
+  enriquecerExcedentesPorCuota,
+} from './desglose-pagos-cuota';
 import { estadoDePlanEditado } from './edicion-plan-con-historial';
 import { recalcularResumenMoraCliente } from './mora.service';
 import {
@@ -2555,11 +2558,13 @@ export class LoansService implements OnModuleInit {
           },
           // Excedentes aplicados a cuotas: son dinero real con sus propios
           // componentes; sin ellos el desglose del abonado supuesto los
-          // contaría dos veces.
+          // contaría dos veces, y las cuotas origen/destino necesitan
+          // mostrar cuánto excedente dio el cliente y a dónde se aplicó.
           ajustesCuota: {
-            where: { cuotaDestinoId: { not: null } },
             select: {
+              cuotaOrigenId: true,
               cuotaDestinoId: true,
+              tratamiento: true,
               monto: true,
               montoCapital: true,
               montoInteres: true,
@@ -2636,7 +2641,10 @@ export class LoansService implements OnModuleInit {
        * Solo aplica a créditos cargados históricamente: en los demás toda
        * cuota pagada tiene su rastro real y el campo quedaría en cero.
        */
-      if (prestamo.cargaHistoricaEn) {
+      const ajustesDestino = (prestamo.ajustesCuota || []).filter(
+        (a) => a.cuotaDestinoId !== null,
+      );
+      if (prestamo.cargaHistoricaEn || ajustesDestino.length > 0) {
         const detalles = (prestamo.pagos || []).flatMap((p) =>
           (p.detalles || []).map((d) => ({
             cuotaId: d.cuotaId,
@@ -2649,11 +2657,21 @@ export class LoansService implements OnModuleInit {
         const desglose = desglosePagosPorCuota(
           prestamo.cuotas,
           detalles,
-          prestamo.ajustesCuota || [],
+          ajustesDestino,
         );
         prestamo.cuotas = prestamo.cuotas.map((c) => ({
           ...c,
           ...(desglose.get(c.id) ?? {}),
+        }));
+      }
+      const excedentesPorCuota = enriquecerExcedentesPorCuota(
+        prestamo.cuotas,
+        prestamo.ajustesCuota || [],
+      );
+      if (excedentesPorCuota.size > 0) {
+        prestamo.cuotas = prestamo.cuotas.map((c) => ({
+          ...c,
+          ...(excedentesPorCuota.get(c.id) ?? {}),
         }));
       }
 
@@ -4726,23 +4744,24 @@ export class LoansService implements OnModuleInit {
        * interés, distinto de la ficha completa del crédito.
        */
       let cuotasConDesglose = conGestion;
-      if (prestamo.cargaHistoricaEn) {
-        const [pagos, ajustesCuota] = await Promise.all([
-          this.prisma.pago.findMany({
-            where: { prestamoId, reversion: null },
-            include: { detalles: true },
-          }),
-          this.prisma.ajusteCuota.findMany({
-            where: { prestamoId, cuotaDestinoId: { not: null } },
-            select: {
-              cuotaDestinoId: true,
-              monto: true,
-              montoCapital: true,
-              montoInteres: true,
-              montoInteresMora: true,
-            },
-          }),
-        ]);
+      const ajustesCuota = await this.prisma.ajusteCuota.findMany({
+        where: { prestamoId },
+        select: {
+          cuotaOrigenId: true,
+          cuotaDestinoId: true,
+          tratamiento: true,
+          monto: true,
+          montoCapital: true,
+          montoInteres: true,
+          montoInteresMora: true,
+        },
+      });
+      const ajustesDestino = ajustesCuota.filter((a) => a.cuotaDestinoId !== null);
+      if (prestamo.cargaHistoricaEn || ajustesDestino.length > 0) {
+        const pagos = await this.prisma.pago.findMany({
+          where: { prestamoId, reversion: null },
+          include: { detalles: true },
+        });
         const detalles = pagos.flatMap((p) =>
           (p.detalles || []).map((d) => ({
             cuotaId: d.cuotaId,
@@ -4752,10 +4771,24 @@ export class LoansService implements OnModuleInit {
             montoInteresMora: Number(d.montoInteresMora),
           })),
         );
-        const desglose = desglosePagosPorCuota(cuotasConDesglose, detalles, ajustesCuota);
+        const desglose = desglosePagosPorCuota(
+          cuotasConDesglose,
+          detalles,
+          ajustesDestino,
+        );
         cuotasConDesglose = cuotasConDesglose.map((c) => ({
           ...c,
           ...(desglose.get(c.id) ?? {}),
+        }));
+      }
+      const excedentesPorCuota = enriquecerExcedentesPorCuota(
+        cuotasConDesglose,
+        ajustesCuota,
+      );
+      if (excedentesPorCuota.size > 0) {
+        cuotasConDesglose = cuotasConDesglose.map((c) => ({
+          ...c,
+          ...(excedentesPorCuota.get(c.id) ?? {}),
         }));
       }
 

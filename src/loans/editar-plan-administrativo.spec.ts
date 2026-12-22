@@ -910,4 +910,114 @@ describe('editarPlanAdministrativo', () => {
     // La deuda del artículo sigue gobernada por precio − inicial ($850.000).
     expect(sim.totalFinal).toBe(850_000);
   });
+
+  it('al corregir varias cuotas con excedente a CAPITAL actualiza saldo, capitalPagado y cuotas destino', async () => {
+    const creditoArticulo = {
+      ...creditoContabilizado,
+      tipoPrestamo: 'ARTICULO',
+      monto: 680_000,
+      cuotaInicial: 0,
+      precioVentaArticulo: 680_000,
+      costoArticulo: 500_000,
+      interesTotal: 0,
+      saldoPendiente: 680_000,
+      totalPagado: 0,
+      capitalPagado: 0,
+      interesPagado: 0,
+      frecuenciaPago: 'QUINCENAL' as const,
+      numeroPrestamo: 'ART-EXC',
+      cuotas: [1, 2, 3, 4].map((n) => ({
+        ...cuota(n, `2028-0${n}-10`),
+        monto: 170_000,
+        montoCapital: 170_000,
+        montoInteres: 0,
+      })),
+    };
+    const updatePrestamo = jest.fn().mockResolvedValue({ id: 'prestamo-1' });
+    const updateCuota = jest.fn().mockResolvedValue({});
+    const createAjuste = jest.fn().mockResolvedValue({ id: 'ajuste-1' });
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 'prestamo-1' }]),
+      prestamo: {
+        findFirst: jest.fn().mockResolvedValue(creditoArticulo),
+        update: updatePrestamo,
+      },
+      aprobacion: { findFirst: jest.fn().mockResolvedValue(null) },
+      journalEntry: { findFirst: jest.fn().mockResolvedValue(null) },
+      transaccion: { findFirst: jest.fn().mockResolvedValue(null) },
+      cuota: {
+        findMany: jest.fn().mockResolvedValue(creditoArticulo.cuotas),
+        update: updateCuota,
+        deleteMany: jest.fn(),
+        createMany: jest.fn(),
+      },
+      ajusteCuota: { create: createAjuste },
+      registroAuditoria: { create: jest.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      $transaction: jest
+        .fn()
+        .mockImplementation((cb: (t: typeof tx) => unknown) => cb(tx)),
+    } as unknown as PrismaService;
+    const calcular = () => ({
+      monto: 680_000,
+      interesTotal: 0,
+      cantidad: 4,
+      plazoInteresMeses: null,
+      cuotas: creditoArticulo.cuotas,
+    });
+    const cambios = {
+      version: 3,
+      tratamientoExcedente: 'CAPITAL' as const,
+      correccionesCuotas: [
+        { cuotaId: 'cuota-1', montoCapital: 170_000, montoInteres: 0, montoPagado: 200_000 },
+        { cuotaId: 'cuota-2', montoCapital: 170_000, montoInteres: 0, montoPagado: 250_000 },
+      ],
+    };
+
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-1',
+      cambios,
+      admin,
+      calcular,
+      { confirmar: undefined, ledger, generarNumero: undefined },
+    );
+
+    expect(sim.excedente?.total).toBe(110_000);
+    expect(sim.saldoPendiente).toBe(230_000);
+    expect(Number(sim.cuotas?.[0]?.montoPagado)).toBe(170_000);
+    expect(Number(sim.cuotas?.[1]?.montoPagado)).toBe(170_000);
+    expect(Number(sim.cuotas?.[2]?.montoPagado)).toBe(110_000);
+
+    await editarPlanAdministrativo(
+      prisma,
+      'prestamo-1',
+      cambios,
+      admin,
+      calcular,
+      {
+        confirmar: {
+          ...cambios,
+          motivo: 'Corregir abonos reales con excedente a capital',
+          huella: sim.huella,
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger,
+        generarNumero: undefined,
+      },
+    );
+
+    expect(updatePrestamo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          totalPagado: 450_000,
+          capitalPagado: 450_000,
+          saldoPendiente: 230_000,
+        }),
+      }),
+    );
+    expect(createAjuste).toHaveBeenCalledTimes(2);
+  });
 });
