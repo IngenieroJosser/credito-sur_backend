@@ -217,6 +217,14 @@ function resolverCalendario(
           primeraFutura: primera,
         },
         hoy,
+        /*
+         * Esta corrección siempre ajusta importes: si el nuevo precio e
+         * inicial dejan la obligación cubierta por el abonado, el plan
+         * liquida el crédito (estado PAGADO) igual que cuando no viene
+         * calendario. Sin esta opción la proyección rechazaba el mismo
+         * plan solo por incluir fechas.
+         */
+        { permitirLiquidar: true },
       )
     : null;
   if (

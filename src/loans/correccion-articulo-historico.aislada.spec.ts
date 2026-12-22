@@ -1,12 +1,130 @@
 import { randomUUID } from 'node:crypto';
-import { RolUsuario } from '@prisma/client';
+import { EstadoCuota, FrecuenciaPago, RolUsuario } from '@prisma/client';
 import { describeConBaseAislada } from '../common/testing/base-aislada';
+import type { PrismaService } from '../prisma/prisma.service';
 import { corregirArticuloHistorico } from './correccion-articulo-historico';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
 import { LedgerService } from '../accounting/ledger.service';
 
 const porIndice = <T,>(i: number, ...valores: T[]): T =>
   valores[Math.min(i, valores.length - 1)];
+
+async function crearUsuario(
+  prisma: PrismaService,
+  clave: string,
+  rol: RolUsuario = RolUsuario.ADMIN,
+) {
+  return prisma.usuario.create({
+    data: {
+      correo: `correccion-${clave}@example.invalid`,
+      nombres: 'Admin',
+      apellidos: 'Prueba',
+      rol,
+      hashContrasena: 'sin-acceso',
+    },
+  });
+}
+
+async function crearTitular(
+  prisma: PrismaService,
+  clave: string,
+  usuarioId: string,
+) {
+  return prisma.cliente.create({
+    data: {
+      dni: clave,
+      codigo: clave,
+      nombres: 'Titular',
+      apellidos: 'Prueba',
+      telefono: '3000000000',
+      creadoPorId: usuarioId,
+    },
+  });
+}
+
+async function limpiarCorreccion(prisma: PrismaService, usuarioId: string) {
+  const prestamos = { creadoPorId: usuarioId };
+  await prisma.$transaction([
+    prisma.journalLine.deleteMany({
+      where: { journalEntry: { createdBy: usuarioId } },
+    }),
+    prisma.journalEntry.deleteMany({ where: { createdBy: usuarioId } }),
+    prisma.registroAuditoria.deleteMany({ where: { usuarioId } }),
+    prisma.detallePago.deleteMany({
+      where: { pago: { prestamo: prestamos } },
+    }),
+    prisma.pago.deleteMany({ where: { prestamo: prestamos } }),
+    prisma.cuota.deleteMany({ where: { prestamo: prestamos } }),
+    prisma.prestamo.deleteMany({ where: prestamos }),
+    prisma.cliente.deleteMany({ where: { creadoPorId: usuarioId } }),
+    prisma.usuario.delete({ where: { id: usuarioId } }),
+  ]);
+}
+
+interface CuotaArticuloFixture {
+  pagado: number;
+  estado: EstadoCuota;
+  fechaPago?: Date | null;
+}
+
+async function crearCreditoArticulo(
+  prisma: PrismaService,
+  usuarioId: string,
+  clienteId: string,
+  datos: {
+    clave: string;
+    monto: number;
+    cuota: number;
+    inicial: number;
+    capitalPagado: number;
+    vencimientos: Date[];
+    cuotas: CuotaArticuloFixture[];
+    plazoMeses: number;
+    frecuencia: FrecuenciaPago;
+    fechaCarga: Date;
+    estado?: 'ACTIVO' | 'EN_MORA';
+  },
+) {
+  return prisma.prestamo.create({
+    data: {
+      numeroPrestamo: `ART-${datos.clave}`,
+      clienteId,
+      creadoPorId: usuarioId,
+      tipoPrestamo: 'ARTICULO',
+      monto: datos.monto,
+      cuotaInicial: datos.inicial,
+      precioVentaArticulo: datos.monto + datos.inicial,
+      capitalPagado: datos.capitalPagado,
+      totalPagado: datos.capitalPagado,
+      saldoPendiente: datos.monto - datos.capitalPagado,
+      interesTotal: 0,
+      tasaInteres: 0,
+      tasaInteresMora: 0,
+      plazoMeses: datos.plazoMeses,
+      frecuenciaPago: datos.frecuencia,
+      cantidadCuotas: datos.vencimientos.length,
+      fechaInicio: datos.fechaCarga,
+      fechaPrimerCobro: datos.vencimientos[0],
+      fechaFin: datos.vencimientos.at(-1)!,
+      cargaHistoricaEn: datos.fechaCarga,
+      estado: datos.estado ?? 'EN_MORA',
+      estadoAprobacion: 'APROBADO',
+      cuotas: {
+        create: datos.vencimientos.map((fechaVencimiento, i) => ({
+          numeroCuota: i + 1,
+          fechaVencimiento,
+          monto: datos.cuota,
+          montoCapital: datos.cuota,
+          montoInteres: 0,
+          montoPagado: datos.cuotas[i]?.pagado ?? 0,
+          estado: datos.cuotas[i]?.estado ?? EstadoCuota.PENDIENTE,
+          fechaPago: datos.cuotas[i]?.fechaPago ?? null,
+        })),
+      },
+    },
+    include: { cuotas: { orderBy: { numeroCuota: 'asc' } } },
+  });
+}
 
 describeConBaseAislada(
   'Corrección desde el expediente con PostgreSQL aislado',
@@ -38,64 +156,29 @@ describeConBaseAislada(
         const capitalPropuesto = 90000 * vencimientos.length;
         const inicialAnterior = casoQuincenal ? 240000 : 50000;
         const inicialPropuesta = casoQuincenal ? 240000 : 55000;
-        const usuario = await prisma.usuario.create({
-          data: {
-            correo: `correccion-${clave}@example.invalid`,
-            nombres: 'Admin',
-            apellidos: 'Prueba',
-            rol: 'ADMIN',
-            hashContrasena: 'sin-acceso',
-          },
-        });
+        const usuario = await crearUsuario(prisma, clave);
         try {
-          const titular = await prisma.cliente.create({
-            data: {
-              dni: clave,
-              codigo: clave,
-              nombres: 'Titular',
-              apellidos: 'Prueba',
-              telefono: '3000000000',
-              creadoPorId: usuario.id,
-            },
-          });
-          const credito = await prisma.prestamo.create({
-            data: {
-              numeroPrestamo: `CORR-${clave}`,
-              clienteId: titular.id,
-              creadoPorId: usuario.id,
-              tipoPrestamo: 'ARTICULO',
+          const titular = await crearTitular(prisma, clave, usuario.id);
+          const credito = await crearCreditoArticulo(
+            prisma,
+            usuario.id,
+            titular.id,
+            {
+              clave,
               monto: capitalOriginal,
-              cuotaInicial: inicialAnterior,
-              precioVentaArticulo: capitalOriginal + inicialAnterior,
+              cuota: cuotaOriginal,
+              inicial: inicialAnterior,
               capitalPagado: 50000,
-              totalPagado: 50000,
-              saldoPendiente: capitalOriginal - 50000,
-              interesTotal: 0,
-              tasaInteres: 0,
-              tasaInteresMora: 0,
+              vencimientos,
+              cuotas: vencimientos.map((_, i) => ({
+                pagado: i === 0 ? 50000 : 0,
+                estado: porIndice(i, 'PARCIAL', 'VENCIDA', 'PENDIENTE'),
+              })),
               plazoMeses: casoQuincenal ? 8 : 1,
-              frecuenciaPago: casoQuincenal ? 'QUINCENAL' : 'SEMANAL',
-              cantidadCuotas: vencimientos.length,
-              fechaInicio: fechaCarga,
-              fechaPrimerCobro: vencimientos[0],
-              fechaFin: vencimientos.at(-1)!,
-              cargaHistoricaEn: fechaCarga,
-              estado: 'EN_MORA',
-              estadoAprobacion: 'APROBADO',
-              cuotas: {
-                create: vencimientos.map((fechaVencimiento, i) => ({
-                  numeroCuota: i + 1,
-                  fechaVencimiento,
-                  monto: cuotaOriginal,
-                  montoCapital: cuotaOriginal,
-                  montoInteres: 0,
-                  montoPagado: i === 0 ? 50000 : 0,
-                  estado: porIndice(i, 'PARCIAL', 'VENCIDA', 'PENDIENTE'),
-                })),
-              },
+              frecuencia: casoQuincenal ? 'QUINCENAL' : 'SEMANAL',
+              fechaCarga,
             },
-            include: { cuotas: { orderBy: { numeroCuota: 'asc' } } },
-          });
+          );
           const pago = await prisma.pago.create({
             data: {
               numeroPago: `CORR-${clave}`,
@@ -268,20 +351,7 @@ describeConBaseAislada(
             }),
           ).toBe(0);
         } finally {
-          const prestamos = { creadoPorId: usuario.id };
-          await prisma.$transaction([
-            prisma.registroAuditoria.deleteMany({
-              where: { usuarioId: usuario.id },
-            }),
-            prisma.detallePago.deleteMany({
-              where: { pago: { prestamo: prestamos } },
-            }),
-            prisma.pago.deleteMany({ where: { prestamo: prestamos } }),
-            prisma.cuota.deleteMany({ where: { prestamo: prestamos } }),
-            prisma.prestamo.deleteMany({ where: prestamos }),
-            prisma.cliente.deleteMany({ where: { creadoPorId: usuario.id } }),
-            prisma.usuario.delete({ where: { id: usuario.id } }),
-          ]);
+          await limpiarCorreccion(prisma, usuario.id);
         }
       },
     );
@@ -289,26 +359,13 @@ describeConBaseAislada(
     it('ajusta el tramo futuro de un crédito en mora con pago, prórroga y desembolso sin reescribirlos', async () => {
       const clave = randomUUID().slice(0, 12);
       const dia = (d: string) => new Date(d + 'T05:00:00.000Z');
-      const usuario = await prisma.usuario.create({
-        data: {
-          correo: `con-historial-${clave}@example.invalid`,
-          nombres: 'Admin',
-          apellidos: 'Prueba',
-          rol: 'SUPER_ADMINISTRADOR',
-          hashContrasena: 'sin-acceso',
-        },
-      });
+      const usuario = await crearUsuario(
+        prisma,
+        clave,
+        RolUsuario.SUPER_ADMINISTRADOR,
+      );
       try {
-        const titular = await prisma.cliente.create({
-          data: {
-            dni: clave,
-            codigo: clave,
-            nombres: 'Cliente',
-            apellidos: 'Prueba',
-            telefono: '3000000000',
-            creadoPorId: usuario.id,
-          },
-        });
+        const titular = await crearTitular(prisma, clave, usuario.id);
         const fechas = [
           '2025-06-10',
           '2025-07-10',
@@ -566,24 +623,93 @@ describeConBaseAislada(
             calcularAjuste,{ confirmar: { ...confirmacion, autorizaAjusteCartera: true }, ledger: ledger, generarNumero: undefined }),
         ).rejects.toThrow(/El crédito cambió/);
       } finally {
-        const prestamos = { creadoPorId: usuario.id };
-        await prisma.$transaction([
-          prisma.journalLine.deleteMany({
-            where: { journalEntry: { createdBy: usuario.id } },
-          }),
-          prisma.journalEntry.deleteMany({ where: { createdBy: usuario.id } }),
-          prisma.registroAuditoria.deleteMany({
-            where: { usuarioId: usuario.id },
-          }),
-          prisma.detallePago.deleteMany({
-            where: { pago: { prestamo: prestamos } },
-          }),
-          prisma.pago.deleteMany({ where: { prestamo: prestamos } }),
-          prisma.cuota.deleteMany({ where: { prestamo: prestamos } }),
-          prisma.prestamo.deleteMany({ where: prestamos }),
-          prisma.cliente.deleteMany({ where: { creadoPorId: usuario.id } }),
-          prisma.usuario.delete({ where: { id: usuario.id } }),
+        await limpiarCorreccion(prisma, usuario.id);
+      }
+    });
+
+    it('liquida el crédito cuando la corrección deja la obligación cubierta, también con cambio de calendario', async () => {
+      const clave = randomUUID().slice(0, 12);
+      const fechaCarga = new Date('2025-04-14T14:00:00.000Z');
+      const usuario = await crearUsuario(prisma, `liq-${clave}`);
+      try {
+        const titular = await crearTitular(prisma, `liq-${clave}`, usuario.id);
+        const vencimientos = [
+          '2025-05-11',
+          '2025-05-18',
+          '2099-01-11',
+          '2099-01-25',
+        ].map((d) => new Date(d + 'T15:00:00.000Z'));
+        const credito = await crearCreditoArticulo(
+          prisma,
+          usuario.id,
+          titular.id,
+          {
+            clave: `liq-${clave}`,
+            monto: 400000,
+            cuota: 100000,
+            inicial: 50000,
+            capitalPagado: 150000,
+            vencimientos,
+            cuotas: vencimientos.map((_, i) => ({
+              pagado: porIndice(i, 100000, 50000, 0),
+              estado: porIndice(i, 'PAGADA', 'PARCIAL', 'PENDIENTE'),
+              fechaPago: i < 2 ? vencimientos[i] : null,
+            })),
+            plazoMeses: 1,
+            frecuencia: 'QUINCENAL',
+            fechaCarga,
+          },
+        );
+        const actor = { id: usuario.id, rol: RolUsuario.ADMIN };
+        // La nueva obligación (200000 - 50000 = 150000) queda cubierta por el
+        // abonado: la propuesta liquida el crédito. Sin `permitirLiquidar` la
+        // proyección de cuotas futuras la rechazaba solo cuando venía
+        // calendario; sin calendario el mismo plan ya cerraba como PAGADO.
+        const propuesta = {
+          precio: 200000,
+          inicial: 50000,
+          abonosPosterioresALaInicial: 150000,
+          version: credito.version,
+          calendario: {
+            cantidadCuotas: 4,
+            frecuenciaPago: 'QUINCENAL' as const,
+            fechaSiguienteCuota: '2099-02-08',
+          },
+        };
+        const revision = await corregirArticuloHistorico(
+          prisma,
+          credito.id,
+          actor,
+          propuesta,
+        );
+        expect(revision.plan.despues.saldo).toBe(0);
+        expect(revision.estadoNuevo).toBe('PAGADO');
+        await corregirArticuloHistorico(prisma, credito.id, actor, propuesta, {
+          ...propuesta,
+          huella: revision.huella,
+          motivo: 'Precio corregido con el soporte del artículo.',
+        });
+        const actualizado = await prisma.prestamo.findUniqueOrThrow({
+          where: { id: credito.id },
+          include: { cuotas: { orderBy: { numeroCuota: 'asc' } } },
+        });
+        expect(actualizado.estado).toBe('PAGADO');
+        expect(Number(actualizado.saldoPendiente)).toBe(0);
+        expect(Number(actualizado.monto)).toBe(150000);
+        expect(
+          actualizado.cuotas.map((c) => [
+            Number(c.monto),
+            Number(c.montoPagado),
+            c.estado,
+          ]),
+        ).toEqual([
+          [37500, 37500, 'PAGADA'],
+          [37500, 37500, 'PAGADA'],
+          [37500, 37500, 'PAGADA'],
+          [37500, 37500, 'PAGADA'],
         ]);
+      } finally {
+        await limpiarCorreccion(prisma, usuario.id);
       }
     });
   });
