@@ -4915,12 +4915,54 @@ export class LoansService implements OnModuleInit {
       const conGestion = await this.agregarGestionRutaACuotas(prestamo.clienteId, cuotas);
 
       /*
+       * `tienePagoReal`: la cuota tiene DetallePago respaldado por una
+       * Transaccion de caja (tipoReferencia 'PAGO', referenciaId = numeroPago).
+       * Los detalles de correcciones administrativas no la tienen, y en ese
+       * caso la fecha del abono sí se puede corregir desde el PATCH de cuota
+       * (que verifica la misma regla). La pantalla usa este flag para no
+       * ofrecer un campo que el servidor va a rechazar.
+       */
+      const cuotasConDetalle = conGestion.filter(
+        (c) => (c._count?.detallesPago ?? 0) > 0,
+      );
+      let cuotasBase = conGestion;
+      if (cuotasConDetalle.length > 0) {
+        const detalles = await this.prisma.detallePago.findMany({
+          where: { cuotaId: { in: cuotasConDetalle.map((c) => c.id) } },
+          select: { cuotaId: true, pago: { select: { numeroPago: true } } },
+        });
+        const pagosPorCuota = new Map<string, string[]>();
+        for (const d of detalles) {
+          const lista = pagosPorCuota.get(d.cuotaId) ?? [];
+          lista.push(d.pago.numeroPago);
+          pagosPorCuota.set(d.cuotaId, lista);
+        }
+        const todosLosPagos = [...new Set([...pagosPorCuota.values()].flat())];
+        const trxCaja = todosLosPagos.length
+          ? await this.prisma.transaccion.findMany({
+              where: {
+                tipoReferencia: 'PAGO',
+                referenciaId: { in: todosLosPagos },
+              },
+              select: { referenciaId: true },
+            })
+          : [];
+        const conCaja = new Set(trxCaja.map((t) => t.referenciaId));
+        cuotasBase = conGestion.map((c) => ({
+          ...c,
+          tienePagoReal: (pagosPorCuota.get(c.id) ?? []).some((np) =>
+            conCaja.has(np),
+          ),
+        }));
+      }
+
+      /*
        * El mismo desglose de `getLoanById`: sin él el expediente abierto
        * desde el modal (`GET /loans/:id/cuotas`) mostraba el abonado
        * supuesto de la importación histórica sin repartir en capital e
        * interés, distinto de la ficha completa del crédito.
        */
-      let cuotasConDesglose = conGestion;
+      let cuotasConDesglose = cuotasBase;
       const ajustesCuota = await this.prisma.ajusteCuota.findMany({
         where: { prestamoId },
         select: {
