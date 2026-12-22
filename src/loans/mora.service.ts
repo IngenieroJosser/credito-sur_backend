@@ -14,6 +14,7 @@ import { NotificacionesGateway } from '../notificaciones/notificaciones.gateway'
 import { PushService } from '../push/push.service';
 import { MetricasService } from '../common/metricas.service';
 import { aplicarCambioNivelRiesgo } from './mora-nivel-riesgo';
+import { materializarCuotasPlanAgotado } from '../payments/materializar-cuotas-plan-agotado';
 import {
   formatBogotaOffsetIso,
   getBogotaDayKey,
@@ -529,6 +530,25 @@ export class MoraService implements OnModuleInit {
       errores: [],
       procesadoEn: formatBogotaOffsetIso(new Date()),
     };
+
+    // ─── PASO 0: Materializar cuotas por saldo descubierto ───────────────────
+    // Créditos cuyo plan ya no cubre la deuda (cartera cargada a mano con
+    // solo las cuotas pagadas de la tarjeta) no tienen cuota pendiente que el
+    // cobrador pueda ver. Aquí se les agregan cuotas del mismo valor hasta
+    // cubrir el saldo — sin tocar la deuda — para que el paso 1 las marque
+    // VENCIDA si corresponde y el cliente reaparezca en la ruta.
+    try {
+      const materializadas = await materializarCuotasPlanAgotado(this.prisma);
+      if (materializadas.creditos > 0) {
+        this.logger.log(
+          `[MORA] Paso 0: ${materializadas.cuotasCreadas} cuotas materializadas en ${materializadas.creditos} créditos.`,
+        );
+      }
+    } catch (err) {
+      resultado.errores.push(`Paso 0: ${mensajeDeError(err)}`);
+      this.logger.error('[MORA] Error en Paso 0:', mensajeDeError(err));
+    }
+    this.metricas.snapRss('mora-p0-fin');
 
     // ─── PASO 1: Marcar cuotas vencidas ──────────────────────────────────────
     try {

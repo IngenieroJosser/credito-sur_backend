@@ -64,6 +64,8 @@ function prismaConUnPasoRoto(rompe: 1 | 2 | 3 | 4 | null) {
         ),
     },
     prestamo: {
+      // Paso 0 (materialización de cuotas) lee candidatos; sin datos no hace nada.
+      findMany: jest.fn().mockResolvedValue([]),
       updateMany: jest.fn().mockImplementation(() => {
         llamadasAPrestamo += 1;
         // Primera llamada = paso 2, segunda = paso 3.

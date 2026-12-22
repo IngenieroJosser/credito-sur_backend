@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { UsuarioAutenticado } from '../common/types';
 import { formatCurrency } from '../utils/date-utils';
 import { corregirArticuloHistorico } from './correccion-articulo-historico';
+import { reconstruirPlanArticuloHistorico } from './reconstruccion-plan-articulo';
 import {
   ConfirmarCorreccionArticuloHistoricoDto,
   SimularCorreccionArticuloHistoricoDto,
@@ -122,6 +123,9 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
         estado: true,
         saldoPendiente: true,
         cliente: { select: { nombres: true, apellidos: true } },
+        cuotas: {
+          select: { estado: true, monto: true, montoPagado: true },
+        },
       },
     });
     if (!prestamo) return;
@@ -143,17 +147,84 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
       );
       return;
     }
-    if (prestamo.cantidadCuotas === correccion.cantidadCuotas) {
-      // Plan ya reconstruido: verificar que el estado también sea coherente
-      // antes de sellar (saldo > 0 debe verse como vigente, no PAGADO).
-      const sellar = Number(prestamo.saldoPendiente) <= 0 ||
-        prestamo.estado !== 'PAGADO';
-      if (sellar) {
-        await this.sellarAuditoria(correccion.prestamoId, correccion.nombre, 'plan ya correcto');
-        return;
-      }
+    /*
+     * Guardia contra el orden de arranque: la materialización de cuotas por
+     * saldo descubierto puede dejar el crédito con la misma cantidadCuotas
+     * objetivo pero SIN los abonos repartidos en cascada (las cuotas pagadas
+     * no coinciden con la tarjeta). Solo se sella si el plan ya refleja los
+     * pagos reales: valor de cuota = (precio − inicial) / cuotas y las
+     * cuotas PAGADA/PARCIAL esperadas por el abonado.
+     */
+    const valorCuota =
+      (correccion.precio - correccion.inicial) / correccion.cantidadCuotas;
+    const esperadasPagadas = Math.floor(correccion.abonos / valorCuota);
+    const esperadasParciales =
+      correccion.abonos - esperadasPagadas * valorCuota > 0 ? 1 : 0;
+    const pagadas = prestamo.cuotas.filter((c) => c.estado === 'PAGADA').length;
+    const parciales = prestamo.cuotas.filter((c) => c.estado === 'PARCIAL').length;
+    if (
+      prestamo.cantidadCuotas === correccion.cantidadCuotas &&
+      pagadas === esperadasPagadas &&
+      parciales === esperadasParciales &&
+      (Number(prestamo.saldoPendiente) <= 0 || prestamo.estado !== 'PAGADO')
+    ) {
+      await this.sellarAuditoria(correccion.prestamoId, correccion.nombre, 'plan ya correcto');
+      return;
     }
 
+    /*
+     * Vía principal: la corrección de histórico (simular → huella →
+     * confirmar) para créditos ACTIVO/EN_MORA. Si el plan persistido no
+     * concilia con el capital (p. ej. Teobaldo: 3 cuotas por $600.000 contra
+     * $1.600.000 financiados — el caso de saldo descubierto que la
+     * materialización también cubre), la corrección se niega a reinterpretar
+     * y se cae a la reconstrucción directa, que sí admite ese punto de
+     * partida porque no hay pagos reales de caja detrás. Un crédito PAGADO
+     * no pasa ni por la vía principal: va directo a reconstrucción.
+     */
+    if (prestamo.estado !== 'PAGADO') {
+      try {
+        await this.corregirPorFlujoHistorico(correccion, prestamo, actor);
+        return;
+      } catch (error) {
+        this.logger.warn(
+          `${prestamo.numeroPrestamo}: la corrección de histórico no aplicó (${error instanceof Error ? error.message : error}); se intenta reconstrucción directa del plan.`,
+        );
+      }
+    }
+    await this.reconstruir(correccion, prestamo.numeroPrestamo);
+  }
+
+  private async reconstruir(
+    correccion: CorreccionPlan,
+    numeroPrestamo: string,
+  ): Promise<void> {
+    const resultado = await reconstruirPlanArticuloHistorico(this.prisma, {
+      prestamoId: correccion.prestamoId,
+      precio: correccion.precio,
+      inicial: correccion.inicial,
+      abonos: correccion.abonos,
+      cantidadCuotas: correccion.cantidadCuotas,
+      motivo: correccion.motivo,
+      script: 'correccion-planes-historicos-arranque.ts',
+      accionAuditoria: ACCION_AUDITORIA,
+    });
+    if (resultado.reconstruido) {
+      this.logger.log(
+        `${numeroPrestamo}: plan de ${correccion.nombre} reconstruido (${correccion.cantidadCuotas} cuotas, saldo ${formatCurrency(resultado.saldo ?? 0)}, estado ${resultado.estado}). No volverá a corregirse.`,
+      );
+    } else {
+      this.logger.warn(
+        `${numeroPrestamo}: reconstrucción omitida — ${resultado.motivo ?? 'sin motivo'}.`,
+      );
+    }
+  }
+
+  private async corregirPorFlujoHistorico(
+    correccion: CorreccionPlan,
+    prestamo: { numeroPrestamo: string },
+    actor: UsuarioAutenticado,
+  ): Promise<void> {
     const condiciones: SimularCorreccionArticuloHistoricoDto = {
       precio: correccion.precio,
       inicial: correccion.inicial,
@@ -227,6 +298,7 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
       `${prestamo.numeroPrestamo}: plan de ${correccion.nombre} reconstruido (${correccion.cantidadCuotas} cuotas, saldo ${formatCurrency(Number(despues.saldoPendiente))}, estado ${despues.estado}). No volverá a corregirse.`,
     );
   }
+
 
   private async sellarAuditoria(
     prestamoId: string,
