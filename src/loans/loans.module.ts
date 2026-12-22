@@ -8,6 +8,7 @@ import { CorreccionPlanHistoricoSarlinArranque } from './correccion-plan-histori
 import { CorreccionJudithGarridoArranque } from './correccion-judith-garrido-arranque';
 import { CorreccionCarmenBejaranoArranque } from './correccion-carmen-bejarano-arranque';
 import { CorreccionCarmenBejaranoFechasArranque } from './correccion-carmen-bejarano-fechas-arranque';
+import { CorreccionPlanesHistoricosArranque } from './correccion-planes-historicos-arranque';
 import { PrismaModule } from '../prisma/prisma.module';
 import { PrismaService } from '../prisma/prisma.service';
 import { LoggerMiddleware } from '../common/middleware/logger.middleware';
@@ -29,7 +30,7 @@ import { AccountingModule } from '../accounting/accounting.module';
     AccountingModule,
   ],
   controllers: [LoansController],
-  providers: [LoansService, MoraService, PrismaService, LoansScheduler, CorreccionInicialArticuloArranque, CorreccionPlanHistoricoSarlinArranque, CorreccionJudithGarridoArranque, CorreccionCarmenBejaranoArranque, CorreccionCarmenBejaranoFechasArranque],
+  providers: [LoansService, MoraService, PrismaService, LoansScheduler, CorreccionInicialArticuloArranque, CorreccionPlanHistoricoSarlinArranque, CorreccionJudithGarridoArranque, CorreccionCarmenBejaranoArranque, CorreccionCarmenBejaranoFechasArranque, CorreccionPlanesHistoricosArranque],
   exports: [LoansService, MoraService],
 })
 export class LoansModule implements NestModule {

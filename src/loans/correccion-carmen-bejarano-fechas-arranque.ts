@@ -3,6 +3,11 @@ import { EstadoCuota, FrecuenciaPago } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { calcularFechaVencimiento } from './utils/amortizacion.utils';
 import { getBogotaDayKey } from '../utils/date-utils';
+import {
+  envolverArranque,
+  yaFueAuditadoArranque,
+  registrarAuditoriaArranque,
+} from './correccion-arranque-compartida';
 
 /*
  * Corrección única al arranque — crédito ART-000003 de Carmen Bejarano.
@@ -32,22 +37,15 @@ export class CorreccionCarmenBejaranoFechasArranque implements OnApplicationBoot
   constructor(private readonly prisma: PrismaService) {}
 
   async onApplicationBootstrap(): Promise<void> {
-    if (process.env.NODE_ENV === 'test') return;
-    try {
-      await this.ejecutar();
-    } catch (error) {
-      this.logger.error(
-        `Corrección de fechas del crédito de Carmen Bejarano falló: ${error instanceof Error ? error.message : error}`,
-      );
-    }
+    await envolverArranque(
+      this.logger,
+      'Corrección de fechas del crédito de Carmen Bejarano al arranque',
+      () => this.ejecutar(),
+    );
   }
 
   private async ejecutar(): Promise<void> {
-    const yaAuditado = await this.prisma.registroAuditoria.findFirst({
-      where: { accion: ACCION_AUDITORIA, entidad: 'Prestamo', entidadId: PRESTAMO_ID },
-      select: { id: true },
-    });
-    if (yaAuditado) return;
+    if (await yaFueAuditadoArranque(this.prisma, ACCION_AUDITORIA, PRESTAMO_ID)) return;
 
     const prestamo = await this.prisma.prestamo.findFirst({
       where: { id: PRESTAMO_ID, eliminadoEn: null },
@@ -165,21 +163,13 @@ export class CorreccionCarmenBejaranoFechasArranque implements OnApplicationBoot
       });
     });
 
-    await this.prisma.registroAuditoria.create({
-      data: {
-        usuarioId: null,
-        rolUsuario: null,
-        accion: ACCION_AUDITORIA,
-        entidad: 'Prestamo',
-        entidadId: prestamo.id,
-        valoresAnteriores: { cuotas: cambios },
-        valoresNuevos: {
-          motivo:
-            'Cuotas 7 y 8 quedaron con el vencimiento ficticio de la registración; se les asigna la fecha que les corresponde en la secuencia de pago.',
-          script: 'correccion-carmen-bejarano-fechas-arranque.ts',
-        },
-        cambios: { diff: 'auto-arranque' },
-      },
+    await registrarAuditoriaArranque(this.prisma, {
+      accion: ACCION_AUDITORIA,
+      prestamoId: prestamo.id,
+      motivo:
+        'Cuotas 7 y 8 quedaron con el vencimiento ficticio de la registración; se les asigna la fecha que les corresponde en la secuencia de pago.',
+      script: 'correccion-carmen-bejarano-fechas-arranque.ts',
+      valoresAnteriores: { cuotas: cambios },
     });
     this.logger.log(
       `${prestamo.numeroPrestamo}: cuotas 7 y 8 de Carmen Bejarano re-fechadas y PENDIENTE. No volverá a corregirse.`,
@@ -187,20 +177,12 @@ export class CorreccionCarmenBejaranoFechasArranque implements OnApplicationBoot
   }
 
   private async sellarAuditoria(prestamoId: string, estado: string): Promise<void> {
-    await this.prisma.registroAuditoria.create({
-      data: {
-        usuarioId: null,
-        rolUsuario: null,
-        accion: ACCION_AUDITORIA,
-        entidad: 'Prestamo',
-        entidadId: prestamoId,
-        valoresNuevos: {
-          motivo: 'Verificación al arranque: las cuotas ya estaban limpias.',
-          script: 'correccion-carmen-bejarano-fechas-arranque.ts',
-          estado,
-        },
-        cambios: { diff: 'auto-arranque' },
-      },
+    await registrarAuditoriaArranque(this.prisma, {
+      accion: ACCION_AUDITORIA,
+      prestamoId,
+      motivo: 'Verificación al arranque: las cuotas ya estaban limpias.',
+      script: 'correccion-carmen-bejarano-fechas-arranque.ts',
+      estado,
     });
   }
 }
