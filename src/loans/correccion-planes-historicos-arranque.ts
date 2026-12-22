@@ -1,10 +1,9 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
-import { EstadoCuota, FrecuenciaPago } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { UsuarioAutenticado } from '../common/types';
-import { formatCurrency, getBogotaDayKey } from '../utils/date-utils';
-import { calcularFechaVencimiento } from './utils/amortizacion.utils';
+import { formatCurrency } from '../utils/date-utils';
 import { corregirArticuloHistorico } from './correccion-articulo-historico';
+import { reconstruirPlanArticuloHistorico } from './reconstruccion-plan-articulo';
 import {
   ConfirmarCorreccionArticuloHistoricoDto,
   SimularCorreccionArticuloHistoricoDto,
@@ -124,26 +123,8 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
         estado: true,
         saldoPendiente: true,
         cliente: { select: { nombres: true, apellidos: true } },
-        frecuenciaPago: true,
-        fechaPrimerCobro: true,
-        precioVentaArticulo: true,
-        cuotaInicial: true,
-        monto: true,
-        interesCondonado: true,
         cuotas: {
-          select: {
-            id: true,
-            numeroCuota: true,
-            estado: true,
-            monto: true,
-            montoPagado: true,
-            fechaVencimiento: true,
-            fechaVencimientoProrroga: true,
-            extensionId: true,
-            montoInteresMora: true,
-            fechaPago: true,
-            _count: { select: { detallesPago: true } },
-          },
+          select: { estado: true, monto: true, montoPagado: true },
         },
       },
     });
@@ -198,17 +179,45 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
      * $1.600.000 financiados — el caso de saldo descubierto que la
      * materialización también cubre), la corrección se niega a reinterpretar
      * y se cae a la reconstrucción directa, que sí admite ese punto de
-     * partida porque no hay pagos reales de caja detrás.
+     * partida porque no hay pagos reales de caja detrás. Un crédito PAGADO
+     * no pasa ni por la vía principal: va directo a reconstrucción.
      */
-    try {
-      await this.corregirPorFlujoHistorico(correccion, prestamo, actor);
-      return;
-    } catch (error) {
+    if (prestamo.estado !== 'PAGADO') {
+      try {
+        await this.corregirPorFlujoHistorico(correccion, prestamo, actor);
+        return;
+      } catch (error) {
+        this.logger.warn(
+          `${prestamo.numeroPrestamo}: la corrección de histórico no aplicó (${error instanceof Error ? error.message : error}); se intenta reconstrucción directa del plan.`,
+        );
+      }
+    }
+    await this.reconstruir(correccion, prestamo.numeroPrestamo);
+  }
+
+  private async reconstruir(
+    correccion: CorreccionPlan,
+    numeroPrestamo: string,
+  ): Promise<void> {
+    const resultado = await reconstruirPlanArticuloHistorico(this.prisma, {
+      prestamoId: correccion.prestamoId,
+      precio: correccion.precio,
+      inicial: correccion.inicial,
+      abonos: correccion.abonos,
+      cantidadCuotas: correccion.cantidadCuotas,
+      motivo: correccion.motivo,
+      script: 'correccion-planes-historicos-arranque.ts',
+      accionAuditoria: ACCION_AUDITORIA,
+    });
+    if (resultado.reconstruido) {
+      this.logger.log(
+        `${numeroPrestamo}: plan de ${correccion.nombre} reconstruido (${correccion.cantidadCuotas} cuotas, saldo ${formatCurrency(resultado.saldo ?? 0)}, estado ${resultado.estado}). No volverá a corregirse.`,
+      );
+    } else {
       this.logger.warn(
-        `${prestamo.numeroPrestamo}: la corrección de histórico no aplicó (${error instanceof Error ? error.message : error}); se intenta reconstrucción directa del plan.`,
+        `${numeroPrestamo}: reconstrucción omitida — ${resultado.motivo ?? 'sin motivo'}.`,
       );
     }
-    await this.reconstruirPlan(correccion, prestamo);
   }
 
   private async corregirPorFlujoHistorico(
@@ -290,205 +299,6 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
     );
   }
 
-  /*
-   * Reconstrucción directa del plan cuando ninguna vía existente lo admite:
-   * crédito PAGADO con plan que no cubre la deuda (Gerlin), o plan
-   * persistido que no concilia con el capital (Teobaldo). Solo aplica
-   * cuando TODAS las cuotas son abonado asumido de la importación: sin
-   * DetallePago de caja real, prórroga, cargo de mora ni interés
-   * condonado. En una transacción: borra las cuotas ficticias, crea las
-   * del plan de la tarjeta con el abonado en cascada, recalcula saldo y
-   * estado, y audita.
-   */
-  private async reconstruirPlan(
-    correccion: CorreccionPlan,
-    prestamo: {
-      id: string;
-      numeroPrestamo: string;
-      estado: string;
-      frecuenciaPago: FrecuenciaPago;
-      fechaPrimerCobro: Date | null;
-      precioVentaArticulo: unknown;
-      cuotaInicial: unknown;
-      monto: unknown;
-      interesCondonado: unknown;
-      cuotas: Array<{
-        id: string;
-        numeroCuota: number;
-        estado: EstadoCuota;
-        monto: unknown;
-        montoPagado: unknown;
-        fechaVencimiento: Date;
-        fechaVencimientoProrroga: Date | null;
-        extensionId: string | null;
-        montoInteresMora: unknown;
-        fechaPago: Date | null;
-        _count: { detallesPago: number };
-      }>;
-    },
-  ): Promise<void> {
-    const financiado = correccion.precio - correccion.inicial;
-    const valorCuota = Math.round(financiado / correccion.cantidadCuotas);
-    if (valorCuota < 1 || correccion.abonos > financiado) {
-      this.logger.warn(
-        `${prestamo.numeroPrestamo}: condiciones de ${correccion.nombre} no forman un plan válido: se omite.`,
-      );
-      return;
-    }
-
-    const resultado = await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${prestamo.id} FOR UPDATE`;
-
-      // Guardas: ninguna cuota puede tener dinero real detrás.
-      const conDinero = prestamo.cuotas.find(
-        (c) =>
-          c.extensionId ||
-          c.fechaVencimientoProrroga ||
-          c.estado === EstadoCuota.PRORROGADA ||
-          Number(c.montoInteresMora) > 0,
-      );
-      if (conDinero) {
-        this.logger.warn(
-          `${prestamo.numeroPrestamo}: la cuota ${conDinero.numeroCuota} tiene prórroga o mora: se omite la reconstrucción.`,
-        );
-        return null;
-      }
-      if (Number(prestamo.interesCondonado) > 0) {
-        this.logger.warn(
-          `${prestamo.numeroPrestamo}: tiene interés condonado: se omite la reconstrucción.`,
-        );
-        return null;
-      }
-      const conDetalles = prestamo.cuotas.filter((c) => c._count.detallesPago > 0);
-      if (conDetalles.length > 0) {
-        const pagos = await tx.detallePago.findMany({
-          where: { cuotaId: { in: conDetalles.map((c) => c.id) } },
-          select: { pago: { select: { numeroPago: true } } },
-        });
-        const numeros = pagos.map((d) => d.pago.numeroPago);
-        const trxReales = numeros.length
-          ? await tx.transaccion.count({
-              where: { referenciaId: { in: numeros }, tipoReferencia: 'PAGO' },
-            })
-          : 0;
-        if (trxReales > 0) {
-          this.logger.warn(
-            `${prestamo.numeroPrestamo}: tiene pagos reales de caja: se omite la reconstrucción.`,
-          );
-          return null;
-        }
-      }
-
-      // Plan nuevo: N cuotas del valor financiado, cascada del abonado.
-      const baseFecha =
-        prestamo.fechaPrimerCobro ??
-        [...prestamo.cuotas].sort((a, b) => a.numeroCuota - b.numeroCuota)[0]
-          ?.fechaVencimiento;
-      if (!baseFecha) return null;
-      const frecuencia = prestamo.frecuenciaPago;
-      let restanteAbono = correccion.abonos;
-      const nuevas: Array<{
-        numeroCuota: number;
-        fechaVencimiento: Date;
-        monto: number;
-        montoPagado: number;
-        estado: EstadoCuota;
-      }> = [];
-      for (let i = 1; i <= correccion.cantidadCuotas; i++) {
-        const monto =
-          i === correccion.cantidadCuotas
-            ? financiado - valorCuota * (correccion.cantidadCuotas - 1)
-            : valorCuota;
-        const pagado = Math.min(monto, Math.max(0, restanteAbono));
-        restanteAbono -= pagado;
-        nuevas.push({
-          numeroCuota: i,
-          fechaVencimiento: calcularFechaVencimiento(baseFecha, i, frecuencia),
-          monto,
-          montoPagado: pagado,
-          estado:
-            pagado >= monto
-              ? EstadoCuota.PAGADA
-              : pagado > 0
-                ? EstadoCuota.PARCIAL
-                : EstadoCuota.PENDIENTE,
-        });
-      }
-
-      const hoy = getBogotaDayKey(new Date());
-      const saldoNuevo = correccion.precio - correccion.inicial - correccion.abonos;
-      const estadoNuevo = nuevas.some(
-        (c) =>
-          c.montoPagado < c.monto &&
-          getBogotaDayKey(c.fechaVencimiento) < hoy,
-      )
-        ? 'EN_MORA'
-        : 'ACTIVO';
-
-      const cuotasViejas = prestamo.cuotas.map((c) => ({
-        numeroCuota: c.numeroCuota,
-        estado: c.estado,
-        monto: Number(c.monto),
-        montoPagado: Number(c.montoPagado),
-        fechaVencimiento: c.fechaVencimiento,
-      }));
-      await tx.cuota.deleteMany({ where: { prestamoId: prestamo.id } });
-      await tx.cuota.createMany({
-        data: nuevas.map((c) => ({
-          prestamoId: prestamo.id,
-          numeroCuota: c.numeroCuota,
-          fechaVencimiento: c.fechaVencimiento,
-          monto: c.monto,
-          montoCapital: c.monto,
-          montoInteres: 0,
-          montoInteresMora: 0,
-          estado: c.estado,
-          montoPagado: c.montoPagado,
-          fechaPago:
-            c.montoPagado > 0 ? c.fechaVencimiento : null,
-        })),
-      });
-      await tx.prestamo.update({
-        where: { id: prestamo.id },
-        data: {
-          cantidadCuotas: correccion.cantidadCuotas,
-          saldoPendiente: saldoNuevo,
-          estado: estadoNuevo,
-          fechaFin: nuevas[nuevas.length - 1].fechaVencimiento,
-          estadoSincronizacion: 'PENDIENTE',
-          version: { increment: 1 },
-        },
-      });
-      await registrarAuditoriaArranque(tx, {
-        accion: ACCION_AUDITORIA,
-        prestamoId: prestamo.id,
-        motivo: correccion.motivo,
-        script: 'correccion-planes-historicos-arranque.ts',
-        valoresAnteriores: {
-          cuotas: cuotasViejas,
-          estado: prestamo.estado ?? 'DESCONOCIDO',
-        },
-        valoresNuevos: {
-          cantidadCuotas: correccion.cantidadCuotas,
-          estado: estadoNuevo,
-          saldo: saldoNuevo,
-          cuotas: nuevas.map((c) => ({
-            cuota: c.numeroCuota,
-            monto: c.monto,
-            pagado: c.montoPagado,
-            estado: c.estado,
-          })),
-        },
-      });
-      return { estado: estadoNuevo, saldo: saldoNuevo };
-    });
-
-    if (resultado) {
-      this.logger.log(
-        `${prestamo.numeroPrestamo}: plan de ${correccion.nombre} reconstruido desde PAGADO (${correccion.cantidadCuotas} cuotas, saldo ${formatCurrency(resultado.saldo)}, estado ${resultado.estado}). No volverá a corregirse.`,
-      );
-    }
-  }
 
   private async sellarAuditoria(
     prestamoId: string,

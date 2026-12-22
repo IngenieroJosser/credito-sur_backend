@@ -10,7 +10,7 @@ import { UsuarioAutenticado } from '../common/types';
  * si reintentar al próximo arranque.
  */
 
-type EscrituraAuditoria = {
+export type EscrituraAuditoria = {
   registroAuditoria: {
     create(args: { data: Record<string, unknown> }): Promise<unknown>;
     findFirst(args: unknown): Promise<unknown>;
