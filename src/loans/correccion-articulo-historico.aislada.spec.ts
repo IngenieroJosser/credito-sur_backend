@@ -586,4 +586,138 @@ describeConBaseAislada(
         ]);
       }
     });
+
+    it('liquida el crédito cuando la corrección deja la obligación cubierta, también con cambio de calendario', async () => {
+      const clave = randomUUID().slice(0, 12);
+      const fechaCarga = new Date('2025-04-14T14:00:00.000Z');
+      const usuario = await prisma.usuario.create({
+        data: {
+          correo: `liquidacion-${clave}@example.invalid`,
+          nombres: 'Admin',
+          apellidos: 'Prueba',
+          rol: 'ADMIN',
+          hashContrasena: 'sin-acceso',
+        },
+      });
+      try {
+        const titular = await prisma.cliente.create({
+          data: {
+            dni: clave,
+            codigo: clave,
+            nombres: 'Titular',
+            apellidos: 'Prueba',
+            telefono: '3000000000',
+            creadoPorId: usuario.id,
+          },
+        });
+        const vencimientos = [
+          '2025-05-11',
+          '2025-05-18',
+          '2099-01-11',
+          '2099-01-25',
+        ].map((d) => new Date(d + 'T15:00:00.000Z'));
+        const credito = await prisma.prestamo.create({
+          data: {
+            numeroPrestamo: `LIQ-${clave}`,
+            clienteId: titular.id,
+            creadoPorId: usuario.id,
+            tipoPrestamo: 'ARTICULO',
+            monto: 400000,
+            cuotaInicial: 50000,
+            precioVentaArticulo: 450000,
+            capitalPagado: 150000,
+            totalPagado: 150000,
+            saldoPendiente: 250000,
+            interesTotal: 0,
+            tasaInteres: 0,
+            tasaInteresMora: 0,
+            plazoMeses: 1,
+            frecuenciaPago: 'QUINCENAL',
+            cantidadCuotas: 4,
+            fechaInicio: fechaCarga,
+            fechaPrimerCobro: vencimientos[0],
+            fechaFin: vencimientos.at(-1)!,
+            cargaHistoricaEn: fechaCarga,
+            estado: 'EN_MORA',
+            estadoAprobacion: 'APROBADO',
+            cuotas: {
+              create: vencimientos.map((fechaVencimiento, i) => ({
+                numeroCuota: i + 1,
+                fechaVencimiento,
+                monto: 100000,
+                montoCapital: 100000,
+                montoInteres: 0,
+                montoPagado: porIndice(i, 100000, 50000, 0),
+                estado: porIndice(i, 'PAGADA', 'PARCIAL', 'PENDIENTE'),
+                fechaPago: i < 2 ? vencimientos[i] : null,
+              })),
+            },
+          },
+          include: { cuotas: { orderBy: { numeroCuota: 'asc' } } },
+        });
+        const actor = { id: usuario.id, rol: RolUsuario.ADMIN };
+        // La nueva obligación (200000 - 50000 = 150000) queda cubierta por el
+        // abonado: la propuesta liquida el crédito. Sin `permitirLiquidar` la
+        // proyección de cuotas futuras la rechazaba solo cuando venía
+        // calendario; sin calendario el mismo plan ya cerraba como PAGADO.
+        const propuesta = {
+          precio: 200000,
+          inicial: 50000,
+          abonosPosterioresALaInicial: 150000,
+          version: credito.version,
+          calendario: {
+            cantidadCuotas: 4,
+            frecuenciaPago: 'QUINCENAL' as const,
+            fechaSiguienteCuota: '2099-02-08',
+          },
+        };
+        const revision = await corregirArticuloHistorico(
+          prisma,
+          credito.id,
+          actor,
+          propuesta,
+        );
+        expect(revision.plan.despues.saldo).toBe(0);
+        expect(revision.estadoNuevo).toBe('PAGADO');
+        await corregirArticuloHistorico(prisma, credito.id, actor, propuesta, {
+          ...propuesta,
+          huella: revision.huella,
+          motivo: 'Precio corregido con el soporte del artículo.',
+        });
+        const actualizado = await prisma.prestamo.findUniqueOrThrow({
+          where: { id: credito.id },
+          include: { cuotas: { orderBy: { numeroCuota: 'asc' } } },
+        });
+        expect(actualizado.estado).toBe('PAGADO');
+        expect(Number(actualizado.saldoPendiente)).toBe(0);
+        expect(Number(actualizado.monto)).toBe(150000);
+        expect(
+          actualizado.cuotas.map((c) => [
+            Number(c.monto),
+            Number(c.montoPagado),
+            c.estado,
+          ]),
+        ).toEqual([
+          [37500, 37500, 'PAGADA'],
+          [37500, 37500, 'PAGADA'],
+          [37500, 37500, 'PAGADA'],
+          [37500, 37500, 'PAGADA'],
+        ]);
+      } finally {
+        const prestamos = { creadoPorId: usuario.id };
+        await prisma.$transaction([
+          prisma.registroAuditoria.deleteMany({
+            where: { usuarioId: usuario.id },
+          }),
+          prisma.detallePago.deleteMany({
+            where: { pago: { prestamo: prestamos } },
+          }),
+          prisma.pago.deleteMany({ where: { prestamo: prestamos } }),
+          prisma.cuota.deleteMany({ where: { prestamo: prestamos } }),
+          prisma.prestamo.deleteMany({ where: prestamos }),
+          prisma.cliente.deleteMany({ where: { creadoPorId: usuario.id } }),
+          prisma.usuario.delete({ where: { id: usuario.id } }),
+        ]);
+      }
+    });
   });
