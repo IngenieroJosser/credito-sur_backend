@@ -87,6 +87,35 @@ async function cargarMarcasCredito(
 
 const num = (n: Prisma.Decimal | null) => (n === null ? null : Number(n));
 
+/*
+ * Pago posterior a la carga histórica que solo movió capital: es el único
+ * tipo cuyo dinero puede reubicarse cuando el plan se acorta. Cualquier
+ * otro (interés, mora, o anterior a la carga) no es reinterpretado por la
+ * corrección y sus cuotas no se pueden eliminar.
+ */
+function pagoConciliadoCapital(
+  pago: {
+    fechaPago: Date;
+    detalles: readonly {
+      monto: unknown;
+      montoCapital: unknown;
+      montoInteres: unknown;
+      montoInteresMora: unknown;
+    }[];
+  },
+  fechaCarga: Date,
+) {
+  return (
+    pago.fechaPago >= fechaCarga &&
+    pago.detalles.every(
+      (d) =>
+        Number(d.monto) === Number(d.montoCapital) &&
+        Number(d.montoInteres) === 0 &&
+        Number(d.montoInteresMora) === 0,
+    )
+  );
+}
+
 function contextoFinanciero(
   credito: CreditoArticulo,
   marcas: { movimiento: unknown; asiento: unknown },
@@ -126,14 +155,7 @@ function contextoFinanciero(
     })),
     pagos: pagos.map((p) => ({
       monto: Number(p.montoTotal),
-      valido:
-        p.fechaPago >= credito.cargaHistoricaEn! && // validado no nulo en cargarCreditoArticulo
-        p.detalles.every(
-          (d) =>
-            Number(d.monto) === Number(d.montoCapital) &&
-            Number(d.montoInteres) === 0 &&
-            Number(d.montoInteresMora) === 0,
-        ),
+      valido: pagoConciliadoCapital(p, credito.cargaHistoricaEn!), // validado no nulo en cargarCreditoArticulo
       detalles: p.detalles.map((d) => ({
         cuotaId: d.cuotaId,
         capital: Number(d.montoCapital),
@@ -176,16 +198,23 @@ function resolverCalendario(
     credito.pagos.flatMap((p) => p.detalles.map((d) => d.cuotaId)),
   );
   /*
-   * Un plan más corto elimina las cuotas que sobren: solo se puede quitar
-   * una cuota que no tenga pagos reales, prórroga, mora ni vencimiento ya
-   * cumplido. El abonado supuesto de la importación no protege: se
-   * redistribuye sobre las cuotas que quedan.
+   * Un plan más corto elimina las cuotas que sobren: el abonado supuesto
+   * de la importación no protege —se redistribuye sobre las cuotas que
+   * quedan— y el pago real de una cuota eliminada tampoco bloquea: su
+   * dinero se reubica en cascada sobre el plan nuevo (ver abajo). Solo
+   * bloquea el detalle de un pago que la corrección no puede reinterpretar
+   * porque no es capital puro posterior a la carga histórica.
    */
+  const conPagoBloqueante = new Set(
+    credito.pagos
+      .filter((p) => !pagoConciliadoCapital(p, credito.cargaHistoricaEn!))
+      .flatMap((p) => p.detalles.map((d) => d.cuotaId)),
+  );
   const conservadasPosibles = calendarioEntrada
     ? Math.min(cantidad, credito.cuotas.length)
     : credito.cuotas.length;
   const eliminadas = credito.cuotas.slice(conservadasPosibles);
-  if (calendarioEntrada && eliminadas.some((c) => conPago.has(c.id))) {
+  if (calendarioEntrada && eliminadas.some((c) => conPagoBloqueante.has(c.id))) {
     throw new BadRequestException(
       'No se pueden eliminar cuotas que ya tienen pagos reales registrados.',
     );
@@ -233,6 +262,76 @@ function resolverCalendario(
    * cuotas conservadas.
    */
   if (!calendario) return null;
+  /*
+   * El pago real que estaba sobre una cuota eliminada no puede quedar
+   * colgado de una fila que se borra ni desaparecer del plan: su dinero
+   * se reubica en cascada sobre las cuotas que quedan —primero las
+   * conservadas, luego las futuras— detrás del abonado ya repartido.
+   * `reubicacionPagosReales` deja el detalle cuota por cuota para que la
+   * confirmación reapunte los DetallePago a las filas que sobreviven.
+   * Si el dinero real no cabe en la deuda del plan nuevo es un excedente
+   * y se rechaza igual que un pago que supere su cuota.
+   */
+  const reubicacionPagosReales: { numeroCuota: number; monto: number }[] = [];
+  let realPorReubicar = plan.cambios
+    .slice(conservadasPosibles)
+    .reduce((s, c) => s + c.pagoReal, 0);
+  if (realPorReubicar > 0) {
+    const objetivos = [
+      ...calendario.conservadas.map((cuota, i) => ({
+        cuota,
+        cambio: plan.cambios[i] as
+          | (typeof plan.cambios)[number]
+          | undefined,
+      })),
+      ...calendario.futuras.map((cuota) => ({ cuota, cambio: undefined })),
+    ];
+    for (const { cuota, cambio } of objetivos) {
+      if (realPorReubicar <= 0) break;
+      const capacidad = Math.max(
+        0,
+        Math.round(cuota.monto - cuota.montoPagado),
+      );
+      const aplica = Math.min(capacidad, realPorReubicar);
+      if (aplica <= 0) continue;
+      cuota.montoPagado += aplica;
+      realPorReubicar -= aplica;
+      reubicacionPagosReales.push({
+        numeroCuota: cuota.numeroCuota,
+        monto: aplica,
+      });
+      if (cambio) {
+        cambio.despues.pagado += aplica;
+        const pagado = cambio.despues.pagado;
+        const monto = Number(cambio.despues.monto);
+        cambio.despues.estado =
+          pagado >= monto
+            ? 'PAGADA'
+            : cambio.antes.estado === 'PRORROGADA'
+              ? 'PRORROGADA'
+              : pagado > 0
+                ? 'PARCIAL'
+                : cambio.antes.estado === 'VENCIDA'
+                  ? 'VENCIDA'
+                  : 'PENDIENTE';
+        cuota.estado =
+          ESTADOS_CUOTA_CORRECCION[cambio.despues.estado] ??
+          EstadoCuota.VENCIDA;
+      } else {
+        cuota.estado =
+          cuota.montoPagado >= cuota.monto
+            ? EstadoCuota.PAGADA
+            : cuota.montoPagado > 0
+              ? EstadoCuota.PARCIAL
+              : EstadoCuota.PENDIENTE;
+      }
+    }
+    if (realPorReubicar > 0) {
+      throw new BadRequestException(
+        'Los pagos reales de las cuotas eliminadas exceden la deuda del nuevo plan: ajuste el número de cuotas o los abonos.',
+      );
+    }
+  }
   return {
     conservadas: calendario.conservadas.length,
     futuras: calendario.futuras,
@@ -243,6 +342,7 @@ function resolverCalendario(
     primerCobro: calendario.conservadas.length
       ? credito.fechaPrimerCobro
       : calendario.futuras[0]?.fechaVencimiento,
+    reubicacionPagosReales,
   };
 }
 
@@ -426,6 +526,76 @@ async function registrarAuditoriaCorreccion(
   });
 }
 
+/*
+ * Los DetallePago de los pagos reales no pueden quedar apuntando a cuotas
+ * que la corrección eliminó: se borran y se recrean sobre las cuotas que
+ * recibieron ese dinero (`reubicacionPagosReales`), en el mismo orden en
+ * que el dinero se repartió. El total del pago no cambia; solo cambia la
+ * cuota que lo recibe — igual que la corrección de Carmen Bejarano.
+ */
+async function reubicarDetallesDePagosReales(
+  tx: TransaccionPrisma,
+  prestamoId: string,
+  pagos: CreditoArticulo['pagos'],
+  plan: PlanCorreccion,
+  propuesta: NonNullable<ReturnType<typeof resolverCalendario>>,
+) {
+  if (propuesta.reubicacionPagosReales.length === 0) return;
+  const eliminadas = new Set(
+    plan.cambios
+      .slice(propuesta.conservadas + propuesta.futuras.length)
+      .map((c) => c.antes.id),
+  );
+  const cuotas = await tx.cuota.findMany({
+    where: { prestamoId },
+    orderBy: { numeroCuota: 'asc' },
+    select: { id: true, numeroCuota: true },
+  });
+  const porNumero = new Map(cuotas.map((c) => [c.numeroCuota, c.id]));
+  const destinos = propuesta.reubicacionPagosReales.map((r) => {
+    const cuotaId = porNumero.get(r.numeroCuota);
+    if (!cuotaId) {
+      throw new ConflictException(
+        'La cuota que recibe el pago reubicado no existe en el plan nuevo.',
+      );
+    }
+    return { cuotaId, restante: r.monto };
+  });
+  for (const pago of pagos) {
+    const huerfanos = pago.detalles.filter((d) => eliminadas.has(d.cuotaId));
+    if (huerfanos.length === 0) continue;
+    let porReubicar = huerfanos.reduce((s, d) => s + Number(d.monto), 0);
+    await tx.detallePago.deleteMany({
+      where: {
+        pagoId: pago.id,
+        cuotaId: { in: huerfanos.map((d) => d.cuotaId) },
+      },
+    });
+    for (const destino of destinos) {
+      if (porReubicar <= 0) break;
+      if (destino.restante <= 0) continue;
+      const aplica = Math.min(destino.restante, porReubicar);
+      await tx.detallePago.create({
+        data: {
+          pagoId: pago.id,
+          cuotaId: destino.cuotaId,
+          monto: aplica,
+          montoCapital: aplica,
+          montoInteres: 0,
+          montoInteresMora: 0,
+        },
+      });
+      destino.restante -= aplica;
+      porReubicar -= aplica;
+    }
+    if (porReubicar > 0) {
+      throw new ConflictException(
+        'No se pudo reubicar todo el pago real en el plan nuevo.',
+      );
+    }
+  }
+}
+
 export async function corregirArticuloHistorico(
   prisma: PrismaService,
   id: string,
@@ -456,6 +626,23 @@ export async function corregirArticuloHistorico(
         const { plan, estadoNuevo, version, propuestaCalendario } = revision;
         await aplicarCambiosCuotas(tx, id, plan.cambios);
         if (propuestaCalendario) {
+          /*
+           * Los detalles se reapuntan ANTES de guardar el calendario: las
+           * filas destino ya existen (las conservadas y las que se
+           * reutilizan como futuras conservan su id y numeroCuota), y las
+           * cuotas eliminadas no se pueden borrar con detalles colgados.
+           */
+          await reubicarDetallesDePagosReales(
+            tx,
+            id,
+            await tx.pago.findMany({
+              where: { prestamoId: id, reversion: null },
+              orderBy: { id: 'asc' },
+              include: { detalles: { orderBy: { id: 'asc' } } },
+            }),
+            plan,
+            propuestaCalendario,
+          );
           await guardarCuotasFuturas(
             tx,
             id,

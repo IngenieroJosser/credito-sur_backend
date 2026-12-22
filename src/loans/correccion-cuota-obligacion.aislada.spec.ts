@@ -446,6 +446,60 @@ describeConBaseAislada(
       }
     });
 
+    it('re-corregir el mismo abono no vuelve a generar el excedente ya aplicado', async () => {
+      const m = await montarCredito({
+        conDesembolso: true,
+        cuotas: [
+          { capital: 160000, interes: 19000, pagado: 179000, estado: 'PAGADA' },
+          { capital: 100000, interes: 10000 },
+        ],
+        fechas: ['2025-06-10', '2099-01-10'],
+      });
+      try {
+        const cuota = m.credito.cuotas[0];
+        // Primera corrección: la obligación baja de 179.000 a 170.000 y los
+        // 9.000 de más quedan registrados como excedente (saldo a favor).
+        const primera = await simularCorreccion(m, [
+          { cuotaId: cuota.id, montoCapital: 160000, montoInteres: 10000 },
+        ], 'SALDO_FAVOR');
+        expect(primera.simulacion.excedente?.total).toBe(9000);
+        await confirmarCorreccion(m, primera.cambios, primera.simulacion,
+          'El valor pactado era menor a lo aplicado.');
+        // Segunda corrección con el mismo abono de 179.000: los 9.000 ya
+        // están en ajustes_cuota — no puede nacer otro excedente ni moverse
+        // otra vez el saldo (caso reportado: abono 179 → modal 170 → 179
+        // generaba 9.000 fantasma en cada guardado).
+        const fresco = await prisma.prestamo.findUniqueOrThrow({
+          where: { id: m.credito.id },
+        });
+        m.credito.version = fresco.version;
+        const segunda = await simularCorreccion(m, [
+          {
+            cuotaId: cuota.id,
+            montoCapital: 160000,
+            montoInteres: 10000,
+            montoPagado: 179000,
+          },
+        ], 'SALDO_FAVOR');
+        expect(segunda.simulacion.excedente?.total ?? 0).toBe(0);
+        await confirmarCorreccion(m, segunda.cambios, segunda.simulacion,
+          'Se vuelve a guardar la misma corrección.');
+        const ajustes = await prisma.ajusteCuota.findMany({
+          where: { prestamoId: m.credito.id },
+        });
+        expect(ajustes).toHaveLength(1);
+        expect(Number(ajustes[0].monto)).toBe(9000);
+        const cuota1 = (await cuotasDe(m.credito.id))[0];
+        expect(Number(cuota1.montoPagado)).toBe(170000);
+        const credito = await prisma.prestamo.findUniqueOrThrow({
+          where: { id: m.credito.id },
+        });
+        expect(Number(credito.totalPagado)).toBe(179000);
+      } finally {
+        await limpiar(m);
+      }
+    });
+
     it('excedente con tratamiento VENCIDAS se aplica a la obligación vencida más antigua', async () => {
       const m = await montarCredito({
         conDesembolso: true,
