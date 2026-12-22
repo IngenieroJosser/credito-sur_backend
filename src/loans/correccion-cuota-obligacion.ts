@@ -64,6 +64,13 @@ export interface CuotaCorreccion {
    * regla `historico` de `partesPendientes`, igual que en el cobro normal.
    */
   pagos: { capital: number; interes: number; mora: number; monto: number };
+  /**
+   * Excedente que esta cuota YA generó y se repartió en correcciones
+   * anteriores (suma de `ajustes_cuota` con esta cuota como origen). El
+   * excedente nuevo se mide contra este acumulado: sin él, volver a
+   * guardar el mismo abonado redistribuía el mismo dinero una y otra vez.
+   */
+  excedentePrevio?: number;
 }
 
 export interface ExcedenteOrigen {
@@ -228,7 +235,17 @@ function aplicarCambioCuota(
   };
   const monto = cambio.capital + cambio.interes + cambio.mora;
   const pagado = cambio.pagado ?? Number(cuota.montoPagado);
-  const excedente = Math.max(0, pagado - monto);
+  /*
+   * El excedente es el dinero que la cuota recibió por encima de su
+   * obligación NUEVA, acumulado: lo que ya se reenvió en correcciones
+   * anteriores (`excedentePrevio`, visible en ajustes_cuota) se descuenta.
+   * Sin este neteo, corregir dos veces el mismo abonado generaba el
+   * excedente otra vez y el dinero se movía a las cuotas siguientes en
+   * cada guardado — un pago fantasma por cada reintento.
+   */
+  const excedentePrevio = cuota.excedentePrevio ?? 0;
+  const recibido = cambio.pagado ?? pagado + excedentePrevio;
+  const excedente = Math.max(0, recibido - monto - excedentePrevio);
   if (excedente > 0) {
     // La composición se calcula contra la obligación ORIGINAL: es el
     // dinero que efectivamente se aplicó a esos componentes.

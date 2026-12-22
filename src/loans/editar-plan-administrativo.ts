@@ -81,6 +81,11 @@ export type CreditoEdicion = Prisma.PrestamoGetPayload<{
             montoInteresMora: true;
           };
         };
+        ajustesOrigen: {
+          select: {
+            monto: true;
+          };
+        };
         detallesPago: {
           select: {
             monto: true;
@@ -294,6 +299,10 @@ function cuotasConPagos(credito: CreditoEdicion) {
       }),
       { capital: 0, interes: 0, mora: 0, monto: 0 },
     ),
+    excedentePrevio: (c.ajustesOrigen ?? []).reduce(
+      (s, a) => s + Number(a.monto),
+      0,
+    ),
   }));
 }
 
@@ -441,6 +450,11 @@ async function cargarYValidarEdicion(
               montoCapital: true,
               montoInteres: true,
               montoInteresMora: true,
+            },
+          },
+          ajustesOrigen: {
+            select: {
+              monto: true,
             },
           },
           detallesPago: {
@@ -795,10 +809,19 @@ function calcularAjustesPagado(
   cuotasCorregidas: readonly CuotaCorregida[],
   pagadoInput: ReadonlyMap<string, number>,
 ): { ajustesPagado: PlanEditado['ajustesPagado']; deltaPagado: number } {
-  const antesPorCuota = new Map(cuotasCorregidas.map((c) => [c.id, c.antes]));
+  const antesPorCuota = new Map(cuotasCorregidas.map((c) => [c.id, c]));
+  /*
+   * El abonado que la cuota reconoce (`montoPagado`) va topado a la
+   * obligación; el excedente ya reenviado vive en `excedentePrevio`
+   * (ajustes_cuota). El bruto que la cuota recibió es la suma de ambos:
+   * medir el delta contra solo el topado convertía cada re-corrección del
+   * mismo abono en dinero nuevo (los 9.000 fantasma del caso reportado).
+   */
+  const recibidoAntes = (c: CuotaCorregida | undefined) =>
+    (c?.antes.montoPagado ?? 0) + (c?.excedentePrevio ?? 0);
   const deltaPagado = [...pagadoInput].reduce(
     (s, [cuotaId, pagado]) =>
-      s + pagado - (antesPorCuota.get(cuotaId)?.montoPagado ?? 0),
+      s + pagado - recibidoAntes(antesPorCuota.get(cuotaId)),
     0,
   );
   const cubiertoHistorico = (
@@ -828,7 +851,7 @@ function calcularAjustesPagado(
       c.montoCapital,
       c.montoInteres,
     );
-    dTotal += input - c.antes.montoPagado;
+    dTotal += input - recibidoAntes(c);
     dCapital += despues.capital - antes.capital;
     dInteres += despues.interes - antes.interes;
   }
