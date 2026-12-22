@@ -116,6 +116,12 @@ function prismaDePrueba(credito: object = creditoHistorico) {
       create: jest.fn(),
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
+    detallePago: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    transaccion: {
+      count: jest.fn().mockResolvedValue(0),
+    },
     cuota: {
       update: jest.fn(),
       deleteMany: jest.fn().mockResolvedValue({ count: 4 }),
@@ -313,14 +319,18 @@ describe('reconstruirPlanHistorico', () => {
     expect(sim.huella).toBeTruthy();
   });
 
-  it('rechaza cuando una cuota tiene pagos reales detrás', async () => {
+  it('rechaza cuando una cuota tiene pagos reales de caja detrás', async () => {
     const credito = {
       ...creditoHistorico,
       cuotas: creditoHistorico.cuotas.map((c, i) =>
         i === 0 ? { ...c, _count: { detallesPago: 1 } } : c,
       ),
     };
-    const { prisma } = prismaDePrueba(credito);
+    const { prisma, tx } = prismaDePrueba(credito);
+    tx.detallePago.findMany.mockResolvedValue([
+      { pago: { numeroPago: 'PAG-001' } },
+    ]);
+    tx.transaccion.count.mockResolvedValue(1);
     await expect(
       editarPlanAdministrativo(
         prisma,
@@ -329,7 +339,35 @@ describe('reconstruirPlanHistorico', () => {
         admin,
         calcularDosCuotas,
       ),
-    ).rejects.toThrow(/pagos reales/);
+    ).rejects.toThrow(/pagos reales de caja/);
+  });
+
+  it('tolera detalles de pago sin transacción de caja (correcciones administrativas)', async () => {
+    const credito = {
+      ...creditoHistorico,
+      cuotas: creditoHistorico.cuotas.map((c, i) =>
+        i === 0 ? { ...c, _count: { detallesPago: 1 } } : c,
+      ),
+    };
+    const { prisma, tx } = prismaDePrueba(credito);
+    // Los DetallePago existen pero ninguno tiene Transaccion 'PAGO' detrás:
+    // son ajustes administrativos, no dinero que entró por caja.
+    tx.detallePago.findMany.mockResolvedValue([
+      { pago: { numeroPago: 'AJUSTE-001' } },
+    ]);
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-1',
+      cambios,
+      admin,
+      calcularDosCuotas,
+    );
+    expect(sim.huella).toBeTruthy();
+    expect(tx.transaccion.count).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ tipoReferencia: 'PAGO' }),
+      }),
+    );
   });
 
   it('rechaza cuando una cuota tiene prórroga o ajustes', async () => {

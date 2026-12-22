@@ -957,6 +957,20 @@ function construirPlanEditado(
             Number(credito.capitalPagado) + (ajustesPagado?.capital ?? 0);
           const interesPagado =
             Number(credito.interesPagado) + (ajustesPagado?.interes ?? 0);
+          /*
+           * En cartera histórica importada, `capitalPagado` puede superar
+           * `montoEfectivo` porque los abonos se registraron contra el capital
+           * original (que se está corrigiendo ahora). Topar al `montoEfectivo`
+           * evita que `restante` resulte negativo y se fuerce a cero,
+           * produciendo cuotas de $0 y el error «reduce el importe».
+           * El interés pagado se recalcula proporcionalmente para no inflar
+           * el `restante` artificialmente.
+           */
+          const capitalPagadoEfectivo = Math.min(capitalPagado, montoEfectivo);
+          const interesPagadoEfectivo =
+            capitalPagado > 0
+              ? Math.round((interesPagado * capitalPagadoEfectivo) / capitalPagado)
+              : interesPagado;
           const restante = Math.max(
             0,
             Math.round(
@@ -964,20 +978,20 @@ function construirPlanEditado(
                 interesTotalEfectivo -
                 Number(credito.interesCondonado ?? 0) -
                 Number(credito.interesMoraPagado ?? 0) -
-                capitalPagado -
-                interesPagado +
+                capitalPagadoEfectivo -
+                interesPagadoEfectivo +
                 moraPendiente) *
                 100,
             ) / 100,
           );
           return {
             restante,
-            capital: Math.max(0, montoEfectivo - capitalPagado),
+            capital: Math.max(0, montoEfectivo - capitalPagadoEfectivo),
             interes: Math.max(
               0,
               interesTotalEfectivo -
                 Number(credito.interesCondonado ?? 0) -
-                interesPagado,
+                interesPagadoEfectivo,
             ),
           };
         })()

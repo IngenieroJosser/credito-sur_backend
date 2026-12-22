@@ -112,11 +112,30 @@ async function verificarCuotasReemplazables(
   tx: TransaccionPrisma,
   credito: CreditoEdicion,
 ) {
-  const conPagos = credito.cuotas.find((c) => c._count.detallesPago > 0);
-  if (conPagos) {
-    throw new BadRequestException(
-      `La cuota ${conPagos.numeroCuota} tiene pagos reales registrados: no se puede reconstruir el plan.`,
-    );
+  /*
+   * Solo bloquea cuotas con pagos de caja real (DetallePago vinculado a una
+   * Transaccion de tipo 'PAGO'). Los DetallePago de correcciones
+   * administrativas no tienen Transaccion de caja y no deben bloquear la
+   * reconstrucción del plan.
+   */
+  const cuotasConDetalles = credito.cuotas.filter((c) => c._count.detallesPago > 0);
+  if (cuotasConDetalles.length > 0) {
+    const pagoIds = await tx.detallePago.findMany({
+      where: { cuotaId: { in: cuotasConDetalles.map((c) => c.id) } },
+      select: { pago: { select: { numeroPago: true } } },
+    });
+    const numeroPagos = pagoIds.map((d) => d.pago.numeroPago);
+    const trxCount = numeroPagos.length > 0
+      ? await tx.transaccion.count({
+          where: { referenciaId: { in: numeroPagos }, tipoReferencia: 'PAGO' },
+        })
+      : 0;
+    if (trxCount > 0) {
+      const conPagos = cuotasConDetalles[0];
+      throw new BadRequestException(
+        `La cuota ${conPagos.numeroCuota} tiene pagos reales de caja: no se puede reconstruir el plan.`,
+      );
+    }
   }
   const conProrroga = credito.cuotas.find(
     (c) =>

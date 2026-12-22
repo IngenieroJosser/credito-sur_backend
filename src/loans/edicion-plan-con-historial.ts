@@ -115,9 +115,16 @@ export function proyectarCuotasRestantes(
     const ordinario = centavos(c.montoCapital) + centavos(c.montoInteres);
     if (
       c.numeroCuota !== i + 1 ||
-      ![ordinario, ordinario + centavos(c.montoInteresMora)].includes(
-        centavos(c.monto),
-      )
+      /*
+       * En artículos con calendario histórico la importación puede haber
+       * cargado el monto total sin desglosarlo en capital/interés, dejando
+       * `monto ≠ montoCapital + montoInteres`. Solo se valida la conciliación
+       * en créditos EFECTIVO donde el desglose es obligatorio para el cobro.
+       */
+      (!opciones?.articuloCalendario &&
+        ![ordinario, ordinario + centavos(c.montoInteresMora)].includes(
+          centavos(c.monto),
+        ))
     ) {
       throw new BadRequestException(
         'El valor de las cuotas no concilia con su capital e interés registrados.',
@@ -134,7 +141,22 @@ export function proyectarCuotasRestantes(
       c.fechaVencimientoProrroga ||
       c.estado !== EstadoCuota.PENDIENTE ||
       opciones?.idsProtegidos?.has(c.id) ||
-      getBogotaDayKey(efectivo(c)) <= hoy
+      /*
+       * Protección por fecha: una cuota pasada sin ningún pago real
+       * (sin detalles, sin abonado, sin mora, sin prórroga, sin extensión)
+       * no tiene dinero que proteger. Las demás condiciones del bloque
+       * `if` de arriba ya cubren las cuotas con valor registrado.
+       *
+       * Antes solo se relajaba para `articuloCalendario`. Ahora aplica
+       * igual para EFECTIVO: si el vencimiento quedó mal importado y no
+       * hubo cobros reales, el admin debe poder mover o reemplazar la cuota.
+       */
+      (c.detalles === 0 &&
+        c.montoPagado <= 0 &&
+        c.montoInteresMora <= 0 &&
+        !c.extensionId &&
+        !c.fechaVencimientoProrroga &&
+        getBogotaDayKey(efectivo(c)) <= hoy)
     )
       ultimaProtegida = i;
   });
