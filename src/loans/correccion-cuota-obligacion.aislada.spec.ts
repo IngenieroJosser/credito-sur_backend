@@ -963,4 +963,62 @@ describeConBaseAislada(
         await limpiar(m);
       }
     });
+
+    /*
+     * Regresión (caso Diana Cuesta, cartera histórica): corregir la
+     * obligación de UNA cuota no puede liberar ni regenerar las demás.
+     * Antes, la regla `historiaAsumida` descartaba toda cuota posterior a
+     * la última con rastro real —el abonado importado y la fecha de pago
+     * no cuentan como rastro— y el plan se rehechía: montos, fechas y
+     * abonos se movían en cascada aunque el usuario solo tocara una fila.
+     */
+    it('corregir una cuota de un histórico no mueve las demás ni borra su fecha de pago', async () => {
+      const m = await montarCredito({
+        tipo: 'ARTICULO',
+        historico: true,
+        cuotas: [
+          { capital: 100000, interes: 0, pagado: 100000, estado: 'PAGADA' },
+          { capital: 100000, interes: 0, pagado: 100000, estado: 'PAGADA' },
+          { capital: 100000, interes: 0, pagado: 50000, estado: 'PARCIAL' },
+          { capital: 100000, interes: 0 },
+        ],
+        fechas: ['2025-10-01', '2025-10-15', '2025-10-31', '2099-01-15'],
+      });
+      try {
+        const antes = await cuotasDe(m.credito.id);
+        const cuota1 = antes[0];
+        const { cambios, simulacion } = await simularCorreccion(m, [
+          { cuotaId: cuota1.id, montoCapital: 99500, montoInteres: 0 },
+        ], 'VENCIDAS');
+        // El excedente de $500 va solo a la vencida más antigua (cuota 3).
+        expect(simulacion.excedente?.total).toBe(500);
+        expect(simulacion.excedente?.aplicaciones).toEqual([
+          expect.objectContaining({ numeroCuota: 3, monto: 500 }),
+        ]);
+        await confirmarCorreccion(m, cambios, simulacion,
+          'La cuota 1 quedó en $99.500 según la tarjeta.');
+        const despues = await cuotasDe(m.credito.id);
+        expect(despues).toHaveLength(4);
+        // Cuota 1 corregida en el lugar.
+        expect(Number(despues[0].monto)).toBe(99500);
+        expect(Number(despues[0].montoPagado)).toBe(99500);
+        // Cuotas 2 y 4 intactas: mismos importes y mismas fechas.
+        for (const i of [1, 3]) {
+          expect(Number(despues[i].monto)).toBe(Number(antes[i].monto));
+          expect(Number(despues[i].montoPagado)).toBe(Number(antes[i].montoPagado));
+          expect(despues[i].fechaVencimiento.getTime())
+            .toBe(antes[i].fechaVencimiento.getTime());
+          expect(despues[i].fechaPago?.getTime() ?? null)
+            .toBe(antes[i].fechaPago?.getTime() ?? null);
+        }
+        // Cuota 3 solo recibió el excedente: $50.500 abonados, misma cuota.
+        expect(Number(despues[2].monto)).toBe(100000);
+        expect(Number(despues[2].montoPagado)).toBe(50500);
+        expect(despues[2].estado).toBe('PARCIAL');
+        expect(despues[2].fechaVencimiento.getTime())
+          .toBe(antes[2].fechaVencimiento.getTime());
+      } finally {
+        await limpiar(m);
+      }
+    });
   });

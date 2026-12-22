@@ -107,6 +107,16 @@ export function proyectarCuotasRestantes(
     articuloCalendario?: boolean;
     articuloDeuda?: { restante: number; capital: number; interes: number };
     /*
+     * Corrección quirúrgica de obligaciones (solo `correccionesCuotas`,
+     * sin tocar monto, plazo, frecuencia ni fechas del plan): en artículos
+     * la deuda la mandan precio e inicial, así que ninguna cuota debe
+     * liberarse ni regenerarse — la corrección aplica en el lugar y el
+     * excedente se reparte solo según el tratamiento elegido. Sin esto,
+     * la regla `historiaAsumida` borraba las cuotas posteriores a la
+     * última con rastro real y el abonado se re-cascaba en desorden.
+     */
+    conservarPlanCompleto?: boolean;
+    /*
      * Créditos importados con carga histórica: su calendario es ficticio y
      * puede quedar en el pasado. Las cuotas futuras solo deben ser
      * crecientes y posteriores a la última cuota protegida; no se exige
@@ -156,6 +166,10 @@ export function proyectarCuotasRestantes(
       !c.extensionId &&
       !c.fechaVencimientoProrroga &&
       getBogotaDayKey(efectivo(c)) <= hoy;
+    if (opciones?.conservarPlanCompleto) {
+      ultimaProtegida = i;
+      return;
+    }
     if (opciones?.historiaAsumida) {
       /*
        * En créditos importados el abonado supuesto no protege la cuota:
@@ -201,7 +215,14 @@ export function proyectarCuotasRestantes(
     );
   }
   const conservadas = cuotas.slice(0, ultimaProtegida + 1);
-  const cantidad = propuesta.cantidad - conservadas.length;
+  /*
+   * Con el plan completo protegido no se proyecta ninguna cuota nueva:
+   * `propuesta.cantidad` puede divergir del número real de filas (planes
+   * históricos materializados a medias) y generar cuotas fantasma.
+   */
+  const cantidad = opciones?.conservarPlanCompleto
+    ? 0
+    : propuesta.cantidad - conservadas.length;
   if (cantidad < 0) {
     throw new BadRequestException(
       'El nuevo plan debe conservar las cuotas protegidas y no puede tener menos cuotas que ellas.',
