@@ -24,10 +24,11 @@ import {
  * los planes de Gerlin/Teobaldo: 12 cuotas de $54.500 con el abonado en
  * cascada, agregados recalculados y auditoría propia.
  *
- * Abonado en cuotas: se toma del propio crédito (Σ montoPagado de sus
- * cuotas) para no inventar una cifra. Si la tarjeta dice otro total,
- * fijar ABONOS_CUOTAS con ese valor y el script lo usará en vez del
- * derivado.
+ * Abonado real según la tarjeta física: pagos de $54.000 + $54.000 +
+ * $31.000 + $100.000 + $55.000 + $50.000 = $344.000. El sistema muestra
+ * $461.000/327.000 porque las correcciones anteriores regeneraron el
+ * plan y repartieron mal los excedentes; por eso el total va fijado
+ * aquí y no se deriva del estado corrupto.
  *
  * Seguridad:
  *  - Idempotente: sello por auditoría REPARACION_PLAN_DIANA_CUESTA y por
@@ -45,8 +46,8 @@ const CANTIDAD_CUOTAS = 12;
 const ACCION_AUDITORIA = 'REPARACION_PLAN_DIANA_CUESTA';
 const SCRIPT = 'correccion-diana-cuesta-arranque.ts';
 
-/* Total abonado en cuotas según la tarjeta; null = derivar del crédito. */
-const ABONOS_CUOTAS: number | null = null;
+/* Total abonado en cuotas según la tarjeta física ($344.000). */
+const ABONOS_CUOTAS: number | null = 344_000;
 
 const MOTIVO =
   'Reconstrucción del plan del colchón de Diana Patricia Cuesta según tarjeta física: 12 cuotas quincenales de $54.500 con el abonado real repartido en cascada.';
@@ -107,10 +108,15 @@ export class CorreccionDianaCuestaArranque implements OnApplicationBootstrap {
       prestamo.id,
     );
 
+    const abonadoActual = prestamo.cuotas.reduce(
+      (s, c) => s + Number(c.montoPagado ?? 0),
+      0,
+    );
     const planCorrecto =
       prestamo.cantidadCuotas === CANTIDAD_CUOTAS &&
       prestamo.cuotas.length === CANTIDAD_CUOTAS &&
-      prestamo.cuotas.every((c) => Number(c.monto) === 54_500);
+      prestamo.cuotas.every((c) => Number(c.monto) === 54_500) &&
+      (ABONOS_CUOTAS === null || abonadoActual === ABONOS_CUOTAS);
     if (planCorrecto) {
       if (!yaAuditado) {
         await registrarAuditoriaArranque(this.prisma, {
