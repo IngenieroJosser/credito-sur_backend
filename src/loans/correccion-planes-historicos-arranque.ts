@@ -122,6 +122,9 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
         estado: true,
         saldoPendiente: true,
         cliente: { select: { nombres: true, apellidos: true } },
+        cuotas: {
+          select: { estado: true, monto: true, montoPagado: true },
+        },
       },
     });
     if (!prestamo) return;
@@ -143,15 +146,29 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
       );
       return;
     }
-    if (prestamo.cantidadCuotas === correccion.cantidadCuotas) {
-      // Plan ya reconstruido: verificar que el estado también sea coherente
-      // antes de sellar (saldo > 0 debe verse como vigente, no PAGADO).
-      const sellar = Number(prestamo.saldoPendiente) <= 0 ||
-        prestamo.estado !== 'PAGADO';
-      if (sellar) {
-        await this.sellarAuditoria(correccion.prestamoId, correccion.nombre, 'plan ya correcto');
-        return;
-      }
+    /*
+     * Guardia contra el orden de arranque: la materialización de cuotas por
+     * saldo descubierto puede dejar el crédito con la misma cantidadCuotas
+     * objetivo pero SIN los abonos repartidos en cascada (las cuotas pagadas
+     * no coinciden con la tarjeta). Solo se sella si el plan ya refleja los
+     * pagos reales: valor de cuota = (precio − inicial) / cuotas y las
+     * cuotas PAGADA/PARCIAL esperadas por el abonado.
+     */
+    const valorCuota =
+      (correccion.precio - correccion.inicial) / correccion.cantidadCuotas;
+    const esperadasPagadas = Math.floor(correccion.abonos / valorCuota);
+    const esperadasParciales =
+      correccion.abonos - esperadasPagadas * valorCuota > 0 ? 1 : 0;
+    const pagadas = prestamo.cuotas.filter((c) => c.estado === 'PAGADA').length;
+    const parciales = prestamo.cuotas.filter((c) => c.estado === 'PARCIAL').length;
+    if (
+      prestamo.cantidadCuotas === correccion.cantidadCuotas &&
+      pagadas === esperadasPagadas &&
+      parciales === esperadasParciales &&
+      (Number(prestamo.saldoPendiente) <= 0 || prestamo.estado !== 'PAGADO')
+    ) {
+      await this.sellarAuditoria(correccion.prestamoId, correccion.nombre, 'plan ya correcto');
+      return;
     }
 
     const condiciones: SimularCorreccionArticuloHistoricoDto = {
