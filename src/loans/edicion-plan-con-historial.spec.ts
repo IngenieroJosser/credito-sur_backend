@@ -173,6 +173,72 @@ it('permite corregir cuotas de artículo sin cuotas futuras aunque su suma difie
   expect(plan.futuras).toEqual([]);
 });
 
+it('en historia asumida permite vencimientos pasados si son crecientes y posteriores a lo protegido', () => {
+  const cuotas = [
+    cuota(1, '2026-11-21', {
+      montoPagado: 110,
+      estado: 'PAGADA',
+      detalles: 1,
+    }),
+    cuota(2, '2026-11-25'),
+  ];
+  const base = { capital: 200, interes: 20, saldo: 110, condonado: 0 };
+  const propuesta = {
+    capital: 300,
+    interes: 30,
+    cantidad: 3,
+    frecuencia: 'QUINCENAL' as const,
+    cambiaFrecuencia: false,
+    primeraFutura: dia('2026-11-28'),
+  };
+  // Sin la opción, la cuota futura en el pasado se rechaza.
+  expect(() =>
+    proyectarCuotasRestantes(cuotas, base, propuesta, '2026-12-10'),
+  ).toThrow(/posterior/);
+  // Con historia asumida (plan importado ficticio) se permite.
+  const plan = proyectarCuotasRestantes(cuotas, base, propuesta, '2026-12-10', {
+    historiaAsumida: true,
+  });
+  expect(plan.conservadas).toHaveLength(2);
+  expect(plan.futuras).toHaveLength(1);
+  expect(plan.futuras[0].fechaVencimiento.toISOString().slice(0, 10)).toBe(
+    '2026-11-28',
+  );
+});
+
+it('en historia asumida el abonado supuesto de cuotas liberadas se reparte en cascada sobre las futuras', () => {
+  const cuotas = [
+    cuota(1, '2026-11-21', {
+      montoPagado: 110,
+      estado: 'PAGADA',
+      detalles: 1,
+    }),
+    // Abonado supuesto de la importación: sin DetallePago ni rastro real.
+    cuota(2, '2026-11-25', { montoPagado: 50, estado: 'PARCIAL' }),
+    cuota(3, '2027-01-05'),
+  ];
+  const base = { capital: 300, interes: 30, saldo: 220, condonado: 0 };
+  const propuesta = {
+    capital: 300,
+    interes: 30,
+    cantidad: 3,
+    frecuencia: 'QUINCENAL' as const,
+    cambiaFrecuencia: false,
+    primeraFutura: dia('2026-11-28'),
+  };
+  const plan = proyectarCuotasRestantes(cuotas, base, propuesta, '2026-12-10', {
+    historiaAsumida: true,
+  });
+  // Solo la cuota con pago real queda protegida; las otras dos se
+  // regeneran y los $50 supuestos caen en la primera futura.
+  expect(plan.conservadas).toHaveLength(1);
+  expect(plan.futuras).toHaveLength(2);
+  expect(plan.futuras[0].montoPagado).toBe(50);
+  expect(plan.futuras[0].estado).toBe('PARCIAL');
+  expect(plan.futuras[1].montoPagado).toBe(0);
+  expect(plan.futuras[1].estado).toBe('PENDIENTE');
+});
+
 it('tolera bajar el interés aunque las cuotas protegidas ya hayan absorbido más interés que el nuevo total', () => {
   const cuotas = [
     cuota(1, '2026-10-21', {

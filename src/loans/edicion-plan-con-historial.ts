@@ -106,6 +106,13 @@ export function proyectarCuotasRestantes(
     permitirLiquidar?: boolean;
     articuloCalendario?: boolean;
     articuloDeuda?: { restante: number; capital: number; interes: number };
+    /*
+     * Créditos importados con carga histórica: su calendario es ficticio y
+     * puede quedar en el pasado. Las cuotas futuras solo deben ser
+     * crecientes y posteriores a la última cuota protegida; no se exige
+     * que vencen después de hoy.
+     */
+    historiaAsumida?: boolean;
   },
 ) {
   let ultimaProtegida = -1;
@@ -132,7 +139,40 @@ export function proyectarCuotasRestantes(
     }
     capitalAnterior += centavos(c.montoCapital);
     interesAnterior += centavos(c.montoInteres);
-    if (
+    /*
+     * Protección por fecha: una cuota pasada sin ningún pago real
+     * (sin detalles, sin abonado, sin mora, sin prórroga, sin extensión)
+     * no tiene dinero que proteger. Las demás condiciones del bloque
+     * `if` de abajo ya cubren las cuotas con valor registrado.
+     *
+     * Antes solo se relajaba para `articuloCalendario`. Ahora aplica
+     * igual para EFECTIVO: si el vencimiento quedó mal importado y no
+     * hubo cobros reales, el admin debe poder mover o reemplazar la cuota.
+     */
+    const protegidaPorFechaVencida =
+      c.detalles === 0 &&
+      c.montoPagado <= 0 &&
+      c.montoInteresMora <= 0 &&
+      !c.extensionId &&
+      !c.fechaVencimientoProrroga &&
+      getBogotaDayKey(efectivo(c)) <= hoy;
+    if (opciones?.historiaAsumida) {
+      /*
+       * En créditos importados el abonado supuesto no protege la cuota:
+       * solo blinda lo que tiene rastro real (detalle de pago, prórroga,
+       * extensión, mora o una cuota vacía ya vencida). El abonado que
+       * quede en las cuotas liberadas se reparte en cascada sobre las
+       * cuotas futuras, igual que un prepago.
+       */
+      const rastroReal =
+        c.detalles > 0 ||
+        c.montoInteresMora > 0 ||
+        !!c.extensionId ||
+        !!c.fechaVencimientoProrroga ||
+        !!opciones?.idsProtegidos?.has(c.id) ||
+        protegidaPorFechaVencida;
+      if (rastroReal) ultimaProtegida = i;
+    } else if (
       c.detalles ||
       c.fechaPago ||
       c.montoPagado > 0 ||
@@ -141,22 +181,7 @@ export function proyectarCuotasRestantes(
       c.fechaVencimientoProrroga ||
       c.estado !== EstadoCuota.PENDIENTE ||
       opciones?.idsProtegidos?.has(c.id) ||
-      /*
-       * Protección por fecha: una cuota pasada sin ningún pago real
-       * (sin detalles, sin abonado, sin mora, sin prórroga, sin extensión)
-       * no tiene dinero que proteger. Las demás condiciones del bloque
-       * `if` de arriba ya cubren las cuotas con valor registrado.
-       *
-       * Antes solo se relajaba para `articuloCalendario`. Ahora aplica
-       * igual para EFECTIVO: si el vencimiento quedó mal importado y no
-       * hubo cobros reales, el admin debe poder mover o reemplazar la cuota.
-       */
-      (c.detalles === 0 &&
-        c.montoPagado <= 0 &&
-        c.montoInteresMora <= 0 &&
-        !c.extensionId &&
-        !c.fechaVencimientoProrroga &&
-        getBogotaDayKey(efectivo(c)) <= hoy)
+      protegidaPorFechaVencida
     )
       ultimaProtegida = i;
   });
@@ -272,7 +297,7 @@ export function proyectarCuotasRestantes(
   const fechaPiso = conservadas.reduce((piso, c) => {
     const dia = getBogotaDayKey(efectivo(c));
     return dia > piso ? dia : piso;
-  }, hoy);
+  }, opciones?.historiaAsumida ? '' : hoy);
   const ultimaOriginal = anteriores.at(-1);
   let ancla = propuesta.primeraFutura;
   if (!ancla && propuesta.cambiaFrecuencia && ultima) ancla = efectivo(ultima);
@@ -307,11 +332,39 @@ export function proyectarCuotasRestantes(
       montoCapital,
       montoInteres,
       montoPagado: 0,
-      estado: EstadoCuota.PENDIENTE,
+      estado: EstadoCuota.PENDIENTE as EstadoCuota,
     };
   };
   const futuras =
     cantidad === 0 ? [] : Array.from({ length: cantidad }, cuotaFutura);
+  /*
+   * El abonado supuesto de las cuotas liberadas (historia asumida) se
+   * reparte en cascada sobre las cuotas futuras, igual que un prepago:
+   * primero cubre la cuota más próxima y el excedente sigue a la
+   * siguiente. Si no cabe en el plan nuevo se rechaza para no perder
+   * dinero en silencio.
+   */
+  if (opciones?.historiaAsumida) {
+    let restantePagado = anteriores.reduce(
+      (s, c) => s + Math.max(0, centavos(c.montoPagado)),
+      0,
+    );
+    for (const futura of futuras) {
+      const aplicado = Math.min(restantePagado, centavos(futura.monto));
+      if (aplicado <= 0) break;
+      futura.montoPagado = aplicado / 100;
+      futura.estado =
+        aplicado >= centavos(futura.monto)
+          ? EstadoCuota.PAGADA
+          : EstadoCuota.PARCIAL;
+      restantePagado -= aplicado;
+    }
+    if (restantePagado > 0) {
+      throw new BadRequestException(
+        'El abonado de las cuotas que salen del plan excede la deuda del nuevo plan: ajuste el número de cuotas o el abonado.',
+      );
+    }
+  }
   let diaAnterior = fechaPiso;
   for (const cuota of futuras) {
     const dia = getBogotaDayKey(cuota.fechaVencimiento);

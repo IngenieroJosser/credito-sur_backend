@@ -483,7 +483,7 @@ async function cargarYValidarEdicion(
     );
   }
   validarReglasEstadoYArticulo(credito, cambios, articulo, corrigeLiquidado);
-  validarCombinacionDeCambios(cambios, correcciones, corrigeLiquidado);
+  validarCombinacionDeCambios(cambios, correcciones, corrigeLiquidado, !!credito.cargaHistoricaEn);
   const frecuencia = cambios.frecuenciaPago ?? credito.frecuenciaPago;
   const { inicial, editaPrecio, editaCapital, precioAnterior, precio, monto } =
     importesDeEdicion(credito, cambios, articulo);
@@ -560,6 +560,7 @@ function validarCombinacionDeCambios(
   cambios: EditarPlanAdministrativoDto,
   correcciones: CorreccionesEdicion,
   corrigeLiquidado: boolean,
+  esHistorica: boolean,
 ) {
   if (cambios.fechaPrimerCobro && cambios.fechaSiguienteCuota) {
     throw new BadRequestException(
@@ -577,7 +578,14 @@ function validarCombinacionDeCambios(
       'En un crédito liquidado corrija primero las cuotas afectadas.',
     );
   }
+  /*
+   * En créditos con carga histórica la corrección de cuotas es sobre un
+   * calendario importado: se permite combinarla con cambios de
+   * condiciones porque la proyección valida la conciliación del plan
+   * resultante igual que en cualquier otra edición.
+   */
   if (
+    !esHistorica &&
     correcciones.length &&
     (cambios.monto !== undefined ||
       cambios.precioPactado !== undefined ||
@@ -1038,11 +1046,13 @@ function construirPlanEditado(
         permitirLiquidar: correcciones.length > 0,
         articuloCalendario: articulo,
         articuloDeuda,
+        historiaAsumida: !!credito.cargaHistoricaEn,
       },
     );
   }
   if (
     plan.conservadas.length &&
+    !credito.cargaHistoricaEn &&
     (cambios.fechaInicio !== undefined || cambios.fechaPrimerCobro)
   ) {
     throw new BadRequestException(
