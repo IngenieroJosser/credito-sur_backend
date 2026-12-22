@@ -2379,10 +2379,12 @@ describe('LoansService accounting impact for approved loans', () => {
       const plan = await service.simularEdicion(credito.id, cambios);
 
       expect(plan).toMatchObject({
-        interesTotal: 243000,
-        totalFinal: 1143000,
-        cuotaProyectada: 190500,
-        plazoInteresMeses: 1.5,
+        // 6 cuotas semanales = 1,5 meses → la empresa cobra meses completos:
+        // 1 mes de interés (900.000 × 18% × 1).
+        interesTotal: 162000,
+        totalFinal: 1062000,
+        cuotaProyectada: 177000,
+        plazoInteresMeses: 1,
       });
       expect(plan.cuotas[0].fechaVencimiento.toISOString().slice(0, 10)).toBe(
         '2026-08-08',
@@ -2401,8 +2403,8 @@ describe('LoansService accounting impact for approved loans', () => {
         expect.objectContaining({
           where: { id: credito.id, version: 4, eliminadoEn: null },
           data: expect.objectContaining({
-            interesTotal: 243000,
-            saldoPendiente: 1143000,
+            interesTotal: 162000,
+            saldoPendiente: 1062000,
           }),
         }),
       );
@@ -2421,7 +2423,7 @@ describe('LoansService accounting impact for approved loans', () => {
       const antes = await service.getLoanById(credito.id);
       expect(antes).toMatchObject({
         plazoMeses: 2,
-        plazoInteresMeses: 1.5,
+        plazoInteresMeses: 1,
         interesTotal: 270000,
       });
 
@@ -2462,7 +2464,8 @@ describe('LoansService accounting impact for approved loans', () => {
       const guardado = prisma.prestamo.update.mock.calls[0][0].data;
       expect(guardado).toMatchObject({
         cantidadCuotas: 5,
-        interesTotal: 270000,
+        // 6→5 cuotas semanales = 1,25 meses → meses completos: 1 mes.
+        interesTotal: 180000,
       });
       prisma.prestamo.findFirst.mockResolvedValue({
         ...credito,
@@ -2472,8 +2475,10 @@ describe('LoansService accounting impact for approved loans', () => {
       await expect(
         service.simularEdicion(credito.id, { tasaInteres: 18, version: 5 }),
       ).resolves.toMatchObject({
-        plazoInteresMeses: 1.5,
-        interesTotal: 243000,
+        // El plazo pactado del crédito es 2 meses (guardado), no el derivado
+        // de las cuotas: cambiar la cantidad de cuotas no lo mueve.
+        plazoInteresMeses: 2,
+        interesTotal: 324000,
       });
     });
 

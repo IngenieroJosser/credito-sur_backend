@@ -76,7 +76,10 @@ import {
 } from '../utils/date-utils';
 
 function mesesDeInteresSimple(plazo: number): number {
-  return Math.max(1, plazo);
+  // Regla de la empresa: el interés simple se cobra por MESES COMPLETOS.
+  // 5 cuotas quincenales = 2,5 meses → se cobran 2 meses de interés.
+  // El piso nunca baja de 1 para que un plazo corto no anule el interés.
+  return Math.max(1, Math.floor(plazo));
 }
 
 function interesSimpleEnPesos(
@@ -1816,9 +1819,9 @@ export class LoansService implements OnModuleInit {
    *    vez sobre el capital, sin importar el plazo.
    *  - INTERES_SIMPLE: la tasa se aplica por cada mes de plazo.
    *
-   * El `plazoMeses` que entra puede ser fraccionario (45 cuotas diarias = 1,5
-   * meses) aunque la columna de la base sea entera. Ese valor fraccionario es el
-   * que debe usarse en el calculo; redondearlo antes cambia el interes cobrado.
+   * El `plazoMeses` que entra puede ser fraccionario (5 cuotas quincenales =
+   * 2,5 meses) aunque la columna de la base sea entera. El interés simple se
+   * cobra por MESES COMPLETOS (piso): la fracción final no genera interés.
    *
    * ── FRANCESA ────────────────────────────────────────────────────────────────
    * Sigue soportada por creditos viejos, pero el sistema ya no la ofrece.

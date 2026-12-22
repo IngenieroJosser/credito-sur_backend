@@ -2024,14 +2024,17 @@ describe('Las fórmulas del Excel dan lo mismo que el sistema', () => {
     cuotas: number,
     plazoMeses: number,
   ) => {
-    // =ROUND(monto*tasa*MAX(1,plazo)/100,0)
+    // =ROUND(monto*tasa*MAX(1,INT(plazo))/100,0)
+    //
+    // INT(plazo) trunca a meses completos: la empresa cobra el interés por
+    // meses enteros (5 quincenas = 2,5 meses → 2 meses de interés).
     //
     // El orden importa. Dividir la tasa primero da un residuo de coma flotante
     // distinto, y en 1 de cada 450 casos el redondeo cae para el otro lado.
     // Esta transcripción tenía la división adelante y por eso podía pasar
     // aunque la plantilla se hubiera separado del sistema.
     const interesTotal = Math.round(
-      (monto * tasa * Math.max(1, plazoMeses)) / 100,
+      (monto * tasa * Math.max(1, Math.floor(plazoMeses))) / 100,
     );
     // =monto+interés
     const totalPagar = monto + interesTotal;
@@ -2155,7 +2158,7 @@ describe('Las fórmulas del Excel dan lo mismo que el sistema', () => {
     // columna del plazo se deja abierta, para que mover una columna no haga
     // fallar una prueba que habla del orden de las operaciones.
     // INT trunca (no redondea): coherente con Math.trunc del sistema.
-    expect(interes).toMatch(/INT\(\$C7\*\$D7\*MAX\(1,\$[A-Z]+7\)\/100\)/);
+    expect(interes).toMatch(/INT\(\$C7\*\$D7\*MAX\(1,INT\(\$[A-Z]+7\)\)\/100\)/);
     // Amortización: la tasa se aplica una sola vez dividiendo primero, que es
     // como lo hace `calcularInteresPlano`.
     expect(interes).toContain('INT($C7*($D7/100))');
