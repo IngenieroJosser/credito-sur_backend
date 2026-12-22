@@ -1579,6 +1579,11 @@ export class LoansService implements OnModuleInit {
     return Math.max(1, Math.round(exacto)) === guardado ? exacto : guardado;
   }
 
+
+  private derivarPlazoMesesDesdeCuotas(cantidad: number, frecuencia: FrecuenciaPago): number {
+    const factor = CUOTAS_POR_MES_LOANS[String(frecuencia)] ?? 1;
+    return cantidad / factor;
+  }
   private plazoRegistradoParaEdicion(prestamo: Prestamo): number {
     const estimado = this.recuperarPlazoExacto(prestamo);
     if (prestamo.tipoAmortizacion !== TipoAmortizacion.INTERES_SIMPLE)
@@ -3034,8 +3039,15 @@ export class LoansService implements OnModuleInit {
       ? 0
       : (cambios.tasaInteres ?? Number(prestamo.tasaInteres));
     const cantidad = cambios.cantidadCuotas ?? prestamo.cantidadCuotas;
+    const frecuencia = (cambios.frecuenciaPago ?? prestamo.frecuenciaPago) as FrecuenciaPago;
+    const plazoExplicito = cambios.plazoMeses;
+    const plazoDerivado =
+      (cambios.cantidadCuotas !== undefined || cambios.frecuenciaPago !== undefined) &&
+      plazoExplicito === undefined
+        ? this.derivarPlazoMesesDesdeCuotas(cantidad, frecuencia)
+        : null;
     const plazo =
-      cambios.plazoMeses ?? this.plazoRegistradoParaEdicion(prestamo);
+      plazoExplicito ?? plazoDerivado ?? this.plazoRegistradoParaEdicion(prestamo);
     if (
       monto <= 0 ||
       !Number.isInteger(cantidad) ||
@@ -3058,7 +3070,7 @@ export class LoansService implements OnModuleInit {
       tasa,
       cantidad,
       plazo,
-      (cambios.frecuenciaPago ?? prestamo.frecuenciaPago) as FrecuenciaPago,
+      frecuencia,
       typeof cambios.fechaInicio === 'string'
         ? this.parseBogotaDayKey(cambios.fechaInicio)
         : (cambios.fechaInicio ?? prestamo.fechaInicio),

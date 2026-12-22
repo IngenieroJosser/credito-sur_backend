@@ -1791,10 +1791,19 @@ function datosActualizacionPrestamo(
         : undefined,
     tasaInteres: cambios.tasaInteres,
     tipoAmortizacion: cambios.tipoAmortizacion,
-    plazoMeses:
-      cambios.plazoMeses !== undefined
-        ? Math.max(1, Math.round(cambios.plazoMeses))
-        : undefined,
+    plazoMeses: (() => {
+      if (cambios.plazoMeses !== undefined)
+        return Math.max(1, Math.round(cambios.plazoMeses));
+      // Si cambian cuotas/frecuencia sin indicar plazo, se deriva para que
+      // el valor guardado quede a la par del plan (no quede el plazo viejo).
+      if (cambios.cantidadCuotas !== undefined || cambios.frecuenciaPago !== undefined) {
+        const n = correcciones.length || plan.soloProducto ? nuevas.length : calculado.cantidad;
+        const factor: Record<string, number> = { DIARIO: 30, SEMANAL: 4, QUINCENAL: 2, MENSUAL: 1 };
+        const porMes = factor[String(frecuencia)] ?? 1;
+        return Math.max(1, Math.round(n / porMes));
+      }
+      return undefined;
+    })(),
     cantidadCuotas:
       correcciones.length || plan.soloProducto
         ? nuevas.length
