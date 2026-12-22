@@ -553,6 +553,19 @@ export class LoansService implements OnModuleInit {
   }
 
   async onModuleInit() {
+    // Corrección de cuotas administrativas duplicadas en créditos conocidos.
+    // Se pide con AUTOFIX_CUOTAS_DUPLICADAS=1 (+ AUTOFIX_CUOTAS_IDS). Es
+    // idempotente por estado: una vez corregido, el crédito tiene
+    // cantidadCuotas cuotas y la revisión lo omite en cada arranque.
+    if (process.env.AUTOFIX_CUOTAS_DUPLICADAS === '1') {
+      this.logger.log('[AUTO-FIX] Verificando cuotas administrativas duplicadas...');
+      try {
+        await this.corregirCuotasDuplicadasAdministrativas();
+      } catch (error) {
+        this.logger.error(`[AUTO-FIX] Error en corrección de cuotas duplicadas: ${error}`);
+      }
+    }
+
     // Esta rutina reescribe el interés y el saldo de créditos vivos sin que
     // nadie la invoque. Es una reparación de datos viejos, no algo que deba
     // pasar en cada arranque, así que va apagada salvo que se pida.
@@ -580,6 +593,139 @@ export class LoansService implements OnModuleInit {
         `❌ [AUTO-FIX] Error durante la corrección automática: ${error}`,
       );
     }
+  }
+
+  /**
+   * Corrige créditos donde se crearon cuotas extra con `cuotaAdicional`
+   * en el mismo día que el crédito, generando un plan más largo del pactado.
+   *
+   * Patrón a corregir (caso Carmen Bejarano / BATERIA NIA 12 PZS):
+   * - Crédito de 8 cuotas que tiene 8+ cuotas porque los pagos iniciales
+   *   se aplicaron con `cuotaAdicional=true` creando cuotas extra.
+   * - Las cuotas extra se crearon el mismo día del crédito con estado PAGADA.
+   * - La solución: eliminar las cuotas extra y recalcular el saldo/estado.
+   *
+   * Se controla con la variable AUTOFIX_CUOTAS_IDS=numeroPrestamo1,numeroPrestamo2
+   * para aplicar solo a créditos conocidos. Sin esa variable no hace nada.
+   * Idempotente: un crédito ya corregido (cuotas = cantidadCuotas) se omite.
+   */
+  private async corregirCuotasDuplicadasAdministrativas() {
+    const idsEnv = (process.env.AUTOFIX_CUOTAS_IDS || '').trim();
+    if (!idsEnv) {
+      this.logger.log('[AUTO-FIX] AUTOFIX_CUOTAS_IDS no definido: no hay créditos a corregir.');
+      return;
+    }
+    const numerosPrestamo = idsEnv.split(',').map((s) => s.trim()).filter(Boolean);
+    let corregidos = 0;
+
+    for (const numeroPrestamo of numerosPrestamo) {
+      try {
+        const prestamo = await this.prisma.prestamo.findFirst({
+          where: { numeroPrestamo, eliminadoEn: null },
+          include: {
+            cuotas: {
+              orderBy: { numeroCuota: 'asc' },
+              include: { _count: { select: { detallesPago: true } } },
+            },
+          },
+        });
+        if (!prestamo) {
+          this.logger.warn(`[AUTO-FIX] Crédito ${numeroPrestamo} no encontrado.`);
+          continue;
+        }
+
+        const totalEsperado = prestamo.cantidadCuotas;
+        const totalActual = prestamo.cuotas.length;
+        if (totalActual <= totalEsperado) {
+          this.logger.log(`[AUTO-FIX] ${numeroPrestamo}: OK (${totalActual} cuotas, esperadas ${totalEsperado}).`);
+          continue;
+        }
+
+        /*
+         * Cuotas candidatas a eliminar: las que están por encima del número
+         * esperado (numeroCuota > cantidadCuotas) Y no tienen pagos de caja real.
+         * Se mantienen las que tengan DetallePago con Transaccion de caja.
+         */
+        const cuotasExtra = prestamo.cuotas.filter(
+          (c) => c.numeroCuota > totalEsperado,
+        );
+
+        /*
+         * Solo se borran cuotas extra completamente limpias: sin DetallePago
+         * (el borrado chocaría con la FK y, peor, perdería el rastro del
+         * dinero) y sin AjusteCuota que las mencione. Si tienen cualquier
+         * registro de dinero habiendo entrado por "cuota adicional", el plan
+         * se reconstruye desde la edición administrativa —ahí el abonado se
+         * reparte en cascada— y esta rutina lo omite con aviso.
+         */
+        const idsExtra = cuotasExtra.map((c) => c.id);
+        const extrasConDetalle = cuotasExtra.filter((c) => c._count.detallesPago > 0);
+        const ajustesSobreExtras = idsExtra.length > 0
+          ? await this.prisma.ajusteCuota.count({
+              where: {
+                OR: [
+                  { cuotaOrigenId: { in: idsExtra } },
+                  { cuotaDestinoId: { in: idsExtra } },
+                ],
+              },
+            })
+          : 0;
+
+        if (extrasConDetalle.length > 0 || ajustesSobreExtras > 0) {
+          this.logger.warn(
+            `[AUTO-FIX] ${numeroPrestamo}: las cuotas extra tienen pagos o ajustes registrados. ` +
+              `Se omite: reconstruya el plan desde la edición administrativa del crédito.`,
+          );
+          continue;
+        }
+
+        /*
+         * Recalcular saldo: las cuotas extra pueden tener montoPagado registrado
+         * (correcciones administrativas). Ese dinero se suma al saldo pendiente
+         * del crédito SOLO si ya está reflejado en capitalPagado/totalPagado.
+         * Como los ajustes administrativos actualizan esos campos, el saldo
+         * actual ya es correcto y solo hay que borrar las cuotas extra.
+         */
+        await this.prisma.$transaction(async (tx) => {
+          await tx.cuota.deleteMany({
+            where: { id: { in: cuotasExtra.map((c) => c.id) } },
+          });
+          // Renumerar las cuotas si quedaron huecos (no aplica aquí, las extra
+          // estaban al final).
+          // Recalcular fechaFin y cantidadCuotas reales.
+          const cuotasRestantes = prestamo.cuotas
+            .filter((c) => c.numeroCuota <= totalEsperado)
+            .sort((a, b) => a.numeroCuota - b.numeroCuota);
+          const ultimaFecha = cuotasRestantes.at(-1)?.fechaVencimiento;
+          await tx.prestamo.update({
+            where: { id: prestamo.id },
+            data: {
+              cantidadCuotas: totalEsperado,
+              ...(ultimaFecha ? { fechaFin: ultimaFecha } : {}),
+              estadoSincronizacion: 'PENDIENTE',
+            },
+          });
+          await tx.registroAuditoria.create({
+            data: {
+              accion: 'AJUSTE_SISTEMA',
+              entidad: 'Prestamo',
+              entidadId: prestamo.id,
+              valoresAnteriores: { cantidadCuotas: totalActual, cuotasExtra: cuotasExtra.map((c) => c.id) } as any,
+              valoresNuevos: { cantidadCuotas: totalEsperado } as any,
+              cambios: { motivo: 'Cuotas extra creadas por pago administrativo eliminadas al arranque', numeroPrestamo } as any,
+            },
+          });
+        });
+
+        this.logger.log(
+          `[AUTO-FIX] ${numeroPrestamo}: eliminadas ${cuotasExtra.length} cuotas extra (${totalActual} → ${totalEsperado}).`,
+        );
+        corregidos++;
+      } catch (error) {
+        this.logger.error(`[AUTO-FIX] Error corrigiendo ${numeroPrestamo}: ${error}`);
+      }
+    }
+    this.logger.log(`[AUTO-FIX] Cuotas duplicadas: ${corregidos} crédito(s) corregido(s).`);
   }
 
   /**
