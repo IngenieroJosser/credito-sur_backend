@@ -1106,7 +1106,8 @@ export async function generarPlantillaClientesCreditos(
   formulaEnColumna(wsDinero, DIN.cliente, formulaCliente(DIN.cc));
 
   // El sistema no pide el plazo: lo deriva de las cuotas y la frecuencia, y
-  // admite fracciones (45 cuotas diarias = 1,5 meses).
+  // admite fracciones (5 cuotas quincenales = 2,5 meses). El interés simple se
+  // cobra por MESES COMPLETOS: el entero se aplica en la fórmula de abajo.
   formulaEnColumna(
     wsDinero,
     DIN.plazoMesesAuto,
@@ -1126,7 +1127,9 @@ export async function generarPlantillaClientesCreditos(
       // Se multiplica todo y se divide al final, en ese orden: dividir la tasa
       // primero deja un residuo de coma flotante que, al truncar, podría caer
       // para el otro lado y dar un peso de diferencia contra lo que se guarda.
-      `INT(${ref(DIN.monto)}*${ref(DIN.tasaInteres)}*MAX(1,${ref(DIN.plazoMesesAuto)})/100))))`,
+      // INT(plazo) trunca a meses completos (regla del negocio: 2,5 meses
+      // cobran 2); MAX(1,·) evita que un plazo corto anule el interés.
+      `INT(${ref(DIN.monto)}*${ref(DIN.tasaInteres)}*MAX(1,INT(${ref(DIN.plazoMesesAuto)}))/100))))`,
   );
 
   formulaEnColumna(

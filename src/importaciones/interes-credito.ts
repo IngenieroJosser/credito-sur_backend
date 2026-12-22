@@ -17,9 +17,9 @@ import { textoComparable } from '../common/texto.util';
  *
  * ── El plazo en meses ────────────────────────────────────────────────────────
  * El modal no pide el plazo: lo deriva de la cantidad de cuotas y la frecuencia,
- * y puede quedar fraccionario (45 cuotas diarias = 1,5 meses). Ese valor
- * fraccionario es el que entra al cálculo de interés simple, aunque en la base
- * se guarde redondeado, porque la columna `plazoMeses` es entera.
+ * y puede quedar fraccionario (5 cuotas quincenales = 2,5 meses). El interés
+ * simple se cobra por MESES COMPLETOS (piso), y en la base el plazo se guarda
+ * redondeado porque la columna `plazoMeses` es entera.
  */
 
 export type TipoAmortizacionImportacion = 'INTERES_SIMPLE' | 'INTERES_PLANO';
@@ -143,9 +143,10 @@ export function calcularInteresTotal(
     return Math.trunc((monto * tasaCent) / 10000);
   }
 
-  // Interés simple: la tasa se aplica por cada mes de plazo. Se trunca igual y
-  // con la misma base entera para no arrastrar el error de coma flotante.
-  const mesesInteres = Math.max(1, plazoMeses);
+  // Interés simple: la tasa se aplica por cada mes COMPLETO de plazo (piso),
+  // igual que `mesesDeInteresSimple` del servicio de préstamos. Se trunca con
+  // la misma base entera para no arrastrar el error de coma flotante.
+  const mesesInteres = Math.max(1, Math.floor(plazoMeses));
   const tasaCent = Math.round(tasaInteres * 100);
   return Math.trunc((monto * tasaCent * mesesInteres) / 10000);
 }
