@@ -53,13 +53,17 @@ const ESTADO_POR_CUOTA: Record<PlanCuota['estado'], EstadoCuota> = {
   PAGADA: EstadoCuota.PAGADA,
 };
 
-/** Campos que la reconstrucción no admite: el dinero del crédito no se toca. */
+/**
+ * Campos que la reconstrucción no admite: el dinero del crédito no se toca.
+ * `tasaInteres` sí se admite en EFECTIVO: la reconstrucción recalcula el
+ * plan completo con la tasa nueva y el abonado se redistribuye en cascada;
+ * el delta de interés ya entra en `saldoEsperado`.
+ */
 const CAMPOS_PROHIBIDOS: (keyof EditarPlanAdministrativoDto)[] = [
   'monto',
   'cuotaInicial',
   'precioPactado',
   'productoId',
-  'tasaInteres',
   'tipoAmortizacion',
   'fechaInicio',
   'fechaSiguienteCuota',
@@ -93,8 +97,8 @@ function validarCamposDeReconstruccion(
   );
   if (prohibidos.length) {
     throw new BadRequestException(
-      'La reconstrucción del plan solo cambia el número de cuotas, la frecuencia, el plazo y el primer vencimiento ' +
-        '(o retirar la cuota inicial a 0 en artículos). Capital, precio, tasa y método se ajustan con la edición normal.',
+      'La reconstrucción del plan solo cambia el número de cuotas, la frecuencia, el plazo, el primer vencimiento y la tasa de interés ' +
+        '(o retirar la cuota inicial a 0 en artículos). Capital, precio y método se ajustan con la edición normal.',
     );
   }
   if (cambios.cantidadCuotas === undefined) {
@@ -206,6 +210,8 @@ function construirInstantaneasReconstruccion(
   plazoNuevo: number,
   montoNuevo: number,
   inicialNueva: number,
+  tasaNueva: number,
+  interesNuevo: number,
 ): { antes: InstantaneaPlan; despues: InstantaneaPlan } {
   const precio =
     credito.precioVentaArticulo === null
@@ -222,6 +228,7 @@ function construirInstantaneasReconstruccion(
     costoArticulo:
       credito.costoArticulo === null ? null : Number(credito.costoArticulo),
   };
+  const despuesBase = { ...base, tasa: tasaNueva, interes: interesNuevo };
   const antes: InstantaneaPlan = {
     ...base,
     monto: Number(credito.monto),
@@ -244,7 +251,7 @@ function construirInstantaneasReconstruccion(
     ),
   };
   const despues: InstantaneaPlan = {
-    ...base,
+    ...despuesBase,
     monto: montoNuevo,
     inicial: inicialNueva,
     precio:
@@ -441,6 +448,10 @@ export async function reconstruirPlanHistorico(
     cambios.plazoMeses ?? derivarPlazoMeses(planCuotas.length, frecuencia),
   );
 
+  const tasaNueva =
+    credito.tipoPrestamo === 'ARTICULO'
+      ? 0
+      : (cambios.tasaInteres ?? Number(credito.tasaInteres));
   const { antes, despues } = construirInstantaneasReconstruccion(
     credito,
     planCuotas,
@@ -450,6 +461,8 @@ export async function reconstruirPlanHistorico(
     plazoNuevo,
     montoNuevo,
     inicialNueva,
+    tasaNueva,
+    interesNuevo,
   );
   const huella = huellaSnapshot({
     id,
@@ -561,6 +574,11 @@ export async function reconstruirPlanHistorico(
       cantidadCuotas: planCuotas.length,
       frecuenciaPago: frecuencia,
       plazoMeses: plazoNuevo,
+      ...(credito.tipoPrestamo !== 'ARTICULO' &&
+      cambios.tasaInteres !== undefined &&
+      cambios.tasaInteres !== Number(credito.tasaInteres)
+        ? { tasaInteres: cambios.tasaInteres }
+        : {}),
       fechaPrimerCobro: planCuotas[0]?.fechaVencimiento,
       fechaFin: planCuotas.at(-1)?.fechaVencimiento ?? credito.fechaFin,
       saldoPendiente: saldoFinal,

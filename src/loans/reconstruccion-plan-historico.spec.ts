@@ -551,7 +551,82 @@ const calcularEfectivo = () => ({
   })),
 });
 
+// Mismo crédito pero con la tasa rebajada a 5%: el interés total baja a
+// $50.000 y cada cuota nueva queda en $525.000 ($500.000 capital + $25.000).
+const calcularEfectivoTasa5 = () => ({
+  monto: 1_000_000,
+  interesTotal: 50_000,
+  cantidad: 2,
+  plazoInteresMeses: 10,
+  cuotas: [1, 2].map((numeroCuota) => ({
+    numeroCuota,
+    fechaVencimiento: dia(`2026-0${numeroCuota + 1}-15`),
+    monto: 525_000,
+    montoCapital: 500_000,
+    montoInteres: 25_000,
+    estado: 'PENDIENTE' as const,
+    montoPagado: 0,
+  })),
+});
+
 describe('reconstruirPlanHistorico — lógica financiera', () => {
+  it('EFECTIVO: admite cambiar la tasa; el interés y el saldo se recalculan', async () => {
+    const { prisma, tx } = prismaDePrueba(creditoEfectivo);
+    const cambiosTasa = {
+      version: 5,
+      cantidadCuotas: 2,
+      reconstruirPlan: true,
+      tasaInteres: 5,
+    };
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-ef',
+      cambiosTasa,
+      admin,
+      calcularEfectivoTasa5,
+    );
+    // Abonado $600.000: cuota 1 completa ($525.000) + $75.000 de la cuota 2.
+    expect(sim.cuotas[0]).toEqual(
+      expect.objectContaining({ montoPagado: 525_000 }),
+    );
+    expect(sim.cuotas[1]).toEqual(
+      expect.objectContaining({ montoPagado: 75_000 }),
+    );
+    // saldoEsperado = 500.000 + (50.000 - 100.000) = 450.000.
+    expect(sim.saldoPendiente).toBe(450_000);
+    expect(sim.interesTotal).toBe(50_000);
+
+    await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-ef',
+      cambiosTasa,
+      admin,
+      calcularEfectivoTasa5,
+      {
+        confirmar: {
+          ...cambiosTasa,
+          huella: sim.huella,
+          motivo: 'Tasa pactada corregida en el histórico.',
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger: undefined,
+        generarNumero: undefined,
+      },
+    );
+
+    expect(tx.prestamo.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          tasaInteres: 5,
+          interesTotal: 50_000,
+          saldoPendiente: 450_000,
+          totalPagado: 600_000,
+        }),
+      }),
+    );
+  });
+
   it('EFECTIVO con interés: la cascada paga interés antes que capital y mueve los acumulados', async () => {
     const { prisma, tx } = prismaDePrueba(creditoEfectivo);
     const sim = await editarPlanAdministrativo(
