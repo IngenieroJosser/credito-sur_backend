@@ -4014,10 +4014,41 @@ export class LoansService implements OnModuleInit {
     // una cuota con Pago real detrás se corrige en /payments/:id/fecha,
     // salvo en históricos donde el abono importado no tiene Pago.
     if (nuevaFechaAbono) {
+      /*
+       * `esHistorica` cubre el caso de cartera previa (cargaHistoricaEn).
+       * El segundo caso: cuotas con DetallePago provenientes de correcciones
+       * administrativas que no movieron caja (sin Transaccion de INGRESO/EGRESO
+       * detrás). En esos casos el "pago" es una corrección contable, no un
+       * cobro físico, y la fecha del abono se puede asignar aquí.
+       */
+      let esSoloAdministrativo = false;
+      if (!Boolean(prestamo.cargaHistoricaEn) && cuota._count.detallesPago > 0) {
+        /*
+         * Buscar si algún pago que abonó esta cuota tiene una Transaccion de
+         * caja detrás. La relación es inversa: Transaccion.referenciaId = Pago.id
+         * con tipoReferencia = 'PAGO'. Si ningún pago tiene transaccion de caja
+         * → son correcciones administrativas, no cobros físicos → la fecha se
+         * puede asignar desde aquí.
+         */
+        const pagosDeEstaCuota = await tx.detallePago.findMany({
+          where: { cuotaId },
+          select: { pago: { select: { numeroPago: true } } },
+        });
+        const numeroPagos = pagosDeEstaCuota.map((d) => d.pago.numeroPago);
+        const trxCount = numeroPagos.length > 0
+          ? await tx.transaccion.count({
+              where: {
+                referenciaId: { in: numeroPagos },
+                tipoReferencia: 'PAGO',
+              },
+            })
+          : 0;
+        esSoloAdministrativo = trxCount === 0;
+      }
       this.validarCorreccionFechaAbono(
         cuota,
         nuevaFechaAbono,
-        Boolean(prestamo.cargaHistoricaEn),
+        Boolean(prestamo.cargaHistoricaEn) || esSoloAdministrativo,
       );
     }
 

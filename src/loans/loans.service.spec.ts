@@ -4210,7 +4210,23 @@ describe('Corrección administrativa de la fecha de una cuota', () => {
             ...data,
           })),
       },
-      detallePago: { count: jest.fn().mockResolvedValue(0) },
+      detallePago: {
+        count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockResolvedValue(
+          (prestamoExtra as Record<string, unknown>)?.cargaHistoricaEn
+            ? []
+            : (cuotas[0] as { _count?: { detallesPago?: number } })?._count?.detallesPago ?? 0 > 0
+              ? [{ pago: { numeroPago: 'T-123' } }]
+              : [],
+        ),
+      },
+      transaccion: {
+        count: jest.fn().mockImplementation(({ where }: { where?: { referenciaId?: { in?: string[] } } }) => {
+          const ids = where?.referenciaId?.in ?? [];
+          return Promise.resolve(ids.includes('T-123') ? 1 : 0);
+        }),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
     };
     const prisma = {
       $transaction: jest.fn().mockImplementation((cb) => cb(tx)),

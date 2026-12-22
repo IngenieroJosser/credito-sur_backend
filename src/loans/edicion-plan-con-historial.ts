@@ -134,7 +134,14 @@ export function proyectarCuotasRestantes(
       c.fechaVencimientoProrroga ||
       c.estado !== EstadoCuota.PENDIENTE ||
       opciones?.idsProtegidos?.has(c.id) ||
-      getBogotaDayKey(efectivo(c)) <= hoy
+      /*
+       * En artículos con calendario histórico (articuloCalendario), la fecha
+       * pasada NO es motivo de protección cuando la cuota no tiene ningún
+       * pago real: su vencimiento puede estar mal importado y el admin tiene
+       * que poder reemplazar el plan completo. Las demás condiciones (pagos,
+       * mora, prórroga) siguen protegiendo lo que ya tiene dinero encima.
+       */
+      (!(opciones?.articuloCalendario) && getBogotaDayKey(efectivo(c)) <= hoy)
     )
       ultimaProtegida = i;
   });
