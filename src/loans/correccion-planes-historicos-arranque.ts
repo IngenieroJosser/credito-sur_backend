@@ -4,6 +4,7 @@ import { UsuarioAutenticado } from '../common/types';
 import { formatCurrency } from '../utils/date-utils';
 import { corregirArticuloHistorico } from './correccion-articulo-historico';
 import { reconstruirPlanArticuloHistorico } from './reconstruccion-plan-articulo';
+import { materializarCuotasPlanAgotado } from '../payments/materializar-cuotas-plan-agotado';
 import {
   ConfirmarCorreccionArticuloHistoricoDto,
   SimularCorreccionArticuloHistoricoDto,
@@ -92,18 +93,40 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
 
   private async ejecutar(): Promise<void> {
     const actor = await actorSistemaArranque(this.prisma);
-    if (!actor) {
-      this.logger.warn('Sin administrador activo: se omiten las correcciones de planes históricos.');
-      return;
-    }
-    for (const correccion of CORRECCIONES) {
-      try {
-        await this.corregirUno(correccion, actor);
-      } catch (error) {
-        this.logger.error(
-          `Corrección del plan de ${correccion.nombre} falló: ${error instanceof Error ? error.message : error}`,
-        );
+    if (actor) {
+      for (const correccion of CORRECCIONES) {
+        try {
+          await this.corregirUno(correccion, actor);
+        } catch (error) {
+          this.logger.error(
+            `Corrección del plan de ${correccion.nombre} falló: ${error instanceof Error ? error.message : error}`,
+          );
+        }
       }
+    } else {
+      this.logger.warn('Sin administrador activo: se omiten las correcciones de planes históricos.');
+    }
+
+    /*
+     * Materialización de cuotas por saldo descubierto, además del Paso 0 de
+     * la mora diaria: este script corre en TODO arranque (no depende de
+     * NODE_ENV como el proceso de mora), así que un crédito cuyo plan no
+     * cubre la deuda aparece en la ruta desde el próximo deploy, sin
+     * esperar a las 6 a. m. Va DESPUÉS de las correcciones para que un plan
+     * recién reconstruido que aún deje saldo descubierto se cubra en el
+     * mismo arranque. Idempotente: si el plan ya cubre el saldo no crea
+     * nada. El resultado se registra siempre en el log para poder verificar
+     * en Render si encontró candidatos.
+     */
+    try {
+      const mat = await materializarCuotasPlanAgotado(this.prisma);
+      this.logger.log(
+        `[MATERIALIZAR-CUOTAS] Arranque: ${mat.cuotasCreadas} cuotas nuevas en ${mat.creditos} créditos.`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Materialización de cuotas al arranque falló: ${error instanceof Error ? error.message : error}`,
+      );
     }
   }
 
