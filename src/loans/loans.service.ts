@@ -5178,6 +5178,20 @@ export class LoansService implements OnModuleInit {
         );
       }
 
+      // Registro retroactivo (crédito real de una fecha pasada que se está
+      // digitando ahora porque el sistema no estaba listo): se trata como
+      // cartera previa para NO mover caja ni descontar stock ni afectar
+      // saldos. El dinero ya se movió en su momento.
+      // Registro retroactivo (crédito real de una fecha pasada que se está
+      // digitando ahora porque el sistema no estaba listo): se trata como
+      // cartera previa para NO mover caja ni descontar stock. El dinero ya se
+      // movió en su momento; registrar hoy con fecha pasada no debe afectar
+      // saldos ni métricas actuales.
+      const esRegistroRetroactivo = fechaInicioKey < hoyCreacionKey;
+      if (esRegistroRetroactivo) {
+        data.esCarteraPrevia = true;
+      }
+
       if (data.esCarteraPrevia) {
         if (!this.puedeCrearCreditoConFechaAntigua(creador.rol)) {
           throw new BadRequestException(
