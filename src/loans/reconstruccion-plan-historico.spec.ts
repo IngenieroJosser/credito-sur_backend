@@ -399,7 +399,7 @@ describe('reconstruirPlanHistorico', () => {
     expect(simAjuste.huella).toBeTruthy();
   });
 
-  it('rechaza cambios financieros y exige el número de cuotas', async () => {
+  it('rechaza cambios financieros en artículos y exige el número de cuotas', async () => {
     const { prisma } = prismaDePrueba();
     await expect(
       editarPlanAdministrativo(
@@ -569,6 +569,26 @@ const calcularEfectivoTasa5 = () => ({
   })),
 });
 
+// Capital corregido a $1.200.000 con la misma tasa (10%): interés $120.000 y
+// cada cuota nueva en $660.000 ($600.000 capital + $60.000 interés).
+const calcularEfectivoCapital = jest.fn(
+  (_credito: unknown, _propuesta: { monto?: number }) => ({
+    monto: 1_200_000,
+    interesTotal: 120_000,
+    cantidad: 2,
+    plazoInteresMeses: 10,
+    cuotas: [1, 2].map((numeroCuota) => ({
+      numeroCuota,
+      fechaVencimiento: dia(`2026-0${numeroCuota + 1}-15`),
+      monto: 660_000,
+      montoCapital: 600_000,
+      montoInteres: 60_000,
+      estado: 'PENDIENTE' as const,
+      montoPagado: 0,
+    })),
+  }),
+);
+
 describe('reconstruirPlanHistorico — lógica financiera', () => {
   it('EFECTIVO: admite cambiar la tasa; el interés y el saldo se recalculan', async () => {
     const { prisma, tx } = prismaDePrueba(creditoEfectivo);
@@ -622,6 +642,61 @@ describe('reconstruirPlanHistorico — lógica financiera', () => {
           interesTotal: 50_000,
           saldoPendiente: 450_000,
           totalPagado: 600_000,
+        }),
+      }),
+    );
+  });
+
+  it('EFECTIVO histórico: admite fijar el capital importado y concilia el saldo', async () => {
+    const { prisma, tx } = prismaDePrueba(creditoEfectivo);
+    const cambiosCapital = {
+      version: 5,
+      cantidadCuotas: 2,
+      reconstruirPlan: true,
+      monto: 1_200_000,
+    };
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-ef',
+      cambiosCapital,
+      admin,
+      calcularEfectivoCapital,
+    );
+    // El capital real llega al motor de cálculo (no se ignora el `monto`).
+    expect(calcularEfectivoCapital).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ monto: 1_200_000 }),
+    );
+    // saldoEsperado = 500.000 + (1.200.000 − 1.000.000) + (120.000 − 100.000)
+    // = 720.000; concilia con el plan reconstruido (1.320.000 − 600.000).
+    expect(sim.saldoPendiente).toBe(720_000);
+    expect(sim.interesTotal).toBe(120_000);
+
+    await editarPlanAdministrativo(
+      prisma,
+      'prestamo-hist-ef',
+      cambiosCapital,
+      admin,
+      calcularEfectivoCapital,
+      {
+        confirmar: {
+          ...cambiosCapital,
+          huella: sim.huella,
+          motivo: 'El capital importado no coincide con la tarjeta física.',
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger: undefined,
+        generarNumero: undefined,
+      },
+    );
+
+    expect(tx.prestamo.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          monto: 1_200_000,
+          interesTotal: 120_000,
+          saldoPendiente: 720_000,
         }),
       }),
     );
