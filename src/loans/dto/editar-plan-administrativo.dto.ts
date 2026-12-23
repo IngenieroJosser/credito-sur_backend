@@ -102,11 +102,6 @@ export class EditarPlanAdministrativoDto extends PickType(UpdateLoanDto, [
   @IsOptional()
   @IsBoolean()
   reconstruirPlan?: boolean;
-
-  /** Obligatorio cuando la corrección genera excedente a favor del cliente. */
-  @IsOptional()
-  @IsIn(['VENCIDAS', 'CAPITAL', 'SALDO_FAVOR', 'DEVOLUCION'])
-  tratamientoExcedente?: 'VENCIDAS' | 'CAPITAL' | 'SALDO_FAVOR' | 'DEVOLUCION';
 }
 
 export class ConfirmarPlanAdministrativoDto extends EditarPlanAdministrativoDto {

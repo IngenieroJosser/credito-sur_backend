@@ -205,7 +205,6 @@ const CLAVES_PROHIBIDAS = [
   'plazoMeses',
   'productoId',
   'correccionesCuotas',
-  'tratamientoExcedente',
   'fechaSiguienteCuota',
 ] as const;
 

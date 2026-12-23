@@ -68,7 +68,6 @@ const CAMPOS_PROHIBIDOS: (keyof EditarPlanAdministrativoDto)[] = [
   'fechaInicio',
   'fechaSiguienteCuota',
   'correccionesCuotas',
-  'tratamientoExcedente',
 ];
 
 interface ContextoReconstruccion {
@@ -490,7 +489,6 @@ export async function reconstruirPlanHistorico(
   const resultado: ResultadoEdicionPlan = {
     huella,
     interesTotal: interesNuevo,
-    devolucion: null,
     totalFinal:
       montoNuevo +
       interesNuevo -
@@ -508,10 +506,7 @@ export async function reconstruirPlanHistorico(
     correccionesCuotas: [],
     excedente: {
       total: 0,
-      tratamiento: null,
-      aplicaciones: [],
       remanentes: [],
-      interesCondonadoAdicional: 0,
       saldoAFavor: 0,
     },
   };
