@@ -154,14 +154,21 @@ export async function conciliarRecibosHistoricos(
   if (
     ajustes.some(
       (a) =>
-        !['SALDO_FAVOR', RECIBO_HISTORICO].includes(a.tratamiento) ||
+        !['SALDO_FAVOR', 'CAPITAL', RECIBO_HISTORICO].includes(a.tratamiento) ||
+        (a.tratamiento === 'CAPITAL' && (a.journalEntryId || !a.cuotaOrigenId || !a.cuotaDestinoId)) ||
         a.pagoOrigenId ||
         a.transaccionId ||
         Number(a.montoInteres) ||
         Number(a.montoInteresMora),
     )
   )
-    return noAdmiteConciliacion();
+    throw new ConflictException('Existen ajustes históricos con efectos contables o pagos asociados. No se puede redistribuir estos recibos sin conciliarlos.');
+  const sinOrigen = ajustes.some(a=>!a.cuotaOrigenId);
+  if (sinOrigen && credito.cuotas.some(q=>
+    (Number(q.montoPagado)>0 || ajustes.some(a=>a.cuotaOrigenId===q.id || a.cuotaDestinoId===q.id)) &&
+    porId.get(q.id)?.montoPagado===undefined)) {
+    throw new BadRequestException('Existen excedentes antiguos sin cuota de origen. Incluya en el lote todos los recibos de las cuotas abonadas o relacionadas con esos ajustes para poder conciliarlos.');
+  }
   const filas = credito.cuotas.map((q) => {
     const aplicado = Number(q.montoPagado);
     const enviado = ajustes
@@ -197,6 +204,7 @@ export async function conciliarRecibosHistoricos(
     );
     if (
       (hayExceso && posteriorSinRevisar) ||
+      sinOrigen ||
       ajustes.some((a) => a.tratamiento === RECIBO_HISTORICO) ||
       (ajustes.length > 0 && Number(credito.totalPagado) !== cobertura)
     ) {
@@ -221,6 +229,7 @@ export async function conciliarRecibosHistoricos(
       id: { in: [...new Set(viejosContables.map((a) => a.journalEntryId!))] },
     },
     include: { lines: true },
+    orderBy: { id: 'asc' },
   });
   // Solo se revierte el asiento identificado por el ajuste, nunca otros
   // movimientos del crédito. Los asientos de caja no se admiten aquí.

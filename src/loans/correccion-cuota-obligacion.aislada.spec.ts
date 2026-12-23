@@ -800,13 +800,13 @@ describeConBaseAislada(
       }
     });
 
-    it.each([false, true])('concilia los seis recibos sin duplicar la cobertura importada (corrección previa: %s)', async (duplicado) => {
+    it.each([false, true, 'legacy'] as const)('concilia los seis recibos sin duplicar la cobertura importada (corrección previa: %s)', async (duplicado) => {
       const aplicado = [220000, 220000, 220000, 220000, 220000, 220000, 220000, 47000, 0, 0];
       const recibos = [220000, 220000, 267000, 400000, 260000, 220000, 0, 0, 0, 0];
       const m = await montarCredito({ tipo: 'ARTICULO', historico: true,
         cuotas: aplicado.map(pagado => ({ capital: 220000, interes: 0, pagado })) });
       try {
-        if (duplicado) {
+        if (duplicado === true) {
           await prisma.prestamo.update({ where: { id: m.credito.id }, data: { totalPagado: 1854000 } });
           const asiento = await ledger().registrarExcedenteCuota({ prestamoId:m.credito.id, capital:267000, interes:0, mora:0, createdBy:m.usuario.id });
           if (!asiento) throw new Error('No se registró el excedente de prueba.');
@@ -814,11 +814,19 @@ describeConBaseAislada(
             prestamoId:m.credito.id, cuotaOrigenId:m.credito.cuotas[i].id, monto:recibos[i]-aplicado[i],
             montoCapital:recibos[i]-aplicado[i], tratamiento:'SALDO_FAVOR', creadoPorId:m.usuario.id, journalEntryId:asiento.id,
           })) });
+        } else if (duplicado === 'legacy') {
+          await prisma.prestamo.update({where:{id:m.credito.id},data:{totalPagado:1854000}});
+          await prisma.ajusteCuota.createMany({data:[
+            {prestamoId:m.credito.id,monto:267000,montoCapital:267000,tratamiento:'SALDO_FAVOR',creadoPorId:m.usuario.id},
+            {prestamoId:m.credito.id,cuotaOrigenId:m.credito.cuotas[2].id,cuotaDestinoId:m.credito.cuotas[6].id,
+              monto:47000,montoCapital:47000,tratamiento:'CAPITAL',creadoPorId:m.usuario.id},
+          ]});
         }
         const correcciones = m.credito.cuotas.slice(0,8).map((q,i)=>({
           cuotaId:q.id,montoCapital:220000,montoInteres:0,montoPagado:recibos[i],
         }));
         if (!duplicado) await expect(simularCorreccion(m,correcciones.slice(0,6))).rejects.toThrow(/no concilian/);
+        if (duplicado==='legacy') await expect(simularCorreccion(m,correcciones.slice(0,6))).rejects.toThrow(/sin cuota de origen/);
         const { cambios, simulacion } = await simularCorreccion(m,correcciones);
         expect(simulacion).toMatchObject({ saldoPendiente:613000, recibosHistoricosConciliados:1587000 });
         await confirmarCorreccion(m,cambios,simulacion,'Los seis recibos históricos corresponden al mismo dinero ya aplicado.');
@@ -836,13 +844,14 @@ describeConBaseAislada(
         expect(await prisma.pago.count({where:{prestamoId:m.credito.id}})).toBe(0);
         expect(await prisma.transaccion.count({where:{creadoPorId:m.usuario.id}})).toBe(0);
         const asientos=await prisma.journalEntry.findMany({where:{createdBy:m.usuario.id},include:{lines:true}});
-        expect(asientos).toHaveLength(duplicado?2:0);
+        expect(asientos).toHaveLength(duplicado===true?2:0);
         expect(asientos.flatMap(a=>a.lines).reduce((s,l)=>s+Number(l.debitAmount)-Number(l.creditAmount),0)).toBe(0);
         expect(asientos.flatMap(a=>a.lines).filter(l=>l.accountCode==='2.4').reduce((s,l)=>s+Number(l.debitAmount)-Number(l.creditAmount),0)).toBe(0);
         m.credito.version=despues.version;
         const reintento=await simularCorreccion(m,correcciones);
         await confirmarCorreccion(m,reintento.cambios,reintento.simulacion,'Reconciliación repetida sin nuevo dinero.');
         expect(Number((await prisma.prestamo.findUniqueOrThrow({where:{id:m.credito.id}})).totalPagado)).toBe(1587000);
+        expect((await prisma.ajusteCuota.findMany({where:{prestamoId:m.credito.id},select:{id:true}})).map(a=>a.id).sort()).toEqual(ajustes.map(a=>a.id).sort());
       } finally { await limpiar(m); }
     });
 
