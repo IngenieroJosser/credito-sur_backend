@@ -39,8 +39,9 @@ import {
  * prórroga, cargo de mora ni ajuste— el plan entero es reemplazable: se
  * genera el plan nuevo con el mismo motor de siempre y el abonado total se
  * redistribuye en cascada con la regla de la importación (interés primero,
- * capital después). Capital, interés total, abonado y saldo se conservan;
- * lo que cambia es la forma del plan.
+ * capital después). Capital, interés total, abonado y saldo se conservan
+ * —salvo el capital de un EFECTIVO histórico, cuyo valor importado se puede
+ * corregir aquí—; lo que cambia es la forma del plan.
  *
  * Todo queda en la misma transacción Serializable + FOR UPDATE que la
  * edición administrativa: simulación devuelve huella, confirmación exige
@@ -58,6 +59,14 @@ const ESTADO_POR_CUOTA: Record<PlanCuota['estado'], EstadoCuota> = {
  * `tasaInteres` sí se admite en EFECTIVO: la reconstrucción recalcula el
  * plan completo con la tasa nueva y el abonado se redistribuye en cascada;
  * el delta de interés ya entra en `saldoEsperado`.
+ *
+ * `monto` (capital) se admite solo en EFECTIVO de carga histórica: si el
+ * valor importado está mal —la tarjeta física dice otro—, la edición normal
+ * no puede corregirlo porque las cuotas vencidas quedan protegidas y la
+ * propuesta no puede bajarles el importe. Aquí el plan entero se rehace con
+ * el capital real y su delta entra en `saldoEsperado`. La cartera histórica
+ * no tiene asiento por crédito (la importación no contabiliza), así que no
+ * hay ajuste contable que registrar por este cambio.
  */
 const CAMPOS_PROHIBIDOS: (keyof EditarPlanAdministrativoDto)[] = [
   'monto',
@@ -89,15 +98,19 @@ function validarCamposDeReconstruccion(
 ) {
   const sinInicialArticulo =
     credito.tipoPrestamo === 'ARTICULO' && cambios.cuotaInicial === 0;
+  // EFECTIVO de carga histórica: aquí sí se puede fijar el capital importado.
+  const admiteCapital =
+    credito.tipoPrestamo === 'EFECTIVO' && !!credito.cargaHistoricaEn;
   const prohibidos = CAMPOS_PROHIBIDOS.filter(
     (campo) =>
       cambios[campo] !== undefined &&
-      !(sinInicialArticulo && campo === 'cuotaInicial'),
+      !(sinInicialArticulo && campo === 'cuotaInicial') &&
+      !(admiteCapital && campo === 'monto'),
   );
   if (prohibidos.length) {
     throw new BadRequestException(
       'La reconstrucción del plan solo cambia el número de cuotas, la frecuencia, el plazo, el primer vencimiento y la tasa de interés ' +
-        '(o retirar la cuota inicial a 0 en artículos). Capital, precio y método se ajustan con la edición normal.',
+        '(o el capital de un préstamo de efectivo histórico, o retirar la cuota inicial a 0 en artículos). Precio y método se ajustan con la edición normal.',
     );
   }
   if (cambios.cantidadCuotas === undefined) {
