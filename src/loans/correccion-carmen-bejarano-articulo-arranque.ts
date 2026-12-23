@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
-import { EstadoCuota, RolUsuario } from '@prisma/client';
+import { EstadoCuota } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { UsuarioAutenticado } from '../common/types';
 import { formatCurrency } from '../utils/date-utils';
@@ -8,6 +8,12 @@ import {
   ConfirmarPlanAdministrativoDto,
   EditarPlanAdministrativoDto,
 } from './dto/editar-plan-administrativo.dto';
+import {
+  actorSistemaArranque,
+  envolverArranque,
+  registrarAuditoriaArranque,
+  yaFueAuditadoArranque,
+} from './correccion-arranque-compartida';
 
 /*
  * Corrección única al arranque — crédito de artículo de Carmen Bejarano
@@ -59,22 +65,17 @@ export class CorreccionCarmenBejaranoArticuloArranque
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
-    if (process.env.NODE_ENV === 'test') return;
-    try {
-      await this.ejecutar();
-    } catch (error) {
-      this.logger.error(
-        `Corrección del artículo de Carmen Bejarano falló: ${error instanceof Error ? error.message : error}`,
-      );
-    }
+    await envolverArranque(
+      this.logger,
+      'Corrección del capital del artículo de Carmen Bejarano al arranque',
+      () => this.ejecutar(),
+    );
   }
 
   private async ejecutar(): Promise<void> {
-    const yaAuditado = await this.prisma.registroAuditoria.findFirst({
-      where: { accion: ACCION_AUDITORIA, entidad: 'Prestamo', entidadId: PRESTAMO_ID },
-      select: { id: true },
-    });
-    if (yaAuditado) return;
+    if (await yaFueAuditadoArranque(this.prisma, ACCION_AUDITORIA, PRESTAMO_ID)) {
+      return;
+    }
 
     const prestamo = await this.prisma.prestamo.findFirst({
       where: { id: PRESTAMO_ID, eliminadoEn: null },
@@ -166,7 +167,7 @@ export class CorreccionCarmenBejaranoArticuloArranque
       return;
     }
 
-    const actor = await this.actorSistema();
+    const actor = await actorSistemaArranque(this.prisma);
     if (!actor) {
       this.logger.warn(
         'Sin administrador activo: se omite la corrección del artículo de Carmen Bejarano.',
@@ -279,24 +280,18 @@ export class CorreccionCarmenBejaranoArticuloArranque
       return;
     }
 
-    await this.prisma.registroAuditoria.create({
-      data: {
-        usuarioId: null,
-        rolUsuario: null,
-        accion: ACCION_AUDITORIA,
-        entidad: 'Prestamo',
-        entidadId: PRESTAMO_ID,
-        valoresNuevos: {
-          motivo:
-            'Estado final verificado al arranque: artículo de $415.000, a financiar $360.000, 6 cuotas de $60.000, saldo $240.000.',
-          script: 'correccion-carmen-bejarano-articulo-arranque.ts',
-          precio: PRECIO_PACTADO,
-          inicial: CUOTA_INICIAL,
-          monto: MONTO_ESPERADO,
-          saldo: SALDO_ESPERADO,
-          cuotas: CUOTAS_ESPERADAS,
-        },
-        cambios: { diff: 'auto-arranque' },
+    await registrarAuditoriaArranque(this.prisma, {
+      accion: ACCION_AUDITORIA,
+      prestamoId: PRESTAMO_ID,
+      motivo:
+        'Estado final verificado al arranque: artículo de $415.000, a financiar $360.000, 6 cuotas de $60.000, saldo $240.000.',
+      script: 'correccion-carmen-bejarano-articulo-arranque.ts',
+      valoresNuevos: {
+        precio: PRECIO_PACTADO,
+        inicial: CUOTA_INICIAL,
+        monto: MONTO_ESPERADO,
+        saldo: SALDO_ESPERADO,
+        cuotas: CUOTAS_ESPERADAS,
       },
     });
     this.logger.log(
@@ -320,18 +315,6 @@ export class CorreccionCarmenBejaranoArticuloArranque
       const cobroOk =
         i < CUOTAS_COBRADAS ? Math.round(Number(c.montoPagado)) === CUOTA_REGISTRADA : true;
       return capitalOk && cobroOk;
-    });
-  }
-
-  private async actorSistema(): Promise<UsuarioAutenticado | null> {
-    return this.prisma.usuario.findFirst({
-      where: {
-        estado: 'ACTIVO',
-        eliminadoEn: null,
-        rol: { in: [RolUsuario.ADMIN, RolUsuario.SUPER_ADMINISTRADOR] },
-      },
-      orderBy: { creadoEn: 'asc' },
-      select: { id: true, correo: true, rol: true },
     });
   }
 }
