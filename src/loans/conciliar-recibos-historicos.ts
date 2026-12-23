@@ -1,8 +1,10 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { EstadoCuota, EstadoPrestamo, Prisma } from '@prisma/client';
 import type { LedgerService } from '../accounting/ledger.service';
 import type { UsuarioAutenticado } from '../common/types';
 import { huellaSnapshot } from '../importaciones/preparacion/calendario-historico';
+import { getBogotaDayKey } from '../utils/date-utils';
+import { recalcularResumenMoraCliente } from './mora.service';
 import type { TransaccionPrisma } from '../prisma/prisma.service';
 import type {
   CreditoEdicion,
@@ -56,6 +58,23 @@ export function vincularRecibosHistoricos(cuotas: readonly Recibo[]) {
     );
   }
   return enlaces;
+}
+
+/** Proyección de cobertura, no de recibos: reconoce cada importe en origen
+ * y cubre el remanente de obligaciones en orden. No altera el valor pactado. */
+export function proyectarCoberturaHistorica<
+  T extends Recibo & { obligacion: number },
+>(cuotas: readonly T[], total: number) {
+  const plan = cuotas.map((c) => ({
+    ...c,
+    aplicado: Math.min(c.recibido, c.obligacion),
+  }));
+  let restante = total - plan.reduce((s, c) => s + c.aplicado, 0);
+  return plan.map((c) => {
+    const extra = Math.min(restante, c.obligacion - c.aplicado);
+    restante -= extra;
+    return { ...c, aplicado: c.aplicado + extra };
+  });
 }
 
 export async function conciliarRecibosHistoricos(
@@ -155,21 +174,36 @@ export async function conciliarRecibosHistoricos(
     ajustes.some(
       (a) =>
         !['SALDO_FAVOR', 'CAPITAL', RECIBO_HISTORICO].includes(a.tratamiento) ||
-        (a.tratamiento === 'CAPITAL' && (a.journalEntryId || !a.cuotaOrigenId || !a.cuotaDestinoId)) ||
+        (a.tratamiento === 'CAPITAL' && a.journalEntryId) ||
         a.pagoOrigenId ||
         a.transaccionId ||
         Number(a.montoInteres) ||
         Number(a.montoInteresMora),
     )
   )
-    throw new ConflictException('Existen ajustes históricos con efectos contables o pagos asociados. No se puede redistribuir estos recibos sin conciliarlos.');
-  const sinOrigen = ajustes.some(a=>!a.cuotaOrigenId);
-  if (sinOrigen && credito.cuotas.some(q=>
-    (Number(q.montoPagado)>0 || ajustes.some(a=>a.cuotaOrigenId===q.id || a.cuotaDestinoId===q.id)) &&
-    porId.get(q.id)?.montoPagado===undefined)) {
-    throw new BadRequestException('Existen excedentes antiguos sin cuota de origen. Incluya en el lote todos los recibos de las cuotas abonadas o relacionadas con esos ajustes para poder conciliarlos.');
+    throw new ConflictException(
+      'Existen ajustes históricos con efectos contables o pagos asociados. No se puede redistribuir estos recibos sin conciliarlos.',
+    );
+  const sinOrigen = ajustes.some(
+    (a) =>
+      !a.cuotaOrigenId || (a.tratamiento === 'CAPITAL' && !a.cuotaDestinoId),
+  );
+  if (
+    sinOrigen &&
+    credito.cuotas.some(
+      (q) =>
+        (Number(q.montoPagado) > 0 ||
+          ajustes.some(
+            (a) => a.cuotaOrigenId === q.id || a.cuotaDestinoId === q.id,
+          )) &&
+        porId.get(q.id)?.montoPagado === undefined,
+    )
+  ) {
+    throw new BadRequestException(
+      'Existen excedentes antiguos sin cuota de origen. Incluya en el lote todos los recibos de las cuotas abonadas o relacionadas con esos ajustes para poder conciliarlos.',
+    );
   }
-  const filas = credito.cuotas.map((q) => {
+  let filas = credito.cuotas.map((q) => {
     const aplicado = Number(q.montoPagado);
     const enviado = ajustes
       .filter((a) => a.cuotaOrigenId === q.id)
@@ -182,6 +216,7 @@ export async function conciliarRecibosHistoricos(
       id: q.id,
       numero: q.numeroCuota,
       aplicado,
+      obligacion: Number(q.monto),
       anterior,
       recibido: porId.get(q.id)?.montoPagado ?? anterior,
     };
@@ -191,6 +226,16 @@ export async function conciliarRecibosHistoricos(
     (q) =>
       q.recibido > Number(credito.cuotas.find((c) => c.id === q.id)!.monto),
   );
+  const cambiaSaldo = total !== cobertura;
+  const loteCompleto = credito.cuotas.every(
+    (q) =>
+      (Number(q.montoPagado) === 0 &&
+        !ajustes.some(
+          (a) => a.cuotaOrigenId === q.id || a.cuotaDestinoId === q.id,
+        )) ||
+      porId.get(q.id)?.montoPagado !== undefined,
+  );
+  const conciliaImportes = (hayExceso || ajustes.length > 0) && loteCompleto;
   if (total !== cobertura) {
     // Un recibo superior a la cuota junto a cobertura histórica posterior puede
     // estar contando dos veces la cascada de importación. No adivinar.
@@ -203,23 +248,56 @@ export async function conciliarRecibosHistoricos(
       ),
     );
     if (
-      (hayExceso && posteriorSinRevisar) ||
-      sinOrigen ||
-      ajustes.some((a) => a.tratamiento === RECIBO_HISTORICO) ||
-      (ajustes.length > 0 && Number(credito.totalPagado) !== cobertura)
+      !conciliaImportes &&
+      ((hayExceso && posteriorSinRevisar) ||
+        sinOrigen ||
+        ajustes.some((a) => a.tratamiento === RECIBO_HISTORICO) ||
+        (ajustes.length > 0 && Number(credito.totalPagado) !== cobertura))
     ) {
       throw new BadRequestException(
         'Los recibos no concilian con el saldo registrado. Incluya las cuotas posteriores que contienen abonos distribuidos al importar y corrija sus recibos a cero solo si no hubo un pago independiente. No se incrementará el dinero recibido por duplicado.',
       );
     }
-    return null;
+    if (!conciliaImportes) return null;
+    if (total < 0 || total > Number(credito.monto)) {
+      throw new BadRequestException(
+        'Los recibos históricos no pueden superar la obligación financiada.',
+      );
+    }
   }
   if (!hayExceso && !ajustes.length) return null;
+  if (await tx.pago.count({ where: { prestamoId: credito.id } })) {
+    throw new ConflictException('El crédito tiene pagos registrados. Concilie esos movimientos desde el historial antes de redistribuir sus recibos históricos.');
+  }
   if (filas.some((q) => !Number.isSafeInteger(q.recibido) || q.recibido < 0)) {
     throw new BadRequestException(
       'Los recibos deben ser valores enteros no negativos.',
     );
   }
+  if (cambiaSaldo) filas = proyectarCoberturaHistorica(filas, total);
+  const saldoFinal = Number(credito.monto) - total;
+  const hoy = getBogotaDayKey();
+  const estadoCuota = (
+    q: CreditoEdicion['cuotas'][number],
+    aplicado: number,
+  ) => {
+    if (aplicado >= Number(q.monto)) return EstadoCuota.PAGADA;
+    if (getBogotaDayKey(q.fechaVencimientoProrroga ?? q.fechaVencimiento) < hoy)
+      return EstadoCuota.VENCIDA;
+    return aplicado > 0 ? EstadoCuota.PARCIAL : EstadoCuota.PENDIENTE;
+  };
+  const porCuota = new Map(filas.map((c) => [c.id, c]));
+  const estadoFinal = !cambiaSaldo
+    ? credito.estado
+    : saldoFinal === 0
+      ? EstadoPrestamo.PAGADO
+      : credito.cuotas.some(
+            (q) =>
+              estadoCuota(q, porCuota.get(q.id)!.aplicado) ===
+              EstadoCuota.VENCIDA,
+          )
+        ? EstadoPrestamo.EN_MORA
+        : EstadoPrestamo.ACTIVO;
   const enlaces = vincularRecibosHistoricos(filas);
   const viejosContables = ajustes.filter(
     (a) => a.tratamiento === 'SALDO_FAVOR' && a.journalEntryId,
@@ -266,10 +344,30 @@ export async function conciliarRecibosHistoricos(
     new Set(viejosContables.map((a) => a.journalEntryId)).size
   )
     throw new ConflictException('Falta el asiento del excedente anterior.');
+  if (cambiaSaldo) {
+    // Una corrección de recibos anteriores al sistema no es un recaudo nuevo.
+    // Si hay otro asiento o movimiento asociado a la obligación, no se altera
+    // su saldo contable sin una conciliación explícita.
+    const [otrosAsientos, movimientos] = await Promise.all([
+      tx.journalEntry.count({
+        where: {
+          referenceId: credito.id,
+          id: { notIn: asientos.map((a) => a.id) },
+        },
+      }),
+      tx.transaccion.count({ where: { referenciaId: credito.id } }),
+    ]);
+    if (otrosAsientos || movimientos)
+      throw new ConflictException(
+        'El crédito tiene otros movimientos contabilizados. Concilie el ajuste de saldo antes de modificar los recibos históricos.',
+      );
+  }
   const huella = huellaSnapshot({
     id: credito.id,
     version: credito.version,
     saldo: credito.saldoPendiente,
+    saldoFinal,
+    estadoFinal,
     total: credito.totalPagado,
     filas,
     ajustes,
@@ -281,7 +379,7 @@ export async function conciliarRecibosHistoricos(
     monto: Number(q.monto),
     montoCapital: Number(q.montoCapital),
     montoInteres: 0,
-    montoPagado: Number(q.montoPagado),
+    montoPagado: porCuota.get(q.id)!.aplicado,
     fechaVencimiento: q.fechaVencimiento,
     fechaVencimientoProrroga: q.fechaVencimientoProrroga,
   }));
@@ -310,12 +408,12 @@ export async function conciliarRecibosHistoricos(
     ajusteVenta: null,
     cambioArticulo: null,
     ajusteCorreccion: null,
-    estadoPropuesto: credito.estado,
+    estadoPropuesto: estadoFinal,
     cuotaProyectada: null,
     plazoInteresMeses: null,
     cuotas,
     cuotasConservadas: cuotas.length,
-    saldoPendiente: Number(credito.saldoPendiente),
+    saldoPendiente: saldoFinal,
     correccionesCuotas,
     excedente: { total: 0, remanentes: [], saldoAFavor: 0 },
     recibosHistoricosConciliados: total,
@@ -378,19 +476,33 @@ export async function conciliarRecibosHistoricos(
       valoresAnteriores: JSON.parse(
         JSON.stringify({
           totalPagado: credito.totalPagado,
+          capitalPagado: credito.capitalPagado,
+          saldoPendiente: credito.saldoPendiente,
+          estado: credito.estado,
           ajustes,
+          cuotas: credito.cuotas.map((q) => ({
+            id: q.id,
+            aplicado: q.montoPagado,
+            estado: q.estado,
+            fechaPago: q.fechaPago,
+          })),
           filas: filas.map((q) => ({ id: q.id, recibido: q.anterior })),
         }),
       ) as Prisma.InputJsonValue,
       valoresNuevos: {
         totalPagado: total,
+        capitalPagado: total,
+        saldoPendiente: saldoFinal,
+        estado: estadoFinal,
+        cobertura: filas.map((q) => ({ id: q.id, aplicado: q.aplicado })),
         recibos: filas.map((q) => ({ id: q.id, recibido: q.recibido })),
         enlaces,
         reversas,
       },
       cambios: {
         motivo: confirmar.motivo,
-        saldoPendiente: Number(credito.saldoPendiente),
+        saldoAnterior: Number(credito.saldoPendiente),
+        saldoPendiente: saldoFinal,
       },
     },
   });
@@ -412,11 +524,28 @@ export async function conciliarRecibosHistoricos(
     where: { id: credito.id, version: credito.version },
     data: {
       totalPagado: total,
+      capitalPagado: total,
+      saldoPendiente: saldoFinal,
+      estado: estadoFinal,
       version: { increment: 1 },
       estadoSincronizacion: 'PENDIENTE',
     },
   });
   // Una cuota cubierta mediante la distribución importada no es un recibo.
+  if (cambiaSaldo) {
+    for (const q of credito.cuotas) {
+      const fila = porCuota.get(q.id)!;
+      await tx.cuota.update({
+        where: { id: q.id },
+        data: {
+          montoPagado: fila.aplicado,
+          estado: estadoCuota(q, fila.aplicado),
+          ...(fila.recibido === 0 ? { fechaPago: null } : {}),
+        },
+      });
+    }
+    await recalcularResumenMoraCliente(tx, credito.clienteId);
+  }
   await tx.cuota.updateMany({
     where: {
       id: {

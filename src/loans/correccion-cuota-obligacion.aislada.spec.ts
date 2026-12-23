@@ -855,6 +855,42 @@ describeConBaseAislada(
       } finally { await limpiar(m); }
     });
 
+    it('corrige el capital pendiente cuando los seis recibos verificados difieren de la cobertura histórica', async () => {
+      const anterior=[54000,54000,31000,54500,54500,50000,17000,0,0,0,0,0];
+      const recibos=[54000,54000,31000,100000,55000,50000,0,0,0,0,0,0];
+      const m=await montarCredito({tipo:'ARTICULO',historico:true,cuotas:anterior.map(pagado=>({capital:54500,interes:0,pagado})),
+        fechas:['2025-10-03','2025-10-17','2025-10-31','2025-11-14','2025-11-28','2025-12-12','2099-01-10','2099-01-24','2099-02-07','2099-02-21','2099-03-07','2099-03-21']});
+      try {
+        await prisma.prestamo.update({where:{id:m.credito.id},data:{cuotaInicial:100000,precioVentaArticulo:754000,totalPagado:361000,estado:'EN_MORA'}});
+        await prisma.ajusteCuota.createMany({data:[
+          {prestamoId:m.credito.id,cuotaOrigenId:m.credito.cuotas[3].id,monto:45500,montoCapital:45500,tratamiento:'SALDO_FAVOR',creadoPorId:m.usuario.id},
+          {prestamoId:m.credito.id,cuotaOrigenId:m.credito.cuotas[4].id,monto:500,montoCapital:500,tratamiento:'SALDO_FAVOR',creadoPorId:m.usuario.id},
+          {prestamoId:m.credito.id,monto:500,montoCapital:500,tratamiento:'CAPITAL',creadoPorId:m.usuario.id},
+        ]});
+        const correcciones=m.credito.cuotas.slice(0,7).map((q,i)=>({cuotaId:q.id,montoCapital:54500,montoInteres:0,montoPagado:recibos[i]}));
+        await expect(simularCorreccion(m,correcciones.slice(0,6))).rejects.toThrow(/sin cuota de origen/);
+        const {cambios,simulacion}=await simularCorreccion(m,correcciones);
+        expect(simulacion).toMatchObject({saldoPendiente:310000,recibosHistoricosConciliados:344000,estadoPropuesto:'ACTIVO'});
+        await confirmarCorreccion(m,cambios,simulacion,'Se verificaron los seis recibos históricos y no existe un séptimo recibo.');
+        const despues=await prisma.prestamo.findUniqueOrThrow({where:{id:m.credito.id}});
+        expect(Number(despues.totalPagado)+Number(despues.cuotaInicial)).toBe(444000);
+        expect(Number(despues.capitalPagado)).toBe(344000);
+        expect(Number(despues.saldoPendiente)).toBe(310000);
+        expect(Number(despues.monto)).toBe(654000);
+        expect(despues.estado).toBe('ACTIVO');
+        const cuotas=await cuotasDe(m.credito.id);
+        expect(cuotas.map(q=>Number(q.montoPagado))).toEqual([54500,54500,54500,54500,54500,54500,17000,0,0,0,0,0]);
+        expect(cuotas.every(q=>Number(q.monto)===54500)).toBe(true);
+        expect(cuotas[6].fechaPago).toBeNull();
+        const ajustes=await prisma.ajusteCuota.findMany({where:{prestamoId:m.credito.id}});
+        expect(cuotas.map(q=>Number(q.montoPagado)+ajustes.filter(a=>a.cuotaOrigenId===q.id).reduce((s,a)=>s+Number(a.monto),0)
+          -ajustes.filter(a=>a.cuotaDestinoId===q.id).reduce((s,a)=>s+Number(a.monto),0))).toEqual(recibos);
+        expect(await prisma.pago.count({where:{prestamoId:m.credito.id}})).toBe(0);
+        expect(await prisma.transaccion.count({where:{creadoPorId:m.usuario.id}})).toBe(0);
+        expect(await prisma.journalEntry.count({where:{referenceId:m.credito.id}})).toBe(0);
+      } finally { await limpiar(m); }
+    });
+
     it('cartera histórica: quitar el abonado reabre la cuota y devuelve el saldo', async () => {
       const m = await montarCredito({
         historico: true,
