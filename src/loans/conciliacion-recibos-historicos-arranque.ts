@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { RolUsuario } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { UsuarioAutenticado } from '../common/types';
@@ -78,11 +78,39 @@ export class ConciliacionRecibosHistoricosArranque implements OnApplicationBoots
     }
     for (const objetivo of OBJETIVOS) {
       try {
-        await this.ejecutar(objetivo, actor);
+        await this.ejecutarConReintentos(objetivo, actor);
       } catch (error) {
         this.logger.error(
           `Conciliación del crédito ${objetivo.prestamoId} falló: ${error instanceof Error ? error.message : error}`,
         );
+      }
+    }
+  }
+
+  /*
+   * Otros procesos del arranque (p. ej. el saneamiento de mora) pueden tocar
+   * el crédito entre la lectura de la versión y la confirmación, y la edición
+   * aborta con ConflictException. La conciliación es idempotente y cada
+   * intento relee el estado, así que se reintenta unas veces antes de rendirse.
+   */
+  private async ejecutarConReintentos(
+    objetivo: (typeof OBJETIVOS)[number],
+    actor: UsuarioAutenticado,
+  ): Promise<void> {
+    const maxIntentos = 3;
+    for (let intento = 1; ; intento++) {
+      try {
+        await this.ejecutar(objetivo, actor);
+        return;
+      } catch (error) {
+        const esConflictoVersion =
+          error instanceof ConflictException ||
+          (error instanceof Error && error.message.includes('El crédito cambió'));
+        if (!esConflictoVersion || intento >= maxIntentos) throw error;
+        this.logger.warn(
+          `${objetivo.prestamoId}: el crédito cambió durante la conciliación (intento ${intento}/${maxIntentos}), reintento en 3 s.`,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 3000));
       }
     }
   }
