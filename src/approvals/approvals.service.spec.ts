@@ -58,6 +58,7 @@ function diasDesdeHoy(dias: number) {
  */
 type TxDePruebas = {
   $queryRaw: jest.Mock;
+  ajusteCuota: MetodosDeModelo;
   aprobacion: MetodosDeModelo;
   asignacionRuta: MetodosDeModelo;
   caja: MetodosDeModelo;
@@ -122,6 +123,10 @@ function buildPrismaMock(): PrismaDeAprobaciones {
      */
     detallePago: {
       aggregate: jest.fn().mockResolvedValue({ _sum: { montoExcedente: 0 } }),
+    },
+    // La misma bolsa suma los ajustes SALDO_FAVOR de correcciones; `0` aquí.
+    ajusteCuota: {
+      aggregate: jest.fn().mockResolvedValue({ _sum: { monto: 0 } }),
     },
     registroAuditoria: {
       create: jest.fn().mockResolvedValue({}),

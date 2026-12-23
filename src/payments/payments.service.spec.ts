@@ -232,6 +232,10 @@ function buildMockPrisma(overrides: Record<string, unknown> = {}) {
     detallePago: {
       aggregate: jest.fn().mockResolvedValue({ _sum: { montoExcedente: 0 } }),
     },
+    // La misma bolsa suma los ajustes SALDO_FAVOR de correcciones; `0` aquí.
+    ajusteCuota: {
+      aggregate: jest.fn().mockResolvedValue({ _sum: { monto: 0 } }),
+    },
     $queryRaw: jest.fn().mockResolvedValue([]),
   };
 
