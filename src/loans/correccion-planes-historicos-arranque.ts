@@ -175,23 +175,17 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
       );
       return;
     }
-    if (yaAuditado) {
-      /*
-       * Crédito ya corregido: la reconstrucción inicial no recalculaba
-       * capitalPagado/totalPagado y el "Resumen de la Cuenta" del artículo
-       * mostraba el saldo viejo. Se verifica y repara una sola vez.
-       */
-      await this.repararAgregados(correccion, prestamo, correccion.nombre);
-      return;
-    }
-
     /*
-     * Guardia contra el orden de arranque: la materialización de cuotas por
-     * saldo descubierto puede dejar el crédito con la misma cantidadCuotas
-     * objetivo pero SIN los abonos repartidos en cascada (las cuotas pagadas
-     * no coinciden con la tarjeta). Solo se sella si el plan ya refleja los
-     * pagos reales: valor de cuota = (precio − inicial) / cuotas y las
-     * cuotas PAGADA/PARCIAL esperadas por el abonado.
+     * Conciliación del plan persistido con la tarjeta física: valor de cuota
+     * = (precio − inicial) / cuotas, y las cuotas PAGADA/PARCIAL que deja el
+     * abonado repartido en cascada. Es la única definición de "plan
+     * correcto" que usa este script, así que sirve para las dos decisiones:
+     * sellar cuando ya está bien y rehacer cuando dejó de estarlo.
+     *
+     * La materialización de cuotas por saldo descubierto puede dejar el
+     * crédito con la misma cantidadCuotas objetivo pero SIN los abonos
+     * repartidos (las cuotas pagadas no coinciden con la tarjeta); esa es la
+     * primera forma de no-conciliación que cubre esta guardia.
      */
     const valorCuota =
       (correccion.precio - correccion.inicial) / correccion.cantidadCuotas;
@@ -200,13 +194,46 @@ export class CorreccionPlanesHistoricosArranque implements OnApplicationBootstra
       correccion.abonos - esperadasPagadas * valorCuota > 0 ? 1 : 0;
     const pagadas = prestamo.cuotas.filter((c) => c.estado === 'PAGADA').length;
     const parciales = prestamo.cuotas.filter((c) => c.estado === 'PARCIAL').length;
-    if (
+    const planConciliado =
       prestamo.cantidadCuotas === correccion.cantidadCuotas &&
       pagadas === esperadasPagadas &&
       parciales === esperadasParciales &&
-      (Number(prestamo.saldoPendiente) <= 0 || prestamo.estado !== 'PAGADO')
-    ) {
-      await this.sellarAuditoria(correccion.prestamoId, correccion.nombre, 'plan ya correcto');
+      (Number(prestamo.saldoPendiente) <= 0 || prestamo.estado !== 'PAGADO');
+
+    if (yaAuditado) {
+      if (planConciliado) {
+        /*
+         * Crédito ya corregido y todavía conciliado: la reconstrucción
+         * inicial no recalculaba capitalPagado/totalPagado y el "Resumen de
+         * la Cuenta" del artículo mostraba el saldo viejo. Se repara una vez.
+         */
+        await this.repararAgregados(correccion, prestamo, correccion.nombre);
+        return;
+      }
+      /*
+       * El plan dejó de conciliar después de la corrección: una edición
+       * administrativa posterior de la cuota reescribió montoPagado o
+       * trasladó el excedente a ajustes que no descuentan del saldoPendiente
+       * (Gerlin quedó en $880.000 cuando debe $613.000). El crédito volvió a
+       * mostrar una deuda inflada y no se sanea solo. Como las cuotas son
+       * abonado asumido de la importación —sin pagos de caja ni prórroga—,
+       * se reconstruye el plan desde la tarjeta física; la reconstrucción
+       * audita y vuelve a dejar el plan conciliado, así que en el próximo
+       * arranque ya no entra aquí.
+       */
+      this.logger.warn(
+        `${prestamo.numeroPrestamo}: el plan de ${correccion.nombre} no concilia con el abonado real (${formatCurrency(correccion.abonos)}); se reconstruye para sanearlo.`,
+      );
+      await this.reconstruir(correccion, prestamo.numeroPrestamo);
+      return;
+    }
+
+    if (planConciliado) {
+      await this.sellarAuditoria(
+        correccion.prestamoId,
+        correccion.nombre,
+        'plan ya correcto',
+      );
       return;
     }
 
