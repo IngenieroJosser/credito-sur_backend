@@ -2824,6 +2824,38 @@ export class LoansService implements OnModuleInit {
         }));
       }
 
+      /*
+       * Excedente de pagos: el dinero que el cliente dio por encima de la
+       * obligación queda anotado en la cuota donde se recibió (como en la
+       * tarjeta física) y se reconoce como saldo a favor del cliente (2.4).
+       * `excedentePago` es lo que cada cuota muestra de más; `saldoFavorCliente`
+       * es lo que aún no se ha liquidado contra las cuotas del final.
+       */
+      const excedentePagoPorCuota = new Map<string, number>();
+      let excedenteRecibidoVigente = 0;
+      for (const p of prestamo.pagos || []) {
+        for (const d of p.detalles || []) {
+          const excedente = Number(d.montoExcedente || 0);
+          if (excedente <= 0) continue;
+          excedenteRecibidoVigente += excedente;
+          excedentePagoPorCuota.set(
+            d.cuotaId,
+            (excedentePagoPorCuota.get(d.cuotaId) ?? 0) + excedente,
+          );
+        }
+      }
+      const excedenteYaLiquidado = Number(prestamo.excedenteLiquidado || 0);
+      const saldoFavorCliente = Math.max(
+        0,
+        excedenteRecibidoVigente - excedenteYaLiquidado,
+      );
+      if (excedentePagoPorCuota.size > 0) {
+        prestamo.cuotas = prestamo.cuotas.map((c) => ({
+          ...c,
+          excedentePago: excedentePagoPorCuota.get(c.id) ?? 0,
+        }));
+      }
+
       /**
        * El detalle también responde con los nombres que usa el LISTADO.
        *
@@ -2901,6 +2933,7 @@ export class LoansService implements OnModuleInit {
         montoPagado: totalPagadoNum,
         cuotasTotales,
         cuotasPagadas,
+        saldoFavorCliente,
       };
     } catch (error) {
       this.logger.error(`Error getting loan ${id}:`, error);
@@ -5011,6 +5044,30 @@ export class LoansService implements OnModuleInit {
         cuotasConDesglose = cuotasConDesglose.map((c) => ({
           ...c,
           ...(excedentesPorCuota.get(c.id) ?? {}),
+        }));
+      }
+
+      // Excedente de pagos vigente por cuota (misma regla que getLoanById).
+      const detallesExcedente = await this.prisma.detallePago.findMany({
+        where: {
+          montoExcedente: { gt: 0 },
+          cuota: { prestamoId },
+          pago: { reversion: null },
+        },
+        select: { cuotaId: true, montoExcedente: true },
+      });
+      if (detallesExcedente.length > 0) {
+        const excedentePagoPorCuota = new Map<string, number>();
+        for (const d of detallesExcedente) {
+          const monto = Number(d.montoExcedente);
+          excedentePagoPorCuota.set(
+            d.cuotaId,
+            (excedentePagoPorCuota.get(d.cuotaId) ?? 0) + monto,
+          );
+        }
+        cuotasConDesglose = cuotasConDesglose.map((c) => ({
+          ...c,
+          excedentePago: excedentePagoPorCuota.get(c.id) ?? 0,
         }));
       }
 

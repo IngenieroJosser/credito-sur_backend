@@ -12,6 +12,10 @@ import {
   type CuotaAmpliada,
 } from './ampliacion-automatica';
 import {
+  devolverExcedenteLiquidado,
+  liquidarExcedenteSiCierra,
+} from './liquidacion-excedente';
+import {
   Injectable,
   NotFoundException,
   BadRequestException,
@@ -454,6 +458,16 @@ export class PaymentsService {
       (sum: number, detalle) => sum + Number(detalle?.montoInteres || 0),
       0,
     );
+    /*
+     * El saldo a favor vive en `montoExcedente` de los detalles. El reintento
+     * idempotente devuelve la misma foto que el registro original, así que
+     * también tiene que reportarlo: si no, un pago sincronizado dos veces
+     * (habitual en offline) perdería el saldo a favor en la respuesta.
+     */
+    const excedenteTotal = (pago?.detalles || []).reduce(
+      (sum: number, detalle) => sum + Number(detalle?.montoExcedente || 0),
+      0,
+    );
     const saldoNuevo = Number(pago?.prestamo?.saldoPendiente || 0);
 
     return {
@@ -466,6 +480,7 @@ export class PaymentsService {
         saldoNuevo,
         cuotasAfectadas: pago?.detalles?.length || 0,
         prestamoQuedaPagado: saldoNuevo <= 0,
+        excedenteTotal,
       },
       idempotentReplay: true,
     };
@@ -1141,7 +1156,7 @@ export class PaymentsService {
             paymentDto.cuotaNumeroEsperada,
           );
         } else {
-          calcularAplicacionAbono(prestamo, montoTotal, fechaPagoBogota);
+          calcularAplicacionAbono(prestamo, montoTotal, fechaPagoBogota, paymentDto.cuotaId, paymentDto.cuotaNumeroEsperada);
         }
       }
 
@@ -1444,6 +1459,7 @@ export class PaymentsService {
           interesTotal: interesTotalActual,
           moraTotal: moraTotalActual,
           interesCondonado: interesCondonadoActual,
+          excedenteTotal: excedenteTotalActual,
         } = cuotaAdicional
           ? // El dinero es de la cuota recién creada: se aplica desde ella
             // en adelante y NO rellena el saldo que conservan las anteriores
@@ -1463,8 +1479,15 @@ export class PaymentsService {
 
         const interesTotalFinalActual = truncCop(interesTotalActual);
         const moraTotalFinalActual = truncCop(moraTotalActual);
+        // El excedente no es capital ni interés: queda como saldo a favor del
+        // cliente (pasivo 2.4) hasta que el plan se agota y las cuotas del
+        // final quedan cortas — ahí se liquida contra ellas.
+        const excedenteTotalFinalActual = truncCop(excedenteTotalActual ?? 0);
         const capitalTotalFinalActual = truncCop(
-          montoTotal - interesTotalFinalActual - moraTotalFinalActual,
+          montoTotal -
+            excedenteTotalFinalActual -
+            interesTotalFinalActual -
+            moraTotalFinalActual,
         );
 
         const asignacion = await tx.asignacionRuta.findFirst({
@@ -1705,6 +1728,21 @@ export class PaymentsService {
           },
         });
 
+        /*
+         * Crédito cerrado: el saldo a favor que quedó en 2.4 se liquida
+         * contra las cuotas del final que quedaron cortas —la última cuota
+         * cobró de más y las del final solo debían el remanente—.
+         */
+        if (prestamoQuedaPagado) {
+          await liquidarExcedenteSiCierra(
+            tx,
+            { ...prestamoActual, estado: nuevoEstadoPrestamo },
+            actor?.id || cobradorIdVal,
+            this.ledgerService,
+            fechaPagoBogota,
+          );
+        }
+
         await this.moraService.recalcularNivelRiesgoCliente(clienteId, tx);
 
         const numeroTransaccionCaja = this.generarNumeroTransaccion('TRX-IN');
@@ -1737,6 +1775,7 @@ export class PaymentsService {
             montoCapital: capitalTotalFinalActual,
             montoInteres: interesTotalFinalActual,
             montoMora: moraTotalFinalActual,
+            montoExcedente: excedenteTotalFinalActual,
             metodoPago: pago.metodoPago,
             createdBy: actor?.id || cobradorIdVal,
           },
@@ -1753,6 +1792,7 @@ export class PaymentsService {
             saldoNuevo: saldoPendienteFinal,
             cuotasAfectadas: cuotasActualizarActuales.length,
             prestamoQuedaPagado,
+            excedenteTotal: excedenteTotalFinalActual,
             cuotaAmpliada: cuotaAmpliada ?? null,
             cuotaAdicional,
           },
@@ -1780,8 +1820,10 @@ export class PaymentsService {
           moraRecuperada: truncCop(
             montoTotal -
               Number(resultado.descomposicion.capitalRecuperado || 0) -
-              Number(resultado.descomposicion.interesRecuperado || 0),
+              Number(resultado.descomposicion.interesRecuperado || 0) -
+              resultado.descomposicion.excedenteTotal,
           ),
+          saldoFavorCliente: resultado.descomposicion.excedenteTotal,
           ...(resultado.descomposicion.cuotaAmpliada
             ? { cuotaAmpliada: resultado.descomposicion.cuotaAmpliada }
             : {}),
@@ -3121,10 +3163,20 @@ export class PaymentsService {
       (s: number, d) => s + Number(d.montoInteresMora || 0),
       0,
     );
+    /*
+     * El excedente no es capital, interés ni mora: queda en `montoExcedente`
+     * del detalle y se reconoce como saldo a favor (2.4). La conciliación lo
+     * suma aparte — los pagos anteriores al cambio tienen 0 y siguen igual.
+     */
+    const excedenteTotal = detalles.reduce(
+      (s: number, d) => s + Number(d.montoExcedente || 0),
+      0,
+    );
     if (
       montoTotal <= 0 ||
-      capitalTotal + interesTotal + moraTotal !== montoTotal ||
-      detalles.reduce((s, d) => s + Number(d.monto), 0) !== montoTotal ||
+      capitalTotal + interesTotal + moraTotal + excedenteTotal !== montoTotal ||
+      detalles.reduce((s, d) => s + Number(d.monto), 0) + excedenteTotal !==
+        montoTotal ||
       Number(prestamo.totalPagado) < montoTotal ||
       Number(prestamo.capitalPagado) < capitalTotal ||
       Number(prestamo.interesPagado) < interesTotal ||
@@ -3134,7 +3186,14 @@ export class PaymentsService {
         'El pago no concilia con los acumulados vigentes del crédito.',
       );
     }
-    return { interesRestaurado, montoTotal, capitalTotal, interesTotal, moraTotal };
+    return {
+      interesRestaurado,
+      montoTotal,
+      capitalTotal,
+      interesTotal,
+      moraTotal,
+      excedenteTotal,
+    };
   }
 
   /**
@@ -3354,6 +3413,7 @@ export class PaymentsService {
       capitalTotal: number;
       interesTotal: number;
       moraTotal: number;
+      excedenteTotal?: number;
       interesRestaurado: Prisma.Decimal;
     },
     cuotasEliminadas: {
@@ -3719,6 +3779,20 @@ export class PaymentsService {
           totales,
           cuotasAdicionales,
         );
+
+      /*
+       * Si el crédito vuelve a deber (reabrió), la liquidación del saldo a
+       * favor ya no aplica: las cuotas del final vuelven a quedar cortas y
+       * el 2.4 recupera el dinero — todo por el asiento espejo.
+       */
+      if (Number(saldoDespues) > 0) {
+        await devolverExcedenteLiquidado(
+          tx,
+          prestamo,
+          actorId,
+          this.ledgerService,
+        );
+      }
 
       const { transaccionReversaId, asientoReversaId } =
         await this.registrarSoporteReversion(

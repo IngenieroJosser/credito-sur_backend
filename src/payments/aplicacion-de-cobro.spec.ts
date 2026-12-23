@@ -47,7 +47,7 @@ it('solo acepta como pago ordinario el importe pendiente registrado, no el impor
   ]);
 });
 
-it('aplica un abono con cuota de la ruta igual que en oficina: exigible y luego siguiente cuota futura', () => {
+it('aplica un abono igual en ruta y en oficina: todo el dinero a la cuota origen', () => {
   const credito = {
     cuotas: [
       cuota(1, '2026-12-10'),
@@ -62,14 +62,18 @@ it('aplica un abono con cuota de la ruta igual que en oficina: exigible y luego 
     cuotaId: 'cuota-1',
   });
   expect(ruta).toEqual(oficina);
-  expect(ruta.cuotasActualizar.map((c) => c.id)).toEqual([
-    'cuota-1',
-    'cuota-2',
-  ]);
-  expect(ruta.interesCondonado).toBe(5_000);
+  // Solo la cuota origen recibe el dinero; el excedente queda anotado en ella
+  // y las cuotas siguientes siguen con su valor pactado.
+  expect(ruta.cuotasActualizar.map((c) => c.id)).toEqual(['cuota-1']);
+  expect(ruta.detallesPago[0]).toMatchObject({
+    cuotaId: 'cuota-1',
+    monto: 50_000,
+    montoExcedente: 45_000,
+  });
+  expect(ruta.interesCondonado).toBe(0);
 });
 
-it('identifica la condonacion por cuota, separada del dinero recibido', () => {
+it('deja el excedente en la cuota origen, sin condonar interés', () => {
   const credito = {
     cuotas: [
       cuota(1, '2026-12-10'),
@@ -81,19 +85,19 @@ it('identifica la condonacion por cuota, separada del dinero recibido', () => {
     tipo: 'ABONO',
   });
   expect(plan.detallesPago).toMatchObject([
-    { cuotaId: 'cuota-1', monto: 50_000, interesCondonado: 0 },
     {
-      cuotaId: 'cuota-2',
-      monto: 22_500,
-      interesCondonado: 2_500,
-      montoCuotaResultante: 47_500,
-      pagadoCuotaResultante: 22_500,
+      cuotaId: 'cuota-1',
+      monto: 50_000,
+      montoCapital: 45_000,
+      montoInteres: 5_000,
+      montoExcedente: 22_500,
+      interesCondonado: 0,
     },
   ]);
-  expect(plan.interesCondonado).toBe(2_500);
+  expect(plan.interesCondonado).toBe(0);
 });
 
-it('al prepagar el último capital, solo condona el interés futuro que todavía falta por cobrar', () => {
+it('al abonar sobre una cuota parcial aplica interés y capital sin condonar nada', () => {
   const credito = {
     cuotas: [
       cuota(1, '2026-12-17', {
@@ -111,14 +115,15 @@ it('al prepagar el último capital, solo condona el interés futuro que todavía
   const plan = aplicarCobro(credito, 22_500, dia('2026-12-11'), {
     tipo: 'ABONO',
   });
-  expect(plan.interesCondonado).toBe(1_500);
+  expect(plan.interesCondonado).toBe(0);
+  expect(plan.detallesPago[0]).toMatchObject({
+    cuotaId: 'cuota-1',
+    monto: 22_500,
+    montoCapital: 21_000,
+    montoInteres: 1_500,
+  });
   expect(plan.cuotasActualizar).toMatchObject([
-    {
-      estado: 'PAGADA',
-      monto: 48_500,
-      montoInteres: 3_500,
-      montoPagado: 48_500,
-    },
+    { estado: 'PARCIAL', montoPagado: 48_500 },
   ]);
 });
 

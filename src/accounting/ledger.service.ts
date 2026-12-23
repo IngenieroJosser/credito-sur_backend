@@ -67,6 +67,13 @@ export interface RegistrarPagoParams {
   montoCapital: number;
   montoInteres: number;
   montoMora: number;
+  /**
+   * Dinero recibido por encima de la obligación de las cuotas exigibles.
+   * No es capital ni ingreso: queda como saldo a favor del cliente en el
+   * pasivo 2.4 hasta que el plan se agota y las cuotas del final quedan
+   * cortas — ahí se liquida contra ellas (ajustes_cuota).
+   */
+  montoExcedente?: number;
   metodoPago: MetodoPago;
   createdBy: string;
 }
@@ -487,8 +494,12 @@ export class LedgerService {
    *          3.2   Ingresos por Mora
    */
   async registrarPago(params: RegistrarPagoParams, tx?: TransaccionPrisma) {
+    const montoExcedente = params.montoExcedente ?? 0;
     const montoTotal =
-      params.montoCapital + params.montoInteres + params.montoMora;
+      params.montoCapital +
+      params.montoInteres +
+      params.montoMora +
+      montoExcedente;
     const caja = params.cajaReceptora;
     const accountCodeCaja = codigoCuentaCaja(caja, params.metodoPago);
 
@@ -515,12 +526,17 @@ export class LedgerService {
     if (params.montoMora > 0) {
       lines.push({ accountCode: '3.2', creditAmount: params.montoMora });
     }
+    if (montoExcedente > 0) {
+      // Saldo a favor del cliente: pasivo, no cartera ni ingreso. Se
+      // liquida contra las cuotas del final cuando el crédito cierra.
+      lines.push({ accountCode: '2.4', creditAmount: montoExcedente });
+    }
 
     return this.registrarAsiento(
       {
         referenceType: 'PAGO',
         referenceId: params.pagoId,
-        description: `Pago recibido — capital: ${formatCurrency(params.montoCapital)} | interés: ${formatCurrency(params.montoInteres)} | mora: ${formatCurrency(params.montoMora)}`,
+        description: `Pago recibido — capital: ${formatCurrency(params.montoCapital)} | interés: ${formatCurrency(params.montoInteres)} | mora: ${formatCurrency(params.montoMora)}${montoExcedente > 0 ? ` | saldo a favor: ${formatCurrency(montoExcedente)}` : ''}`,
         createdBy: params.createdBy,
         lines,
       },
@@ -1278,11 +1294,9 @@ export class LedgerService {
    * Excedente de una corrección de obligación: dinero legítimamente
    * recibido que ya no tiene obligación que lo respalde.
    *
-   * - SALDO_FAVOR: el cliente tiene un crédito a su favor → pasivo 2.4
-   *   (Ajustes Pendientes). Los débitos revierten el reconocimiento que el
-   *   pago original hizo en 1.3.1 (capital), 3.1 (interés) y 3.2 (mora).
-   * - DEVOLUCION: el dinero sale por caja → la misma reversa pero el
-   *   crédito va a la cuenta de caja indicada.
+   * El cliente tiene un crédito a su favor → pasivo 2.4 (Ajustes
+   * Pendientes). Los débitos revierten el reconocimiento que el pago
+   * original hizo en 1.3.1 (capital), 3.1 (interés) y 3.2 (mora).
    */
   async registrarExcedenteCuota(
     params: {
@@ -1290,7 +1304,6 @@ export class LedgerService {
       capital: number;
       interes: number;
       mora: number;
-      contrapartida: 'SALDO_FAVOR' | { cuentaCaja: string; cajaId: string };
       createdBy: string;
     },
     tx?: TransaccionPrisma,
@@ -1301,16 +1314,7 @@ export class LedgerService {
     if (params.capital > 0) lines.push({ accountCode: '1.3.1', debitAmount: params.capital });
     if (params.interes > 0) lines.push({ accountCode: '3.1', debitAmount: params.interes });
     if (params.mora > 0) lines.push({ accountCode: '3.2', debitAmount: params.mora });
-    if (params.contrapartida === 'SALDO_FAVOR') {
-      lines.push({ accountCode: '2.4', creditAmount: total });
-    } else {
-      lines.push({
-        accountCode: params.contrapartida.cuentaCaja,
-        creditAmount: total,
-        cajaId: params.contrapartida.cajaId,
-        cajaDelta: -total,
-      });
-    }
+    lines.push({ accountCode: '2.4', creditAmount: total });
     return this.registrarAsiento(
       {
         referenceType: 'AJUSTE',

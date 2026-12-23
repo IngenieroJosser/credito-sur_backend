@@ -360,6 +360,14 @@ model Prestamo {
   interesCondonado     Decimal              @default(0) @db.Decimal(12, 2)
   interesMoraPagado    Decimal              @default(0) @db.Decimal(12, 2)
   saldoPendiente       Decimal              @default(0) @db.Decimal(12, 2)
+  /// Excedente de pagos ya liquidado contra las obligaciones que quedaron
+  /// cortas al cerrar el crédito (asiento 2.4 → 1.3.1/3.1/3.2). El excedente
+  /// recibido y aún no liquidado es `saldo a favor` del cliente: la suma de
+  /// `detalles_pago.montoExcedente` vigentes menos este valor.
+  excedenteLiquidado        Decimal  @default(0) @db.Decimal(12, 2)
+  /// Asiento de la liquidación del excedente: si el crédito reabre hay que
+  /// revertirlo para devolver el saldo a favor a 2.4.
+  excedenteLiquidadoEntryId String?
   creadoEn             DateTime             @default(now())
   actualizadoEn        DateTime             @updatedAt
   eliminadoEn          DateTime?
@@ -564,6 +572,10 @@ model DetallePago {
   montoInteresMora Decimal  @db.Decimal(10, 2)
   /// NULL cuando el pago se registró sin trazabilidad de condonación.
   interesCondonado        Decimal? @db.Decimal(10, 2)
+  /// Dinero recibido por encima de la obligación de la cuota: queda anotado
+  /// en la misma cuota (como en la tarjeta física) y se reconoce como saldo
+  /// a favor del cliente (pasivo 2.4) hasta que cubre las cuotas del final.
+  montoExcedente          Decimal  @default(0) @db.Decimal(12, 2)
   montoCuotaResultante    Decimal? @db.Decimal(10, 2)
   pagadoCuotaResultante   Decimal? @db.Decimal(10, 2)
   interesCuotaResultante  Decimal? @db.Decimal(10, 2)

@@ -42,6 +42,7 @@ import {
 import { LedgerService } from '../accounting/ledger.service';
 import { resolverFechaEfectivaOperativa } from '../common/fecha-efectiva-operacion';
 import { aplicarCobro, aplicacionVigente } from '../payments/aplicacion-de-cobro';
+import { liquidarExcedenteSiCierra } from '../payments/liquidacion-excedente';
 import { asegurarCuotaParaSaldoDescubierto } from '../payments/ampliacion-automatica';
 import { aplicarEfectosBajaPorPerdida } from '../loans/baja-por-perdida';
 import {
@@ -2238,7 +2239,7 @@ export class ApprovalsService {
           `No se puede aplicar pago: préstamo en estado ${prestamoActual.estado}`,
         );
       }
-      if (montoTotal > Number(prestamoActual.saldoPendiente || 0) + 1) {
+      if (montoTotal > Number(prestamoActual.saldoPendiente || 0)) {
         throw new BadRequestException(
           `El monto del pago (${montoTotal}) no puede ser mayor al saldo pendiente del préstamo (${prestamoActual.saldoPendiente})`,
         );
@@ -2272,6 +2273,7 @@ export class ApprovalsService {
         interesTotal,
         moraTotal,
         interesCondonado,
+        excedenteTotal,
       } = aplicarCobro(prestamoActual, montoTotal, fechaPagoBogota, {
         tipo: tipoRegistro,
         cuotaId: cuotaId || undefined,
@@ -2283,8 +2285,15 @@ export class ApprovalsService {
       // fracciones aquí las arrastraba a la descomposición del pago.
       const interesTotalFinal = pesos(interesTotal);
       const moraTotalFinal = pesos(moraTotal);
+      // El excedente no es capital ni interés: queda como saldo a favor del
+      // cliente (pasivo 2.4) hasta que el plan se agota y las cuotas del
+      // final quedan cortas — ahí se liquida contra ellas.
+      const excedenteTotalFinal = pesos(excedenteTotal ?? 0);
       const capitalTotalFinal = pesos(
-        montoTotal - interesTotalFinal - moraTotalFinal,
+        montoTotal -
+          excedenteTotalFinal -
+          interesTotalFinal -
+          moraTotalFinal,
       );
 
       const pago = await tx.pago.create({
@@ -2411,6 +2420,20 @@ export class ApprovalsService {
         },
       });
 
+      /*
+       * Crédito cerrado por transferencia: el saldo a favor que quedó en 2.4
+       * se liquida contra las cuotas del final que quedaron cortas.
+       */
+      if (prestamoQuedaPagado) {
+        await liquidarExcedenteSiCierra(
+          tx,
+          { ...prestamoActual, estado: nuevoEstadoPrestamo },
+          aprobadoPorId || approval.solicitadoPorId || cobradorId,
+          this.ledgerService,
+          fechaPagoBogota,
+        );
+      }
+
       // El pago ya se aplicó: el riesgo del cliente se recalcula aquí, no en
       // la corrida de las 6 a. m. — la misma regla que el pago en efectivo.
       await recalcularResumenMoraCliente(tx, prestamoActual.clienteId);
@@ -2466,6 +2489,14 @@ export class ApprovalsService {
                   {
                     accountCode: '3.2',
                     creditAmount: moraTotalFinal,
+                  },
+                ]
+              : []),
+            ...(excedenteTotalFinal > 0
+              ? [
+                  {
+                    accountCode: '2.4',
+                    creditAmount: excedenteTotalFinal,
                   },
                 ]
               : []),

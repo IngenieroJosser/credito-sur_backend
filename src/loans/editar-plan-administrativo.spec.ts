@@ -1,4 +1,4 @@
-import { Prisma, RolUsuario } from '@prisma/client';
+import { RolUsuario } from '@prisma/client';
 import type { UsuarioAutenticado } from '../common/types';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
 import type { PrismaService } from '../prisma/prisma.service';
@@ -133,12 +133,6 @@ function prismaDePrueba(opciones: { conAsiento?: boolean } = {}) {
 }
 
 describe('editarPlanAdministrativo', () => {
-  const correccion = {
-    version: 3,
-    correccionesCuotas: [
-      { cuotaId: 'cuota-1', montoCapital: 250000, montoInteres: 15000 },
-    ],
-  };
   function liquidado() {
     const base = prismaDePrueba();
     base.tx.prestamo.findFirst.mockResolvedValue({
@@ -417,37 +411,6 @@ describe('editarPlanAdministrativo', () => {
     // Sin historial protegido las 4 cuotas se regeneran: el capital repartido
     // debe ser el NUEVO monto (1.2M), no el registrado (1M).
     expect(capitalPlan).toBe(1_200_000);
-  });
-
-  it('no selecciona una caja por defecto ni el último de dos ingresos de cajas distintas', async () => {
-    const { prisma, tx } = liquidado();
-    const cambios = {
-      ...correccion,
-      tratamientoExcedente: 'DEVOLUCION' as const,
-    };
-    const simular = () =>
-      editarPlanAdministrativo(prisma, 'prestamo-1', cambios, admin, calcular, {
-        confirmar: undefined,
-        ledger: ledger,
-        generarNumero: undefined,
-      });
-    await expect(simular()).rejects.toThrow(/pagos vigentes/);
-    tx.detallePago.findMany.mockResolvedValue(
-      ['a', 'b'].map((numeroPago) => ({
-        cuotaId: 'cuota-1',
-        monto: 5000,
-        pago: { numeroPago, montoTotal: new Prisma.Decimal(5000) },
-      })),
-    );
-    tx.transaccion.findMany.mockResolvedValue(
-      ['a', 'b'].map((cajaId) => ({
-        referenciaId: cajaId,
-        monto: new Prisma.Decimal(5000),
-        cajaId,
-      })),
-    );
-    await expect(simular()).rejects.toThrow(/única caja/);
-    expect(tx.transaccion.create).not.toHaveBeenCalled();
   });
 
   it('corrige la fecha de origen de un crédito ya desembolsado sin exigir ajuste de cartera', async () => {
@@ -911,7 +874,7 @@ describe('editarPlanAdministrativo', () => {
     expect(sim.totalFinal).toBe(850_000);
   });
 
-  it('al corregir varias cuotas con excedente a CAPITAL actualiza saldo, capitalPagado y cuotas destino', async () => {
+  it('al corregir varias cuotas con excedente lo reconoce como saldo a favor y actualiza los totales del crédito', async () => {
     const creditoArticulo = {
       ...creditoContabilizado,
       tipoPrestamo: 'ARTICULO',
@@ -968,7 +931,6 @@ describe('editarPlanAdministrativo', () => {
     });
     const cambios = {
       version: 3,
-      tratamientoExcedente: 'CAPITAL' as const,
       correccionesCuotas: [
         { cuotaId: 'cuota-1', montoCapital: 170_000, montoInteres: 0, montoPagado: 200_000 },
         { cuotaId: 'cuota-2', montoCapital: 170_000, montoInteres: 0, montoPagado: 250_000 },
@@ -985,10 +947,10 @@ describe('editarPlanAdministrativo', () => {
     );
 
     expect(sim.excedente?.total).toBe(110_000);
-    expect(sim.saldoPendiente).toBe(230_000);
+    expect(sim.saldoPendiente).toBe(340_000);
     expect(Number(sim.cuotas?.[0]?.montoPagado)).toBe(170_000);
     expect(Number(sim.cuotas?.[1]?.montoPagado)).toBe(170_000);
-    expect(Number(sim.cuotas?.[2]?.montoPagado)).toBe(110_000);
+    expect(Number(sim.cuotas?.[2]?.montoPagado)).toBe(0);
 
     await editarPlanAdministrativo(
       prisma,
@@ -1012,9 +974,11 @@ describe('editarPlanAdministrativo', () => {
     expect(updatePrestamo).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
+          // El excedente queda como saldo a favor (pasivo 2.4), no como
+          // capital pagado: solo los $340.000 aplicados a cuotas son capital.
           totalPagado: 450_000,
-          capitalPagado: 450_000,
-          saldoPendiente: 230_000,
+          capitalPagado: 340_000,
+          saldoPendiente: 340_000,
         }),
       }),
     );

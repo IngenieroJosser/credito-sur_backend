@@ -223,6 +223,15 @@ function buildMockPrisma(overrides: Record<string, unknown> = {}) {
       update: jest.fn().mockResolvedValue({}),
     },
     transaccion: { create: jest.fn().mockResolvedValue({}) },
+    /*
+     * Al cerrar un crédito, el saldo a favor acumulado en 2.4 se liquida
+     * contra las cuotas del final; esa liquidación arranca sumando
+     * `montoExcedente` de los detalles vigentes. Sin este doble la consulta
+     * revienta; `0` deja claro que estos casos no traen excedente.
+     */
+    detallePago: {
+      aggregate: jest.fn().mockResolvedValue({ _sum: { montoExcedente: 0 } }),
+    },
     $queryRaw: jest.fn().mockResolvedValue([]),
   };
 
@@ -1481,15 +1490,19 @@ describe('PaymentsService', () => {
         }),
       );
 
-      // El pago cubre la cuota 1 entera (120.000 de interés) y deja 80.000
-      // de capital en la cuota 2: el interés recuperado es exactamente el
-      // del crédito, nunca más.
+      // El pago cubre la cuota 1 entera (120.000 de interés y 600.000 de
+      // capital); los 80.000 que sobran quedan como saldo a favor anotado en
+      // esa misma cuota —no prepagan la cuota 2 que nació por el saldo
+      // descubierto—. El interés recuperado es exactamente el del crédito,
+      // nunca más.
       const descomposicion = pagoRegistrado(resultado).descomposicion as {
         interesRecuperado: number;
         capitalRecuperado: number;
+        excedenteTotal: number;
       };
       expect(descomposicion.interesRecuperado).toBe(120000);
-      expect(descomposicion.capitalRecuperado).toBe(680000);
+      expect(descomposicion.capitalRecuperado).toBe(600000);
+      expect(descomposicion.excedenteTotal).toBe(80000);
       expect(prisma._txMock.prestamo.update).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({

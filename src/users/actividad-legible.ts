@@ -66,6 +66,7 @@ export const FRASES: Record<string, string> = {
   REGISTRAR_PAGO: 'Registró un pago',
   PAGO: 'Registró un pago',
   REVERSAR_PAGO: 'Reversó un pago',
+  REVERSAR_LIQUIDACION_EXCEDENTE: 'Reversó la liquidación de un saldo a favor',
   CORREGIR_FECHA_PAGO: 'Corrigió la fecha de un pago',
   CORREGIR_FECHA_CUOTA: 'Corrigió la fecha de una cuota',
   ASIGNAR_MORA: 'Asignó mora',

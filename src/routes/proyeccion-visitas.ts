@@ -1554,13 +1554,14 @@ function cuotaObjetivoDesdePago(pago: PagoDeLaJornada, fechaKey: string) {
   const pagada = CUOTA_ESTADOS_PAGADA.has(estado);
   const anulada = CUOTA_ESTADOS_ANULADA.has(estado);
   const estadoTerminal = pagada || anulada;
-  const montoPagado = Math.max(
+  const montoAplicado = Math.max(
     Number(cuota.montoPagado || 0),
     Number(detalle?.monto || 0),
   );
+  const montoPagado = montoAplicado + Number(detalle?.montoExcedente ?? 0);
   const saldoCuota = estadoTerminal
     ? 0
-    : Math.max(0, montoCuota - montoPagado);
+    : Math.max(0, montoCuota - montoAplicado);
   const esCuotaFuturaEnFechaOperativa = fechaEfectivaKey > fechaKey;
   const saldoExigibleEnFechaOperativa =
     estadoTerminal || esCuotaFuturaEnFechaOperativa ? 0 : saldoCuota;

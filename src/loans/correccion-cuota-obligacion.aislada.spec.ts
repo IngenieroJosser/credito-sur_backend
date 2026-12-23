@@ -233,16 +233,12 @@ describeConBaseAislada(
       montoInteresMora?: number;
       montoPagado?: number;
     };
-    type TratamientoExcedente = 'VENCIDAS' | 'CAPITAL' | 'SALDO_FAVOR' | 'DEVOLUCION';
-
     const dtoCorreccion = (
       m: Escenario,
       correcciones: CorreccionCuotaSpec[],
-      tratamientoExcedente?: TratamientoExcedente,
     ): EditarPlanAdministrativoDto => ({
       version: m.credito.version,
       correccionesCuotas: correcciones,
-      ...(tratamientoExcedente ? { tratamientoExcedente } : {}),
     });
 
     const dtoConfirmacion = (
@@ -276,9 +272,8 @@ describeConBaseAislada(
     async function simularCorreccion(
       m: Escenario,
       correcciones: CorreccionCuotaSpec[],
-      tratamientoExcedente?: TratamientoExcedente,
     ) {
-      const cambios = dtoCorreccion(m, correcciones, tratamientoExcedente);
+      const cambios = dtoCorreccion(m, correcciones);
       const simulacion = await editarPlanAdministrativo(
         prisma, m.credito.id, cambios, actorDe(m), calcular,{ confirmar: undefined, ledger: ledger(), generarNumero: undefined });
       return { cambios, simulacion };
@@ -413,7 +408,7 @@ describeConBaseAislada(
         const cuota = m.credito.cuotas[0];
         const { cambios, simulacion } = await simularCorreccion(m, [
           { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-        ], 'SALDO_FAVOR');
+        ]);
         expect(simulacion.excedente?.total).toBe(10000);
         expect(simulacion.excedente?.remanentes).toEqual([
           expect.objectContaining({ monto: 10000, numeroCuota: 1 }),
@@ -461,7 +456,7 @@ describeConBaseAislada(
         // 9.000 de más quedan registrados como excedente (saldo a favor).
         const primera = await simularCorreccion(m, [
           { cuotaId: cuota.id, montoCapital: 160000, montoInteres: 10000 },
-        ], 'SALDO_FAVOR');
+        ]);
         expect(primera.simulacion.excedente?.total).toBe(9000);
         await confirmarCorreccion(m, primera.cambios, primera.simulacion,
           'El valor pactado era menor a lo aplicado.');
@@ -480,7 +475,7 @@ describeConBaseAislada(
             montoInteres: 10000,
             montoPagado: 179000,
           },
-        ], 'SALDO_FAVOR');
+        ]);
         expect(segunda.simulacion.excedente?.total ?? 0).toBe(0);
         await confirmarCorreccion(m, segunda.cambios, segunda.simulacion,
           'Se vuelve a guardar la misma corrección.');
@@ -500,7 +495,7 @@ describeConBaseAislada(
       }
     });
 
-    it('excedente con tratamiento VENCIDAS se aplica a la obligación vencida más antigua', async () => {
+    it('el excedente queda como saldo a favor en la cuota de origen sin tocar las demás', async () => {
       const m = await montarCredito({
         conDesembolso: true,
         conPago: true,
@@ -513,61 +508,29 @@ describeConBaseAislada(
       });
       try {
         const cuota = m.credito.cuotas[0];
-        const vencida = m.credito.cuotas[1];
+        const otra = m.credito.cuotas[1];
         const { cambios, simulacion } = await simularCorreccion(m, [
           { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-        ], 'VENCIDAS');
-        expect(simulacion.excedente?.aplicaciones).toEqual([
-          expect.objectContaining({ numeroCuota: 2, monto: 10000, tratamiento: 'VENCIDAS' }),
+        ]);
+        expect(simulacion.excedente?.remanentes).toEqual([
+          expect.objectContaining({ monto: 10000, numeroCuota: 1 }),
         ]);
         await confirmarCorreccion(m, cambios, simulacion,
-          'Excedente aplicado a la cuota vencida.');
+          'El abono superó la obligación corregida.');
         const cuotas = await cuotasDe(m.credito.id);
         expect(cuotas[0].estado).toBe('PAGADA');
-        expect(cuotas[1].id).toBe(vencida.id);
-        expect(Number(cuotas[1].montoPagado)).toBe(30000);
+        expect(Number(cuotas[0].montoPagado)).toBe(40000);
+        // La cuota 2 conserva su obligación y su abono: el excedente no se
+        // reparte ni prepaga otras cuotas.
+        expect(cuotas[1].id).toBe(otra.id);
+        expect(Number(cuotas[1].montoPagado)).toBe(20000);
         const ajustes = await prisma.ajusteCuota.findMany({ where: { prestamoId: m.credito.id } });
         expect(ajustes).toHaveLength(1);
         expect(ajustes[0]).toMatchObject({
-          tratamiento: 'VENCIDAS',
-          cuotaOrigenId: cuota.id, cuotaDestinoId: vencida.id,
+          tratamiento: 'SALDO_FAVOR',
+          cuotaOrigenId: cuota.id, cuotaDestinoId: null,
         });
         expect(Number(ajustes[0].monto)).toBe(10000);
-      } finally {
-        await limpiar(m);
-      }
-    });
-
-    it('excedente con tratamiento CAPITAL prepaga capital y condona el interés no corrido', async () => {
-      const m = await montarCredito({
-        conDesembolso: true,
-        conPago: true,
-        cuotas: [
-          { capital: 90000, interes: 15000, pagado: 50000, estado: 'PARCIAL' },
-          { capital: 100000, interes: 10000 },
-          { capital: 100000, interes: 10000 },
-        ],
-        fechas: ['2025-06-10', '2099-01-10', '2099-02-10'],
-      });
-      try {
-        const cuota = m.credito.cuotas[0];
-        const siguiente = m.credito.cuotas[1];
-        const { cambios, simulacion } = await simularCorreccion(m, [
-          { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-        ], 'CAPITAL');
-        // El excedente prepaga capital desde la primera cuota futura hacia adelante.
-        expect(simulacion.excedente!.total).toBe(10000);
-        const aplicaciones = simulacion.excedente!.aplicaciones;
-        expect(aplicaciones.length).toBeGreaterThan(0);
-        expect(aplicaciones.some((a) => a.numeroCuota === 2)).toBe(true);
-        await confirmarCorreccion(m, cambios, simulacion,
-          'Excedente aplicado como abono a capital.');
-        const cuotas = await cuotasDe(m.credito.id);
-        const adelantada = cuotas[1];
-        expect(adelantada.id).toBe(siguiente.id);
-        expect(Number(adelantada.montoPagado)).toBeGreaterThan(0);
-        const despues = await prisma.prestamo.findUniqueOrThrow({ where: { id: m.credito.id } });
-        expect(Number(despues.interesCondonado)).toBeGreaterThan(0);
       } finally {
         await limpiar(m);
       }
@@ -586,7 +549,7 @@ describeConBaseAislada(
         const cuota = m.credito.cuotas[0];
         const { cambios, simulacion } = await simularCorreccion(m, [
           { cuotaId: cuota.id, montoCapital: 70000, montoInteres: 10000 },
-        ], 'SALDO_FAVOR');
+        ]);
         expect(simulacion.excedente?.total).toBe(25000);
         expect(simulacion.estadoPropuesto).toBe('PAGADO');
         await confirmarCorreccion(m, cambios, simulacion,
@@ -605,19 +568,6 @@ describeConBaseAislada(
       } finally {
         await limpiar(m);
       }
-    });
-
-    it('no inventa caja para un excedente histórico sin recaudo comprobable', async () => {
-      const m = await montarCredito({
-        historico: true, cuotas: [{ capital: 90000, interes: 15000, pagado: 50000 }],
-      });
-      try {
-        await expect(editarPlanAdministrativo(prisma, m.credito.id, {
-          version: m.credito.version, tratamientoExcedente: 'DEVOLUCION',
-          correccionesCuotas: [{ cuotaId: m.credito.cuotas[0].id, montoCapital: 30000, montoInteres: 10000 }],
-        }, actorDe(m), calcular,{ confirmar: undefined, ledger: ledger(), generarNumero: undefined })).rejects.toThrow(/pagos vigentes/);
-        expect(await prisma.transaccion.count({ where: { creadoPorId: m.usuario.id } })).toBe(0);
-      } finally { await limpiar(m); }
     });
 
     it('solo reabre el crédito al confirmar una cuota corregida con deuda', async () => {
@@ -641,43 +591,6 @@ describeConBaseAislada(
         expect(despues.estado).toBe('EN_MORA');
         expect(despues.cuotas[0]).toMatchObject({ estado: 'PARCIAL', fechaPago: null });
       } finally { await limpiar(m); }
-    });
-
-    it('devolución autorizada registra EGRESO de caja en la caja que recibió el pago', async () => {
-      const m = await montarCredito({
-        conDesembolso: true,
-        conPago: true,
-        conCaja: true,
-        conTransaccionPago: true,
-        cuotas: [
-          { capital: 90000, interes: 15000, pagado: 50000, estado: 'PARCIAL' },
-          { capital: 100000, interes: 10000 },
-        ],
-        fechas: ['2025-06-10', '2099-01-10'],
-      });
-      try {
-        const cuota = m.credito.cuotas[0];
-        const { cambios, simulacion } = await simularCorreccion(m, [
-          { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-        ], 'DEVOLUCION');
-        await confirmarCorreccion(m, cambios, simulacion,
-          'Se devuelve el excedente en caja.');
-        const egreso = await prisma.transaccion.findFirstOrThrow({
-          where: { referenciaId: m.credito.id, tipoReferencia: 'DEVOLUCION_EXCEDENTE' },
-        });
-        expect(egreso.tipo).toBe('EGRESO');
-        expect(Number(egreso.monto)).toBe(10000);
-        expect(egreso.cajaId).toBe(m.cajaId);
-        const caja = await prisma.caja.findUniqueOrThrow({ where: { id: m.cajaId! } });
-        expect(Number(caja.saldoActual)).toBe(40000);
-        const ajustes = await prisma.ajusteCuota.findMany({ where: { prestamoId: m.credito.id } });
-        expect(ajustes[0]).toMatchObject({
-          tratamiento: 'DEVOLUCION', transaccionId: egreso.id,
-        });
-        expect(ajustes[0].journalEntryId).not.toBeNull();
-      } finally {
-        await limpiar(m);
-      }
     });
 
     it('conserva prórroga y corrige el cargo de mora de la cuota', async () => {
@@ -709,7 +622,7 @@ describeConBaseAislada(
       }
     });
 
-    it('crédito con intereses condonados conserva el condonado y suma el nuevo', async () => {
+    it('la corrección no altera el interés ya condonado del crédito', async () => {
       const m = await montarCredito({
         conDesembolso: true,
         conPago: true,
@@ -725,11 +638,12 @@ describeConBaseAislada(
         const cuota = m.credito.cuotas[0];
         const { cambios, simulacion } = await simularCorreccion(m, [
           { cuotaId: cuota.id, montoCapital: 30000, montoInteres: 10000 },
-        ], 'CAPITAL');
+        ]);
         await confirmarCorreccion(m, cambios, simulacion,
-          'Excedente a capital con interés ya condonado.');
+          'El excedente queda como saldo a favor, sin condonar interés.');
         const despues = await prisma.prestamo.findUniqueOrThrow({ where: { id: m.credito.id } });
-        expect(Number(despues.interesCondonado)).toBeGreaterThanOrEqual(5000);
+        // Sin condonación: el condonado registrado no cambia.
+        expect(Number(despues.interesCondonado)).toBe(5000);
       } finally {
         await limpiar(m);
       }
@@ -988,7 +902,7 @@ describeConBaseAislada(
       }
     });
 
-    it('un abonado corregido por encima de la cuota exige tratar el excedente', async () => {
+    it('un abonado corregido por encima de la cuota queda como saldo a favor, sin exigir tratamiento', async () => {
       const m = await montarCredito({
         historico: true,
         cuotas: [
@@ -999,13 +913,13 @@ describeConBaseAislada(
       });
       try {
         const cuota = m.credito.cuotas[0];
-        await expect(intentoCorreccion(m, {
-          cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 150000,
-        })).rejects.toThrow(/excedente/);
         const { cambios, simulacion } = await simularCorreccion(m, [
           { cuotaId: cuota.id, montoCapital: 90000, montoInteres: 15000, montoPagado: 150000 },
-        ], 'SALDO_FAVOR');
+        ]);
         expect(simulacion.excedente!.total).toBe(45000);
+        expect(simulacion.excedente!.remanentes).toEqual([
+          expect.objectContaining({ numeroCuota: 1, monto: 45000 }),
+        ]);
         await confirmarCorreccion(m, cambios, simulacion,
           'El abono real fue mayor que la cuota pactada.');
         const despues = await prisma.prestamo.findUniqueOrThrow({ where: { id: m.credito.id } });
@@ -1043,11 +957,11 @@ describeConBaseAislada(
         const cuota1 = antes[0];
         const { cambios, simulacion } = await simularCorreccion(m, [
           { cuotaId: cuota1.id, montoCapital: 99500, montoInteres: 0 },
-        ], 'VENCIDAS');
-        // El excedente de $500 va solo a la vencida más antigua (cuota 3).
+        ]);
+        // El excedente de $500 queda como saldo a favor en la cuota de origen.
         expect(simulacion.excedente?.total).toBe(500);
-        expect(simulacion.excedente?.aplicaciones).toEqual([
-          expect.objectContaining({ numeroCuota: 3, monto: 500 }),
+        expect(simulacion.excedente?.remanentes).toEqual([
+          expect.objectContaining({ numeroCuota: 1, monto: 500 }),
         ]);
         await confirmarCorreccion(m, cambios, simulacion,
           'La cuota 1 quedó en $99.500 según la tarjeta.');
@@ -1065,9 +979,9 @@ describeConBaseAislada(
           expect(despues[i].fechaPago?.getTime() ?? null)
             .toBe(antes[i].fechaPago?.getTime() ?? null);
         }
-        // Cuota 3 solo recibió el excedente: $50.500 abonados, misma cuota.
+        // La cuota 3 no recibe el excedente: conserva su obligación y abono.
         expect(Number(despues[2].monto)).toBe(100000);
-        expect(Number(despues[2].montoPagado)).toBe(50500);
+        expect(Number(despues[2].montoPagado)).toBe(50000);
         expect(despues[2].estado).toBe('PARCIAL');
         expect(despues[2].fechaVencimiento.getTime())
           .toBe(antes[2].fechaVencimiento.getTime());

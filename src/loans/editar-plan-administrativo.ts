@@ -222,17 +222,14 @@ type CorreccionInfo = {
 
 interface ExcedenteInfo {
   total: number;
-  tratamiento: EditarPlanAdministrativoDto['tratamientoExcedente'] | null;
-  aplicaciones: ResultadoExcedente['aplicaciones'];
+  /** El excedente se registra siempre como saldo a favor (pasivo 2.4). */
   remanentes: ResultadoExcedente['remanentes'];
-  interesCondonadoAdicional: number;
   saldoAFavor: number;
 }
 
 export interface ResultadoEdicionPlan {
   huella: string;
   interesTotal: number;
-  devolucion: { cajaId: string; nombre: string; cuentaCaja: string } | null;
   totalFinal: number;
   ajusteCartera: AjusteCarteraEdicion | null;
   ajusteVenta: AjusteVentaEdicion | null;
@@ -269,7 +266,6 @@ interface PlanEditado {
   futuras: CuotaFuturaPlan[];
   nuevas: CuotaCorregida[];
   excedenteResult: ResultadoExcedente;
-  excedenteAplicado: number;
   remanenteTotal: number;
   saldoFinal: number;
   fechaPrimerCobro: Date | null | undefined;
@@ -304,71 +300,6 @@ function cuotasConPagos(credito: CreditoEdicion) {
       0,
     ),
   }));
-}
-
-async function cajaDeDevolucion(
-  tx: TransaccionPrisma,
-  prestamoId: string,
-  remanentes: ResultadoExcedente['remanentes'],
-) {
-  const detalles = await tx.detallePago.findMany({
-    where: {
-      cuotaId: { in: remanentes.map((r) => r.origenCuotaId) },
-      pago: { prestamoId, reversion: null },
-    },
-    select: {
-      cuotaId: true,
-      monto: true,
-      pago: { select: { numeroPago: true, montoTotal: true } },
-    },
-  });
-  const porCuota = new Map<string, number>();
-  const pagos = new Map<string, Prisma.Decimal>();
-  for (const d of detalles) {
-    porCuota.set(d.cuotaId, (porCuota.get(d.cuotaId) ?? 0) + Number(d.monto));
-    pagos.set(d.pago.numeroPago, d.pago.montoTotal);
-  }
-  if (remanentes.some((r) => (porCuota.get(r.origenCuotaId) ?? 0) < r.monto)) {
-    throw new BadRequestException(
-      'La devolución requiere pagos vigentes comprobables. Concilie el excedente antes de devolver dinero.',
-    );
-  }
-  const ingresos = await tx.transaccion.findMany({
-    where: {
-      tipoReferencia: 'PAGO',
-      referenciaId: { in: [...pagos.keys()] },
-      tipo: 'INGRESO',
-    },
-    select: { cajaId: true, referenciaId: true, monto: true },
-  });
-  const cajas = new Set(ingresos.map((t) => t.cajaId));
-  if (
-    cajas.size !== 1 ||
-    ingresos.length !== pagos.size ||
-    new Set(ingresos.map((t) => t.referenciaId)).size !== pagos.size ||
-    ingresos.some(
-      (t) => !t.referenciaId || !pagos.get(t.referenciaId)?.eq(t.monto),
-    )
-  ) {
-    throw new BadRequestException(
-      'No se puede acreditar una única caja receptora. Concilie los ingresos antes de devolver el excedente.',
-    );
-  }
-  const caja = await tx.caja.findFirst({
-    where: { id: ingresos[0].cajaId, activa: true },
-    select: { id: true, codigo: true, tipo: true, nombre: true },
-  });
-  if (!caja) throw new BadRequestException('La caja receptora no está activa.');
-  return {
-    cajaId: caja.id,
-    nombre: caja.nombre,
-    cuentaCaja: cuentaContableCaja(caja.codigo, caja.tipo),
-  };
-}
-
-function cuentaContableCaja(codigo: string, tipo: string) {
-  if (codigo === 'CAJA-BANCO') return '1.1.2';
-  return tipo === 'RUTA' ? '1.2.1' : '1.1.1';
 }
 
 function costoArticuloEfectivo(
@@ -1105,7 +1036,6 @@ function construirPlanEditado(
   const { conservadas, futuras } = plan;
   const cierre = cerrarPlanConExcedente({
     credito,
-    cambios,
     hoy,
     plan,
     excedentes,
@@ -1115,7 +1045,6 @@ function construirPlanEditado(
   const {
     nuevas,
     excedenteResult,
-    excedenteAplicado,
     remanenteTotal,
     fechaPrimerCobro,
   } = cierre;
@@ -1144,27 +1073,11 @@ function construirPlanEditado(
         ),
       0,
     );
-    const capitalExcedente = excedenteResult.aplicaciones.reduce(
-      (s, a) => s + a.montoCapital,
-      0,
-    );
-    const interesExcedente = excedenteResult.aplicaciones.reduce(
-      (s, a) => s + a.montoInteres,
-      0,
-    );
-    const moraExcedente = excedenteResult.aplicaciones.reduce(
-      (s, a) => s + a.montoInteresMora,
-      0,
-    );
     const capitalPagado =
-      Number(credito.capitalPagado) +
-      (ajustesPagado?.capital ?? 0) +
-      capitalExcedente;
+      Number(credito.capitalPagado) + (ajustesPagado?.capital ?? 0);
     const interesPagado =
-      Number(credito.interesPagado) +
-      (ajustesPagado?.interes ?? 0) +
-      interesExcedente;
-    const moraPagada = Number(credito.interesMoraPagado ?? 0) + moraExcedente;
+      Number(credito.interesPagado) + (ajustesPagado?.interes ?? 0);
+    const moraPagada = Number(credito.interesMoraPagado ?? 0);
     saldoFinal = Math.max(
       0,
       Math.round(
@@ -1174,8 +1087,7 @@ function construirPlanEditado(
           moraPagada -
           capitalPagado -
           interesPagado +
-          moraPendiente -
-          excedenteResult.interesCondonadoAdicional) *
+          moraPendiente) *
           100,
       ) / 100,
     );
@@ -1218,7 +1130,6 @@ function construirPlanEditado(
     futuras,
     nuevas,
     excedenteResult,
-    excedenteAplicado,
     remanenteTotal,
     saldoFinal,
     fechaPrimerCobro,
@@ -1232,12 +1143,11 @@ function construirPlanEditado(
 }
 
 /**
- * Cierre del plan: completa las cuotas futuras para el motor, distribuye el
- * excedente según el tratamiento indicado y deriva saldo y estado finales.
+ * Cierre del plan: completa las cuotas futuras para el motor, reconoce el
+ * excedente como saldo a favor y deriva saldo y estado finales.
  */
 function cerrarPlanConExcedente(args: {
   credito: CreditoEdicion;
-  cambios: EditarPlanAdministrativoDto;
   hoy: string;
   plan: {
     conservadas: PlanCuotasRestantes['conservadas'];
@@ -1250,7 +1160,6 @@ function cerrarPlanConExcedente(args: {
 }) {
   const {
     credito,
-    cambios,
     hoy,
     plan,
     excedentes,
@@ -1259,9 +1168,8 @@ function cerrarPlanConExcedente(args: {
   } = args;
   const { conservadas, futuras } = plan;
   const nuevas = [...conservadas, ...futuras] as unknown as CuotaCorregida[];
-  // Las cuotas futuras aún no tienen fila: se les agregan los campos del
-  // motor para que la distribución del excedente las pueda tocar; sus
-  // ids reales se resuelven después de persistirlas.
+  // Las cuotas futuras aún no tienen fila: se les agregan los campos que usa
+  // el cálculo de mora pendiente y la persistencia.
   for (const c of nuevas) {
     if ((c as { pagos?: unknown }).pagos === undefined) {
       Object.assign(c, {
@@ -1274,39 +1182,15 @@ function cerrarPlanConExcedente(args: {
       });
     }
   }
-  if (excedentes.length && !cambios.tratamientoExcedente) {
-    throw new BadRequestException(
-      'La corrección genera un excedente a favor del cliente: indique su tratamiento.',
-    );
-  }
-  const excedenteResult: ResultadoExcedente = excedentes.length
-    ? distribuirExcedente(
-        nuevas,
-        excedentes,
-        cambios.tratamientoExcedente!,
-        hoy,
-      )
-    : {
-        cuotasTocadas: new Set<number>(),
-        aplicaciones: [],
-        remanentes: [],
-        interesCondonadoAdicional: 0,
-      };
-  // El dinero del excedente ya estaba recibido: aplicarlo a cuotas
-  // reduce la obligación pendiente; lo que queda sin aplicar es saldo
-  // a favor del cliente (pasivo propio), no deuda suya.
-  const excedenteAplicado = excedenteResult.aplicaciones.reduce(
-    (s, a) => s + a.monto,
-    0,
-  );
+  // El excedente se reconoce íntegro como saldo a favor (pasivo 2.4) en la
+  // cuota origen: no se reparte a otras cuotas ni prepaga capital.
+  const excedenteResult: ResultadoExcedente = distribuirExcedente(excedentes);
   const remanenteTotal = excedenteResult.remanentes.reduce(
     (s, r) => s + r.monto,
     0,
   );
-  const saldoFinal = Math.max(
-    0,
-    plan.saldo - excedenteAplicado - excedenteResult.interesCondonadoAdicional,
-  );
+  // El excedente no reduce la deuda del crédito: queda como saldo a favor.
+  const saldoFinal = Math.max(0, plan.saldo);
   const fechaPrimerCobro =
     conservadas.length > 0
       ? credito.fechaPrimerCobro
@@ -1325,7 +1209,6 @@ function cerrarPlanConExcedente(args: {
   return {
     nuevas,
     excedenteResult,
-    excedenteAplicado,
     remanenteTotal,
     saldoFinal,
     fechaPrimerCobro,
@@ -1438,10 +1321,7 @@ function construirInstantaneas(args: {
     : [];
   const excedenteInfo: ExcedenteInfo = {
     total: args.excedentes.reduce((s, exc) => s + exc.monto, 0),
-    tratamiento: cambios.tratamientoExcedente ?? null,
-    aplicaciones: args.excedenteResult.aplicaciones,
     remanentes: args.excedenteResult.remanentes,
-    interesCondonadoAdicional: args.excedenteResult.interesCondonadoAdicional,
     saldoAFavor: args.remanenteTotal,
   };
   return { antes, despues, correccionesInfo, excedenteInfo };
@@ -1617,18 +1497,9 @@ export async function editarPlanAdministrativo(
           cambioArticulo,
           soloProducto,
         );
-        const { conservadas, futuras, excedenteResult, remanenteTotal } = plan;
+        const { conservadas, futuras, remanenteTotal } = plan;
         const { ajusteCorreccion, contabilizado } =
           await resolverAjusteCorreccionContable(tx, entrada, plan);
-        const devolucion =
-          remanenteTotal > 0 && cambios.tratamientoExcedente === 'DEVOLUCION'
-            ? await cajaDeDevolucion(tx, id, excedenteResult.remanentes)
-            : null;
-        if (devolucion && !ledger?.registrarExcedenteCuota) {
-          throw new BadRequestException(
-            'La devolución requiere el registro contable de la salida.',
-          );
-        }
         const huella = huellaSnapshot({
           id,
           version: credito.version,
@@ -1638,7 +1509,6 @@ export async function editarPlanAdministrativo(
           ajusteVenta,
           cambioArticulo,
           ajusteCorreccion,
-          devolucion,
           correccionesCuotas: plan.correccionesInfo,
           excedente: plan.excedenteInfo,
           totalesPagados: [
@@ -1659,12 +1529,10 @@ export async function editarPlanAdministrativo(
         const resultado: ResultadoEdicionPlan = {
           huella,
           interesTotal: plan.interesTotalEfectivo,
-          devolucion,
           totalFinal:
             plan.montoEfectivo +
             plan.interesTotalEfectivo -
-            Number(credito.interesCondonado) -
-            excedenteResult.interesCondonadoAdicional,
+            Number(credito.interesCondonado),
           ajusteCartera,
           ajusteVenta,
           cambioArticulo,
@@ -1717,7 +1585,6 @@ export async function editarPlanAdministrativo(
           ajusteVenta,
           cambioArticulo,
           ajusteCorreccion,
-          devolucion,
           remanenteTotal,
           contabilizado,
           resultado,
@@ -1753,7 +1620,6 @@ interface ConfirmacionEdicion {
   ajusteVenta: AjusteVentaEdicion | null;
   cambioArticulo: CambioArticuloEdicion | null;
   ajusteCorreccion: AjusteCorreccionEdicion | null;
-  devolucion: { cajaId: string; nombre: string; cuentaCaja: string } | null;
   remanenteTotal: number;
   contabilizado: boolean;
   resultado: ResultadoEdicionPlan;
@@ -1773,14 +1639,10 @@ async function persistirCuotasYPrestamo(
     plan.cuotasCorregidas.slice(conservadas.length),
     futuras,
   );
-  // Las cuotas conservadas corregidas o tocadas por el excedente se
-  // actualizan aquí: `guardarCuotasFuturas` solo escribe la zona futura.
-  const numerosTocados = plan.excedenteResult.cuotasTocadas;
+  // Las cuotas conservadas corregidas se actualizan aquí:
+  // `guardarCuotasFuturas` solo escribe la zona futura.
   const idsCorregidas = new Set(correcciones.map((cor) => cor.cuotaId));
-  const tocadas = conservadas.filter(
-    (cuota) =>
-      numerosTocados.has(cuota.numeroCuota) || idsCorregidas.has(cuota.id),
-  );
+  const tocadas = conservadas.filter((cuota) => idsCorregidas.has(cuota.id));
   await Promise.all(
     tocadas.map((cuota) =>
       tx.cuota.update({
@@ -1820,42 +1682,18 @@ function datosActualizacionPrestamo(
     margenArticulo,
     saldoPendiente: plan.saldoFinal,
     interesTotal: plan.interesTotalEfectivo,
-    // Abonado corregido y excedentes aplicados: los acumulados del préstamo
-    // reflejan tanto lo cubierto en las cuotas corregidas como el capital/
-    // interés/mora aplicado a otras cuotas mediante excedentes.
+    // Abonado corregido: los acumulados del préstamo reflejan lo cubierto en
+    // las cuotas corregidas. El excedente no mueve estos acumulados: queda
+    // como saldo a favor del cliente.
     totalPagado: plan.ajustesPagado?.total
       ? Number(credito.totalPagado) + plan.ajustesPagado.total
       : undefined,
-    capitalPagado: (() => {
-      const capitalExcedente = plan.excedenteResult.aplicaciones.reduce(
-        (s, a) => s + a.montoCapital,
-        0,
-      );
-      const delta = (plan.ajustesPagado?.capital ?? 0) + capitalExcedente;
-      return delta ? Number(credito.capitalPagado) + delta : undefined;
-    })(),
-    interesPagado: (() => {
-      const interesExcedente = plan.excedenteResult.aplicaciones.reduce(
-        (s, a) => s + a.montoInteres,
-        0,
-      );
-      const delta = (plan.ajustesPagado?.interes ?? 0) + interesExcedente;
-      return delta ? Number(credito.interesPagado) + delta : undefined;
-    })(),
-    interesMoraPagado: (() => {
-      const moraExcedente = plan.excedenteResult.aplicaciones.reduce(
-        (s, a) => s + a.montoInteresMora,
-        0,
-      );
-      return moraExcedente
-        ? Number(credito.interesMoraPagado ?? 0) + moraExcedente
-        : undefined;
-    })(),
-    interesCondonado:
-      plan.excedenteResult.interesCondonadoAdicional > 0
-        ? Number(credito.interesCondonado) +
-          plan.excedenteResult.interesCondonadoAdicional
-        : undefined,
+    capitalPagado: plan.ajustesPagado?.capital
+      ? Number(credito.capitalPagado) + plan.ajustesPagado.capital
+      : undefined,
+    interesPagado: plan.ajustesPagado?.interes
+      ? Number(credito.interesPagado) + plan.ajustesPagado.interes
+      : undefined,
     tasaInteres: cambios.tasaInteres,
     tipoAmortizacion: cambios.tipoAmortizacion,
     plazoMeses:
@@ -2095,21 +1933,18 @@ async function registrarAsientoCorreccionObligacion(
 }
 
 /**
- * Excedente: redistribución sin asiento (mismo dinero re-designado),
- * saldo a favor como pasivo 2.4, devolución como salida de caja.
+ * Excedente: se reconoce como saldo a favor del cliente (pasivo 2.4) sobre la
+ * cuota origen. No redistribuye a otras cuotas ni sale de caja.
  */
 async function registrarExcedenteContable(
   tx: TransaccionPrisma,
   c: ConfirmacionEdicion,
 ) {
-  const { id, credito, actor, ledger, generarNumero, confirmar, plan } = c;
-  const { devolucion } = c;
+  const { id, actor, ledger, plan } = c;
   const { excedenteResult, remanenteTotal } = plan;
-  let transaccionDevolucion = null;
   let asientoExcedente = null;
-  const esDevolucion = confirmar.tratamientoExcedente === 'DEVOLUCION';
   if (remanenteTotal <= 0) {
-    return { transaccionDevolucion, asientoExcedente, esDevolucion };
+    return { asientoExcedente };
   }
   const capEx = excedenteResult.remanentes.reduce(
     (s, r) => s + r.montoCapital,
@@ -2123,43 +1958,6 @@ async function registrarExcedenteContable(
     (s, r) => s + r.montoInteresMora,
     0,
   );
-  if (devolucion) {
-    const { cajaId, cuentaCaja } = devolucion;
-    if (!generarNumero) {
-      throw new BadRequestException(
-        'No se pudo numerar la devolución del excedente.',
-      );
-    }
-    transaccionDevolucion = await tx.transaccion.create({
-      data: {
-        numeroTransaccion: generarNumero('DEV'),
-        cajaId,
-        tipo: TipoTransaccion.EGRESO,
-        monto: remanenteTotal,
-        descripcion: `Devolución de excedente por corrección de obligación — crédito #${credito.numeroPrestamo}`,
-        creadoPorId: actor.id,
-        tipoReferencia: 'DEVOLUCION_EXCEDENTE',
-        referenciaId: id,
-      },
-    });
-    asientoExcedente = await ledger?.registrarExcedenteCuota(
-      {
-        prestamoId: id,
-        capital: capEx,
-        interes: intEx,
-        mora: morEx,
-        contrapartida: { cuentaCaja, cajaId },
-        createdBy: actor.id,
-      },
-      tx,
-    );
-    if (!asientoExcedente?.id) {
-      throw new ConflictException(
-        'No se pudo contabilizar la devolución. No se registró la salida.',
-      );
-    }
-    return { transaccionDevolucion, asientoExcedente, esDevolucion };
-  }
   if (c.contabilizado && ledger?.registrarExcedenteCuota) {
     asientoExcedente = await ledger.registrarExcedenteCuota(
       {
@@ -2167,63 +1965,30 @@ async function registrarExcedenteContable(
         capital: capEx,
         interes: intEx,
         mora: morEx,
-        contrapartida: 'SALDO_FAVOR',
         createdBy: actor.id,
       },
       tx,
     );
   }
-  return { transaccionDevolucion, asientoExcedente, esDevolucion };
+  return { asientoExcedente };
 }
 
-/** Trazabilidad de cada aplicación y de cada remanente del excedente en ajustes_cuota. */
+/** Trazabilidad del excedente como saldo a favor en ajustes_cuota. */
 async function registrarAjustesCuota(
   tx: TransaccionPrisma,
   c: ConfirmacionEdicion,
   asientos: {
     asientoExcedente: { id: string } | null | undefined;
-    transaccionDevolucion: { id: string } | null | undefined;
   },
-  esDevolucion: boolean,
 ): Promise<string[]> {
   const { id, actor, plan } = c;
   const { excedenteResult } = plan;
   const ajustesCuotaIds: string[] = [];
-  if (!(
-    excedenteResult.aplicaciones.length || excedenteResult.remanentes.length
-  )) {
+  if (!excedenteResult.remanentes.length) {
     return ajustesCuotaIds;
   }
-  const cuotasPorNumero = new Map(
-    (
-      await tx.cuota.findMany({
-        where: { prestamoId: id },
-        select: { id: true, numeroCuota: true },
-      })
-    ).map((cuota) => [cuota.numeroCuota, cuota.id]),
-  );
-  const filas = await Promise.all([
-    ...excedenteResult.aplicaciones.map((app) => {
-      const destinoId = cuotasPorNumero.get(app.numeroCuota);
-      if (!destinoId)
-        throw new ConflictException(
-          'La cuota destino del excedente no existe.',
-        );
-      return tx.ajusteCuota.create({
-        data: {
-          prestamoId: id,
-          cuotaOrigenId: app.origenCuotaId,
-          cuotaDestinoId: destinoId,
-          monto: app.monto,
-          montoCapital: app.montoCapital,
-          montoInteres: app.montoInteres,
-          montoInteresMora: app.montoInteresMora,
-          tratamiento: app.tratamiento,
-          creadoPorId: actor.id,
-        },
-      });
-    }),
-    ...excedenteResult.remanentes.map((rem) =>
+  const filas = await Promise.all(
+    excedenteResult.remanentes.map((rem) =>
       tx.ajusteCuota.create({
         data: {
           prestamoId: id,
@@ -2232,14 +1997,13 @@ async function registrarAjustesCuota(
           montoCapital: rem.montoCapital,
           montoInteres: rem.montoInteres,
           montoInteresMora: rem.montoInteresMora,
-          tratamiento: esDevolucion ? 'DEVOLUCION' : 'SALDO_FAVOR',
+          tratamiento: 'SALDO_FAVOR',
           journalEntryId: asientos.asientoExcedente?.id ?? null,
-          transaccionId: asientos.transaccionDevolucion?.id ?? null,
           creadoPorId: actor.id,
         },
       }),
     ),
-  ]);
+  );
   ajustesCuotaIds.push(...filas.map((f) => f.id));
   return ajustesCuotaIds;
 }
@@ -2262,12 +2026,7 @@ async function confirmarEdicionPlan(
     detalle: confirmar.motivo,
   });
   const asientos = await registrarAjustesContables(tx, c);
-  const ajustesCuotaIds = await registrarAjustesCuota(
-    tx,
-    c,
-    asientos,
-    asientos.esDevolucion,
-  );
+  const ajustesCuotaIds = await registrarAjustesCuota(tx, c, asientos);
   const json = (data: unknown) =>
     structuredClone(data) as Prisma.InputJsonValue;
   await tx.registroAuditoria.create({
@@ -2290,8 +2049,6 @@ async function confirmarEdicionPlan(
         correccionesCuotas: plan.correccionesInfo,
         excedente: plan.excedenteInfo,
         ajustesCuotaIds,
-        devolucion: c.devolucion,
-        transaccionDevolucionId: asientos.transaccionDevolucion?.id ?? null,
         asientoAjusteId: asientos.asientoAjuste?.id ?? null,
         asientoVentaAjusteId: asientos.asientoVentaAjuste?.id ?? null,
         asientoCostoAjusteId: asientos.asientoCostoAjuste?.id ?? null,
