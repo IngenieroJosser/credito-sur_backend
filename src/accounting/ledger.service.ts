@@ -67,6 +67,13 @@ export interface RegistrarPagoParams {
   montoCapital: number;
   montoInteres: number;
   montoMora: number;
+  /**
+   * Dinero recibido por encima de la obligación de las cuotas exigibles.
+   * No es capital ni ingreso: queda como saldo a favor del cliente en el
+   * pasivo 2.4 hasta que el plan se agota y las cuotas del final quedan
+   * cortas — ahí se liquida contra ellas (ajustes_cuota).
+   */
+  montoExcedente?: number;
   metodoPago: MetodoPago;
   createdBy: string;
 }
@@ -487,8 +494,12 @@ export class LedgerService {
    *          3.2   Ingresos por Mora
    */
   async registrarPago(params: RegistrarPagoParams, tx?: TransaccionPrisma) {
+    const montoExcedente = params.montoExcedente ?? 0;
     const montoTotal =
-      params.montoCapital + params.montoInteres + params.montoMora;
+      params.montoCapital +
+      params.montoInteres +
+      params.montoMora +
+      montoExcedente;
     const caja = params.cajaReceptora;
     const accountCodeCaja = codigoCuentaCaja(caja, params.metodoPago);
 
@@ -515,12 +526,17 @@ export class LedgerService {
     if (params.montoMora > 0) {
       lines.push({ accountCode: '3.2', creditAmount: params.montoMora });
     }
+    if (montoExcedente > 0) {
+      // Saldo a favor del cliente: pasivo, no cartera ni ingreso. Se
+      // liquida contra las cuotas del final cuando el crédito cierra.
+      lines.push({ accountCode: '2.4', creditAmount: montoExcedente });
+    }
 
     return this.registrarAsiento(
       {
         referenceType: 'PAGO',
         referenceId: params.pagoId,
-        description: `Pago recibido — capital: ${formatCurrency(params.montoCapital)} | interés: ${formatCurrency(params.montoInteres)} | mora: ${formatCurrency(params.montoMora)}`,
+        description: `Pago recibido — capital: ${formatCurrency(params.montoCapital)} | interés: ${formatCurrency(params.montoInteres)} | mora: ${formatCurrency(params.montoMora)}${montoExcedente > 0 ? ` | saldo a favor: ${formatCurrency(montoExcedente)}` : ''}`,
         createdBy: params.createdBy,
         lines,
       },

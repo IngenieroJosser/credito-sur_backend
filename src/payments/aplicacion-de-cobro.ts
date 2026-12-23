@@ -1,5 +1,10 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { EstadoCuota, type Cuota, type DetallePago } from '@prisma/client';
+import {
+  EstadoCuota,
+  type Cuota,
+  type DetallePago,
+  type Prisma,
+} from '@prisma/client';
 import {
   formatCurrency,
   getBogotaDayKey,
@@ -25,7 +30,15 @@ type CuotaDeCobro = Pick<
   >[];
 };
 type AjustesDeCobro = { ajustesDestino?: NonNullable<CuotaDeCobro['detallesPago']> };
-type CreditoParaAplicar = { cuotas: (CuotaDeCobro & AjustesDeCobro)[] };
+type CreditoParaAplicar = {
+  cuotas: (CuotaDeCobro & AjustesDeCobro)[];
+  /**
+   * Saldo pendiente del crédito. Con él, la última cuota puede cobrarse por
+   * el remanente efectivo —los excedentes de cuotas anteriores ya bajaron el
+   * saldo— en vez de exigir el valor pleno de la cuota.
+   */
+  saldoPendiente?: Prisma.Decimal | number | null;
+};
 
 export const desgloseVigente = {
   where: { pago: { reversion: null } },
@@ -97,9 +110,18 @@ export function validarPagoOrdinario(
     );
   }
   const pendiente = truncCop(Number(cuota.monto) - Number(cuota.montoPagado));
-  if (pendiente <= 0 || monto !== pendiente) {
+  if (pendiente <= 0) {
     throw new BadRequestException(
-      `El pago ordinario debe ser exactamente ${formatCurrency(pendiente)}. Para otro importe use Abono.`,
+      `La cuota seleccionada cambió o ya no está pendiente. Actualice antes de pagar.`,
+    );
+  }
+  const saldo = credito.saldoPendiente == null
+    ? pendiente
+    : truncCop(Number(credito.saldoPendiente));
+  const aceptado = Math.min(pendiente, saldo);
+  if (monto !== aceptado) {
+    throw new BadRequestException(
+      `El pago ordinario debe ser exactamente ${formatCurrency(aceptado)}. Para otro importe use Abono.`,
     );
   }
   return cuota.id;
@@ -134,10 +156,20 @@ export function calcularAplicacionPago(
 
   const plan = aplicarCascadaEnCuotas(cuotasAplicables, montoTotal);
 
-  if (truncCop(plan.montoRestante) > 0) {
-    throw new BadRequestException(
-      'El monto del pago supera lo que se puede aplicar a las cuotas seleccionadas.',
-    );
+  /*
+   * El dinero que sobre las cuotas seleccionadas queda como excedente en la
+   * última cuota alcanzada —igual que en el abono—: se anota en la misma
+   * cuota y se reconoce como saldo a favor, sin tocar cuotas futuras.
+   */
+  const excedente = truncCop(plan.montoRestante);
+  if (excedente > 0) {
+    const ultima = plan.detallesPago.at(-1);
+    if (!ultima) {
+      throw new BadRequestException(
+        'El monto del pago supera lo que se puede aplicar a las cuotas seleccionadas.',
+      );
+    }
+    ultima.montoExcedente = excedente;
   }
 
   return {
@@ -147,6 +179,7 @@ export function calcularAplicacionPago(
     interesTotal: plan.interesTotal,
     moraTotal: plan.moraTotal,
     interesCondonado: 0,
+    excedenteTotal: excedente,
   };
 }
 
@@ -171,6 +204,7 @@ function aplicarCascadaEnCuotas(
     montoCapital: number;
     montoInteres: number;
     montoInteresMora: number;
+    montoExcedente?: number;
   }[] = [];
 
   const cuotasActualizar: CuotaActualizar[] = [];
@@ -268,50 +302,21 @@ function aplicarEnCuota(
 }
 
 /**
- * Un abono extraordinario cubre primero lo exigible y luego PREPAGA CAPITAL
- * de las cuotas futuras, empezando por la siguiente.
+ * Un abono extraordinario cubre las cuotas EXIGIBLES con la cascada normal
+ * (mora -> interes -> capital). El dinero que sobre todas las exigibles NO se
+ * reparte a cuotas futuras ni condona interés: queda como excedente en la
+ * última cuota alcanzada —la cuota del día, como en la tarjeta física— y se
+ * reconoce como saldo a favor del cliente (pasivo 2.4). Las cuotas
+ * siguientes siguen su curso normal a su valor pleno; el excedente solo
+ * achica el saldo del crédito y se liquida contra las cuotas del final
+ * cuando el plan se agota.
  *
- * ── El defecto que esto corrige ─────────────────────────────────────────────
- *
- * Un abono de $300.000 sobre un credito de cuotas de $40.000 se repartia por
- * la cascada normal y dejaba SIETE cuotas futuras en PAGADA, la octava en
- * PARCIAL y al cliente «al dia» hasta febrero del año siguiente: el cobrador
- * dejaba de visitarlo y la jornada daba por cumplidas obligaciones que todavia
- * no habian nacido. Reproducido contra la API del entorno aislado antes de
- * tocar nada.
- *
- * ── Lo que hace ahora ───────────────────────────────────────────────────────
- *
- * Dos fases, y la frontera es la FECHA EFECTIVA del abono:
- *
- *  1. Las cuotas EXIGIBLES -las que vencen ese dia o antes- se cubren con la
- *     cascada normal (mora -> interes -> capital). Es dinero que ya se debia.
- *
- *  2. Lo que sobre es un PREPAGO DE CAPITAL y se aplica desde la PRIMERA
- *     cuota futura hacia adelante: el dinero adelanta la cuota siguiente
- *     (y si la cubre, la que sigue), que queda paga antes de tiempo.
- *     Decision del negocio, aprobada explicitamente.
- *
- * ── El interes no corrido se condona ────────────────────────────────────────
- *
- * El interes de Credisur es plano: se calcula una vez al abrir el credito y se
- * reparte entre las cuotas. Quien paga por adelantado no debe el interes de
- * la parte que ya cubrio, asi que al adelantar capital de una cuota se le
- * quita su parte de interes proporcional y el abono solo tiene que cubrir
- * su CAPITAL. Tambien aprobada explicitamente.
- *
- * No hay asiento contable por esa condonacion: la cartera contable (1.3.1) se
- * carga con el CAPITAL -`montoFinanciado` es `prestamo.monto`-, y el interes
- * se reconoce como ingreso (3.1) a medida que se cobra. Condonar interes que
- * nunca se reconocio no mueve ninguna cuenta.
- *
- * Invariantes que se conservan, y por que importan:
- *  - la suma de los `detalles` del pago es exactamente el dinero recibido;
- *  - la suma de `montoPagado` de las cuotas es exactamente ese mismo dinero
- *    (el interes condonado se descuenta del `monto` de la cuota, no se suma
- *    como si alguien lo hubiera pagado);
- *  - el saldo pendiente sigue siendo la suma de lo que falta por cobrar, por
- *    lo que hay que restarle el abono MAS el interes condonado.
+ * Invariantes que se conservan:
+ *  - la suma de los `detalles` del pago es exactamente el dinero recibido
+ *    (`monto` aplicado + `montoExcedente`);
+ *  - la suma de `montoPagado` de las cuotas es el dinero APLICADO a
+ *    obligaciones; el excedente vive aparte en `montoExcedente`;
+ *  - el saldo pendiente baja por TODO el dinero recibido, excedente incluido.
  */
 type DetallePagoAbono = {
   cuotaId: string;
@@ -320,117 +325,24 @@ type DetallePagoAbono = {
   montoInteres: number;
   montoInteresMora: number;
   interesCondonado: number;
+  /**
+   * Dinero recibido por encima de la obligación de la cuota: queda anotado
+   * en la misma cuota (como en la tarjeta física) y se reconoce como saldo
+   * a favor del cliente hasta que el plan se agota y las cuotas del final
+   * quedan cortas. Nunca se prepaga ni se condona interés.
+   */
+  montoExcedente?: number;
   montoCuotaResultante?: number;
   pagadoCuotaResultante?: number;
   interesCuotaResultante?: number;
 };
 
-type AportePrepago = {
-  aplicar: number;
-  condonadoCuota: number;
-  nuevoInteres: number;
-  nuevoMonto: number;
-  montoPagadoFinal: number;
-  quedaPagada: boolean;
-};
-
-function aportePrepagoCuota(
-  cuota: CreditoParaAplicar['cuotas'][number],
-  excedente: number,
-): AportePrepago | null {
-  if (Number(cuota.montoInteresMora) > 0) return null;
-  const cCapital = Number(cuota.montoCapital);
-  const cInteres = Number(cuota.montoInteres);
-  const yaPagado = Number(cuota.montoPagado);
-  const pendientes = cuota.detallesPago?.length || cuota.ajustesDestino?.length
-    ? partesPendientes(cuota)
-    : null;
-  const capitalPendiente =
-    pendientes?.faltaCapital ?? cCapital - Math.min(yaPagado, cCapital);
-  const interesPendiente = pendientes?.faltaInteres ?? cInteres;
-
-  if (capitalPendiente <= 0) return null;
-
-  const aplicar = Math.min(excedente, capitalPendiente);
-
-  // Prorratea el interés aún no cobrado sobre el capital aún no pagado.
-  const condonadoCuota = truncCop(
-    (interesPendiente * aplicar) / capitalPendiente,
-  );
-
-  const nuevoInteres = cInteres - condonadoCuota;
-  const nuevoMonto = cCapital + nuevoInteres;
-  const nuevoMontoPagado = yaPagado + aplicar;
-  const quedaPagada = truncCop(nuevoMontoPagado) >= truncCop(nuevoMonto);
-  const montoPagadoFinal = quedaPagada ? nuevoMonto : nuevoMontoPagado;
-
-  return {
-    aplicar,
-    condonadoCuota,
-    nuevoInteres,
-    nuevoMonto,
-    montoPagadoFinal,
-    quedaPagada,
-  };
-}
-
-function aplicarPrepagoFuturas(
-  cuotasBase: CreditoParaAplicar['cuotas'],
-  esExigible: (cuota: CreditoParaAplicar['cuotas'][number]) => boolean,
-  excedenteInicial: number,
-  detallesPago: DetallePagoAbono[],
-  cuotasActualizar: CuotaActualizar[],
-) {
-  // Fase 2: prepago de capital desde la primera cuota futura hacia adelante
-  // (la siguiente cuota es la que recibe el excedente).
-  const futuras = cuotasBase
-    .filter((cuota) => !esExigible(cuota))
-    .slice()
-    .sort((a, b) => Number(a.numeroCuota) - Number(b.numeroCuota));
-
-  let excedente = excedenteInicial;
-  let capitalTotal = 0;
-  let interesCondonado = 0;
-
-  for (const cuota of futuras) {
-    if (truncCop(excedente) <= 0) break;
-    const aporte = aportePrepagoCuota(cuota, excedente);
-    if (!aporte) continue;
-
-    excedente -= aporte.aplicar;
-    capitalTotal += aporte.aplicar;
-    interesCondonado += aporte.condonadoCuota;
-
-    detallesPago.push({
-      cuotaId: cuota.id,
-      monto: aporte.aplicar,
-      montoCapital: aporte.aplicar,
-      montoInteres: 0,
-      montoInteresMora: 0,
-      interesCondonado: aporte.condonadoCuota,
-      ...(aporte.condonadoCuota > 0 && {
-        montoCuotaResultante: aporte.nuevoMonto,
-        pagadoCuotaResultante: aporte.montoPagadoFinal,
-        interesCuotaResultante: aporte.nuevoInteres,
-      }),
-    });
-
-    cuotasActualizar.push({
-      id: cuota.id,
-      montoPagado: aporte.montoPagadoFinal,
-      estado: aporte.quedaPagada ? EstadoCuota.PAGADA : EstadoCuota.PARCIAL,
-      monto: aporte.nuevoMonto,
-      montoInteres: aporte.nuevoInteres,
-    });
-  }
-
-  return { excedente, capitalTotal, interesCondonado };
-}
-
 export function calcularAplicacionAbono(
   prestamo: CreditoParaAplicar,
   montoTotal: number,
   fechaEfectiva: Date,
+  cuotaId?: string,
+  numeroEsperado?: number,
 ) {
   const cuotasBase = prestamo.cuotas || [];
   const { endDate: finDelDia } = getBogotaStartEndOfDayFromKey(
@@ -442,8 +354,37 @@ export function calcularAplicacionAbono(
       cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
     ).getTime() <= finDelDia.getTime();
 
-  const exigibles = cuotasBase.filter(esExigible);
-  const plan = aplicarCascadaEnCuotas(exigibles, montoTotal);
+  const pendientes = cuotasBase.filter(c => Number(c.monto) > Number(c.montoPagado) &&
+    c.estado !== EstadoCuota.PAGADA);
+
+  /*
+   * El abono no puede recibir mas dinero que la deuda total que queda por
+   * cobrar: lo que sobre la cuota del dia queda como saldo a favor y solo se
+   * puede liquidar contra lo que el credito todavia debe. Si entrara mas dinero
+   * que esa deuda, el sobrante quedaria como saldo a favor para siempre (pasivo
+   * 2.4) sin obligacion que lo absorba. Es la misma guarda que tenia el abono
+   * cuando prepagaba: una sola cifra de "lo que falta por cobrar".
+   */
+  const totalPendiente = prestamo.saldoPendiente != null
+    ? truncCop(Number(prestamo.saldoPendiente))
+    : pendientes.reduce(
+        (suma, c) => suma + truncCop(Number(c.monto) - Number(c.montoPagado)),
+        0,
+      );
+  if (truncCop(montoTotal) > totalPendiente) {
+    throw new BadRequestException(
+      `El abono de ${formatCurrency(montoTotal)} supera lo que falta por cobrar de este crédito. ` +
+        `Sobran ${formatCurrency(truncCop(montoTotal) - totalPendiente)} sin aplicar.`,
+    );
+  }
+
+  const exigibles = pendientes.filter(esExigible);
+  const objetivo = cuotaId ? pendientes.find(c => c.id === cuotaId) :
+    exigibles.find(c => Number(c.montoPagado) === 0) ?? exigibles[0] ?? pendientes[0];
+  if (!objetivo || (numeroEsperado != null && objetivo.numeroCuota !== numeroEsperado)) {
+    throw new ConflictException('La cuota seleccionada cambió o ya no está pendiente. Actualice antes de pagar.');
+  }
+  const plan = aplicarCascadaEnCuotas([objetivo], montoTotal);
 
   const detallesPago: DetallePagoAbono[] = plan.detallesPago.map((detalle) => ({
     ...detalle,
@@ -451,29 +392,32 @@ export function calcularAplicacionAbono(
   }));
   const cuotasActualizar = plan.cuotasActualizar;
 
-  const prepago = aplicarPrepagoFuturas(
-    cuotasBase,
-    esExigible,
-    plan.montoRestante,
-    detallesPago,
-    cuotasActualizar,
-  );
-  const excedente = prepago.excedente;
-
-  if (truncCop(excedente) > 0) {
-    throw new BadRequestException(
-      `El abono de ${formatCurrency(montoTotal)} supera lo que falta por cobrar de este crédito. ` +
-        `Sobran ${formatCurrency(truncCop(excedente))} sin aplicar.`,
-    );
+  /*
+   * El dinero que sobre TODAS las exigibles no se reparte a cuotas futuras:
+   * queda como excedente en la última cuota que recibió aplicación —la cuota
+   * del día, como en la tarjeta física— y se reconoce como saldo a favor del
+   * cliente. Las cuotas siguientes siguen su curso normal a su valor pleno;
+   * el excedente solo achica lo que queda por cobrar del crédito.
+   */
+  const excedente = truncCop(plan.montoRestante);
+  if (excedente > 0) {
+    const ultima = detallesPago.at(-1);
+    if (!ultima) {
+      throw new BadRequestException(
+        `El abono de ${formatCurrency(montoTotal)} supera lo que falta por cobrar de este crédito.`,
+      );
+    }
+    ultima.montoExcedente = excedente;
   }
 
   return {
     detallesPago,
     cuotasActualizar,
-    capitalTotal: plan.capitalTotal + prepago.capitalTotal,
+    capitalTotal: plan.capitalTotal,
     interesTotal: plan.interesTotal,
     moraTotal: plan.moraTotal,
-    interesCondonado: truncCop(prepago.interesCondonado),
+    interesCondonado: 0,
+    excedenteTotal: excedente,
   };
 }
 
@@ -489,7 +433,7 @@ export function aplicarCobro(
   },
 ) {
   if (opciones.tipo === 'ABONO')
-    return calcularAplicacionAbono(credito, monto, fecha);
+    return calcularAplicacionAbono(credito, monto, fecha, opciones.cuotaId, opciones.numeroEsperado);
   if (opciones.tipo === 'PAGO') {
     const cuotaId = validarPagoOrdinario(
       credito,

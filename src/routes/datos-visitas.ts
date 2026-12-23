@@ -435,6 +435,7 @@ export async function cargarVisitas(
           detalles: {
             select: {
               monto: true,
+              montoExcedente: true,
               cuota: {
                 select: {
                   id: true,

@@ -1,28 +1,23 @@
 /**
  * Un abono extraordinario no adelanta las proximas cuotas.
  *
- * ── El defecto ──────────────────────────────────────────────────────────────
+ * ── La regla ────────────────────────────────────────────────────────────────
  *
- * Reproducido contra la API del entorno aislado antes de tocar codigo: un abono
- * de $300.000 sobre un credito con cuotas de $40.000 dejaba SIETE cuotas
- * futuras en PAGADA y la octava en PARCIAL. El cliente quedaba «al dia» hasta
- * febrero del año siguiente, desaparecia de la ruta y la jornada daba por
- * cumplidas obligaciones que todavia no habian nacido.
- *
- * ── La regla aprobada ───────────────────────────────────────────────────────
- *
- * El abono cubre primero lo EXIGIBLE -lo que vence ese dia o antes- y lo que
- * sobra prepaga capital de las cuotas futuras en orden ascendente (empezando
- * por la siguiente cuota): el interes no corrido de las cuotas adelantadas se
- * condona (el interes de Credisur es plano, se calcula una vez al abrir el
- * credito).
+ * El abono cubre la cuota ORIGEN -la que el cobrador tiene en la mano ese dia
+ * (o, sin cuota elegida, la primera exigible sin abono-) con la cascada normal
+ * (mora -> interes -> capital). El dinero que sobra NO se reparte a las cuotas
+ * siguientes, NO prepaga capital ajeno ni condona interes: queda anotado en la
+ * MISMA cuota como excedente y se reconoce como saldo a favor del cliente
+ * (pasivo 2.4), igual que se anota en la tarjeta fisica. Las cuotas siguientes
+ * siguen su curso normal a su valor pactado; el excedente solo achica lo que
+ * queda por cobrar del credito y se liquida contra las cuotas del final cuando
+ * el plan se agota.
  *
  * ── Que vigila esta prueba ──────────────────────────────────────────────────
  *
- * Las tres invariantes de dinero, que son las que harian daño si se rompieran:
- * que la suma de los detalles sea exactamente el dinero recibido, que las
- * cuotas no digan que cobraron mas de lo que entro, y que lo que falta por
- * cobrar siga cuadrando con el saldo del credito.
+ * Que el abono no toque cuotas futuras, que el excedente quede en la cuota
+ * origen y que el dinero cuadre: lo aplicado a obligaciones mas lo excedido es
+ * exactamente lo recibido.
  */
 import { EstadoCuota } from '@prisma/client';
 
@@ -93,7 +88,7 @@ const cronograma = (opciones: {
 
 const HOY = new Date('2026-12-09T15:00:00.000-05:00');
 
-describe('un abono extraordinario prepaga capital desde la siguiente cuota futura', () => {
+describe('un abono extraordinario deja el excedente en la cuota origen', () => {
   it('el caso reproducido: 300.000 sobre cuotas de 40.000 sin interes', () => {
     const cuotas = cronograma({
       cuotas: 20,
@@ -106,15 +101,21 @@ describe('un abono extraordinario prepaga capital desde la siguiente cuota futur
     const plan = servicio().calcularAbono({ cuotas }, 300_000, HOY);
     const porId = new Map(plan.cuotasActualizar.map((c) => [c.id, c]));
 
-    // Prepaga desde la primera cuota futura hacia adelante (c1..c7 pagadas, c8 parcial).
-    for (const n of [1, 2, 3, 4, 5, 6, 7]) {
-      expect(porId.get(`c${n}`)?.estado).toBe(EstadoCuota.PAGADA);
-    }
-    expect(porId.get('c8')?.estado).toBe(EstadoCuota.PARCIAL);
-    expect(porId.get('c8')?.montoPagado).toBe(20_000);
+    // Solo la cuota origen (c1) recibe el dinero; el sobrante queda como
+    // excedente anotado en esa misma cuota.
+    expect(plan.cuotasActualizar).toHaveLength(1);
+    expect(porId.get('c1')?.estado).toBe(EstadoCuota.PAGADA);
+    expect(porId.get('c1')?.montoPagado).toBe(40_000);
+    expect(plan.detallesPago[0]).toMatchObject({
+      cuotaId: 'c1',
+      monto: 40_000,
+      montoExcedente: 260_000,
+    });
 
-    // Las cuotas restantes del cronograma siguen intactas.
-    for (const n of [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) {
+    // Las cuotas siguientes del cronograma siguen intactas.
+    for (const n of [
+      2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+    ]) {
       expect(porId.has(`c${n}`)).toBe(false);
     }
 
@@ -122,7 +123,7 @@ describe('un abono extraordinario prepaga capital desde la siguiente cuota futur
     expect(plan.interesCondonado).toBe(0);
   });
 
-  it('condona el interes no corrido de las cuotas que cancela', () => {
+  it('cobra la cuota origen con su interes completo, sin condonar nada', () => {
     const cuotas = cronograma({
       cuotas: 20,
       capital: 30_000,
@@ -133,22 +134,18 @@ describe('un abono extraordinario prepaga capital desde la siguiente cuota futur
 
     const plan = servicio().calcularAbono({ cuotas }, 300_000, HOY);
 
-    // 300.000 / 30.000 de capital = 10 cuotas canceladas, de la 1 a la 10.
-    expect(plan.cuotasActualizar).toHaveLength(10);
-    expect(plan.interesCondonado).toBe(60_000);
-
-    for (const cuota of plan.cuotasActualizar) {
-      expect(cuota.estado).toBe(EstadoCuota.PAGADA);
-      // El nominal de la cuota baja a su capital: el interes se condono, no se
-      // cobro. Si en vez de esto se dejara el nominal en 36.000 y se marcara
-      // pagada, la cuota diria que entraron 36.000 que nadie entrego.
-      expect(cuota.monto).toBe(30_000);
-      expect(cuota.montoInteres).toBe(0);
-      expect(cuota.montoPagado).toBe(30_000);
-    }
+    // Solo c1 se cobra, con su interes completo; el resto es excedente.
+    expect(plan.cuotasActualizar).toHaveLength(1);
+    expect(plan.cuotasActualizar[0]).toMatchObject({
+      id: 'c1',
+      estado: EstadoCuota.PAGADA,
+      montoPagado: 36_000,
+    });
+    expect(plan.interesTotal).toBe(6_000);
+    expect(plan.interesCondonado).toBe(0);
   });
 
-  it('cubre primero lo exigible y solo despues prepaga desde la siguiente cuota futura', () => {
+  it('no reparte el dinero entre las cuotas vencidas: todo va a la cuota origen', () => {
     const cuotas = cronograma({
       cuotas: 10,
       capital: 30_000,
@@ -161,26 +158,23 @@ describe('un abono extraordinario prepaga capital desde la siguiente cuota futur
     const plan = servicio().calcularAbono({ cuotas }, 150_000, HOY);
     const porId = new Map(plan.cuotasActualizar.map((c) => [c.id, c]));
 
-    // Las tres exigibles se cobran completas, con su interes: 3 x 36.000.
-    for (const n of [1, 2, 3]) {
-      expect(porId.get(`c${n}`)?.estado).toBe(EstadoCuota.PAGADA);
-      expect(porId.get(`c${n}`)?.monto).toBeUndefined();
-    }
-    expect(plan.interesTotal).toBe(18_000);
+    // La cuota origen (c1) se cobra completa, con su interes.
+    expect(porId.get('c1')?.estado).toBe(EstadoCuota.PAGADA);
+    expect(plan.interesTotal).toBe(6_000);
 
-    // Quedan 42.000 de excedente: la siguiente cuota futura (30.000 de capital)
-    // y 12.000 sobre la quinta.
-    expect(porId.get('c4')?.estado).toBe(EstadoCuota.PAGADA);
-    expect(porId.get('c5')?.estado).toBe(EstadoCuota.PARCIAL);
-    expect(porId.get('c5')?.montoPagado).toBe(12_000);
-
-    // Las cuotas 6 a 10 siguen intactas.
-    for (const n of [6, 7, 8, 9, 10]) {
+    // El sobrante queda como excedente en c1; las demas no se tocan.
+    expect(plan.cuotasActualizar).toHaveLength(1);
+    expect(plan.detallesPago[0]).toMatchObject({
+      cuotaId: 'c1',
+      monto: 36_000,
+      montoExcedente: 114_000,
+    });
+    for (const n of [2, 3, 4, 5, 6, 7, 8, 9, 10]) {
       expect(porId.has(`c${n}`)).toBe(false);
     }
   });
 
-  it('el dinero cuadra: detalles, cuotas y saldo', () => {
+  it('el dinero cuadra: lo aplicado más el excedente es lo recibido', () => {
     const capital = 30_000;
     const interes = 6_000;
     const cuotas = cronograma({
@@ -195,17 +189,24 @@ describe('un abono extraordinario prepaga capital desde la siguiente cuota futur
     const abono = 300_000;
     const plan = servicio().calcularAbono({ cuotas }, abono, HOY);
 
-    // 1. La suma de los detalles es exactamente el dinero recibido.
-    expect(plan.detallesPago.reduce((s, d) => s + d.monto, 0)).toBe(abono);
+    // 1. La suma de los detalles (aplicado + excedente) es el dinero recibido.
+    expect(
+      plan.detallesPago.reduce(
+        (s, d) => s + d.monto + (d.montoExcedente ?? 0),
+        0,
+      ),
+    ).toBe(abono);
 
-    // 2. Las cuotas no dicen que cobraron mas de lo que entro.
+    // 2. Las cuotas solo dicen que cobraron lo aplicado a obligaciones; el
+    //    excedente nunca se suma como si alguien lo hubiera pagado.
     const cobradoEnCuotas = plan.cuotasActualizar.reduce(
       (s, c) => s + c.montoPagado,
       0,
     );
-    expect(cobradoEnCuotas).toBe(abono);
+    expect(cobradoEnCuotas).toBe(abono - plan.excedenteTotal);
 
-    // 3. Lo que falta por cobrar cuadra con el saldo nuevo.
+    // 3. Lo que falta por cobrar, menos el excedente que lo cubrirá, cuadra
+    //    con el saldo nuevo del crédito.
     const porId = new Map(plan.cuotasActualizar.map((c) => [c.id, c]));
     const faltaPorCobrar = cuotas.reduce((suma, cuota) => {
       const upd = porId.get(cuota.id);
@@ -213,7 +214,7 @@ describe('un abono extraordinario prepaga capital desde la siguiente cuota futur
       const pagado = upd?.montoPagado ?? cuota.montoPagado;
       return suma + (nominal - pagado);
     }, 0);
-    expect(faltaPorCobrar).toBe(saldoAntes - abono - plan.interesCondonado);
+    expect(faltaPorCobrar - plan.excedenteTotal).toBe(saldoAntes - abono);
   });
 
   it('rechaza el abono que supera lo que falta por cobrar', () => {

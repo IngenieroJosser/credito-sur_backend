@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { Prisma, RolUsuario } from '@prisma/client';
+import { RolUsuario } from '@prisma/client';
 import { LedgerService } from '../accounting/ledger.service';
 import { AccountingService } from '../accounting/accounting.service';
 import { dependenciaSinUsar } from '../common/testing/dobles';
 import { MoraService } from '../loans/mora.service';
 import { describeConBaseAislada } from '../common/testing/base-aislada';
 import { PaymentsService } from './payments.service';
-import { aplicarCobro } from './aplicacion-de-cobro';
 import { reversarCargoProrroga } from '../loans/reversar-cargo-prorroga';
 
 describeConBaseAislada(
@@ -350,33 +349,42 @@ describeConBaseAislada(
             include: { cuotas: true },
           });
           const cuota = prestamo.cuotas[0];
-          const detalles =
-            esAbono && modo !== 'sin-evidencia'
-              ? aplicarCobro(
-                  {
-                    cuotas: [
-                      {
-                        ...cuota,
-                        estado: 'PENDIENTE',
-                        montoPagado: new Prisma.Decimal(0),
-                        monto: new Prisma.Decimal(90000 + interesOriginal),
-                        montoInteres: new Prisma.Decimal(interesOriginal),
-                      },
-                    ],
-                  },
-                  90000,
-                  fechaPago,
-                  { tipo: 'ABONO' },
-                ).detallesPago
-              : [
-                  {
-                    cuotaId: cuota.id,
-                    monto: 90000,
-                    montoCapital: 90000,
-                    montoInteres: 0,
-                    montoInteresMora: 0,
-                  },
-                ];
+          /*
+           * El fixture representa un abono HISTÓRICO: el cliente abonó 90.000
+           * sobre una cuota de 100.000 (90.000 de capital + 10.000 de interés)
+           * y el interés no corrido se condonó. Antes esa aplicación salía de
+           * `aplicarCobro`; hoy el abono ya no condona interés y deja el
+           * detalle con `interesCondonado: 0`, así que el detalle se arma
+           * explícito para reproducir lo que quedó guardado entonces: capital
+           * 90.000, interés 0, condonado 10.000 y la foto de la cuota
+           * resultante. `sin-evidencia` omite el condonado a propósito
+           * (detalle viejo sin conciliar).
+           */
+          const detalles = esAbono
+            ? [
+                {
+                  cuotaId: cuota.id,
+                  monto: 90000,
+                  montoCapital: 90000,
+                  montoInteres: 0,
+                  montoInteresMora: 0,
+                  montoCuotaResultante: 90000,
+                  pagadoCuotaResultante: 90000,
+                  interesCuotaResultante: 0,
+                  ...(modo !== 'sin-evidencia' && {
+                    interesCondonado: interesOriginal,
+                  }),
+                },
+              ]
+            : [
+                {
+                  cuotaId: cuota.id,
+                  monto: 90000,
+                  montoCapital: 90000,
+                  montoInteres: 0,
+                  montoInteresMora: 0,
+                },
+              ];
           if (modo === 'cuota-cambiada') {
             await db.cuota.update({
               where: { id: cuota.id },

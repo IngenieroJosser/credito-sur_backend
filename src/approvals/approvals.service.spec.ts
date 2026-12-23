@@ -62,6 +62,7 @@ type TxDePruebas = {
   asignacionRuta: MetodosDeModelo;
   caja: MetodosDeModelo;
   cuota: MetodosDeModelo;
+  detallePago: MetodosDeModelo;
   efectoProvisional: MetodosDeModelo;
   extensionPago: MetodosDeModelo;
   gasto: MetodosDeModelo;
@@ -113,6 +114,14 @@ function buildPrismaMock(): PrismaDeAprobaciones {
     },
     extensionPago: {
       create: jest.fn().mockResolvedValue({ id: 'extension-1' }),
+    },
+    /*
+     * Al cerrar un crédito, el saldo a favor acumulado se liquida contra las
+     * cuotas del final; esa liquidación arranca sumando `montoExcedente` de
+     * los detalles vigentes. `0` deja claro que estos casos no traen excedente.
+     */
+    detallePago: {
+      aggregate: jest.fn().mockResolvedValue({ _sum: { montoExcedente: 0 } }),
     },
     registroAuditoria: {
       create: jest.fn().mockResolvedValue({}),
