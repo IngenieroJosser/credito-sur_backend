@@ -36,6 +36,7 @@ import {
 } from './edicion-plan-con-historial';
 import { editarSoloCalendario } from './editar-solo-calendario';
 import { reconstruirPlanHistorico } from './reconstruccion-plan-historico';
+import { conciliarRecibosHistoricos } from './conciliar-recibos-historicos';
 import { recalcularResumenMoraCliente } from './mora.service';
 import { anexarSeguimientoPrestamo } from '../common/anexar-seguimiento';
 import {
@@ -228,6 +229,7 @@ interface ExcedenteInfo {
 }
 
 export interface ResultadoEdicionPlan {
+  recibosHistoricosConciliados?: number;
   huella: string;
   interesTotal: number;
   totalFinal: number;
@@ -316,7 +318,7 @@ export type LedgerEdicion = Pick<
   | 'registrarAjusteVentaArticulo'
   | 'registrarAjusteCostoArticulo'
   | 'registrarExcedenteCuota'
->;
+> & Partial<Pick<LedgerService, 'registrarAsiento'>>;
 
 function importesDeEdicion(
   credito: CreditoEdicion,
@@ -1436,6 +1438,14 @@ export async function editarPlanAdministrativo(
       async (tx) => {
         const entrada = await cargarYValidarEdicion(tx, id, cambios, confirmar);
         const { credito, corrigeLiquidado } = entrada;
+        if (credito.cargaHistoricaEn && cambios.correccionesCuotas?.some(c => c.montoPagado !== undefined)) {
+          await verificarSinAprobacionesPendientes(tx, id, credito);
+          const conciliacion = await conciliarRecibosHistoricos(
+            tx, credito, cambios, actor, confirmar,
+            ledger?.registrarAsiento ? { registrarAsiento: ledger.registrarAsiento.bind(ledger) } : undefined,
+          );
+          if (conciliacion) return conciliacion;
+        }
         // La reconstrucción del plan histórico reemplaza todas las cuotas:
         // no convive con la conservación de cuotas protegidas ni con ajustes
         // de capital, así que tiene su propio camino dentro de la misma
