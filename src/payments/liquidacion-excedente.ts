@@ -12,25 +12,36 @@ function estadoCuotaProyectada(isOverdue: boolean, extensionId: unknown) {
 }
 
 /**
- * Saldo a favor vigente del cliente: lo que los pagos dejaron en el pasivo
- * 2.4 (`detalles_pago.montoExcedente` de pagos no revertidos) menos lo que
- * ya se liquidó contra las cuotas del final del plan.
+ * Saldo a favor vigente del cliente: lo que quedó en el pasivo 2.4 —
+ * `detalles_pago.montoExcedente` de pagos no revertidos más los
+ * `ajustes_cuota` `SALDO_FAVOR` de correcciones— menos lo que ya se
+ * liquidó contra las cuotas del final del plan.
  */
 async function excedentePorAplicar(
   tx: TransaccionPrisma,
   prestamoId: string,
   excedenteLiquidado: number,
 ): Promise<number> {
-  const agregado = await tx.detallePago.aggregate({
-    _sum: { montoExcedente: true },
-    where: {
-      montoExcedente: { gt: 0 },
-      cuota: { prestamoId },
-      pago: { reversion: null },
-    },
-  });
+  const [agregado, ajustes] = await Promise.all([
+    tx.detallePago.aggregate({
+      _sum: { montoExcedente: true },
+      where: {
+        montoExcedente: { gt: 0 },
+        cuota: { prestamoId },
+        pago: { reversion: null },
+      },
+    }),
+    // El excedente de una corrección de cuota también es saldo a favor:
+    // nació como ajuste SALDO_FAVOR sobre la cuota origen y vive en 2.4.
+    tx.ajusteCuota.aggregate({
+      _sum: { monto: true },
+      where: { prestamoId, tratamiento: 'SALDO_FAVOR' },
+    }),
+  ]);
   return truncCop(
-    Number(agregado._sum.montoExcedente ?? 0) - Number(excedenteLiquidado),
+    Number(agregado._sum.montoExcedente ?? 0) +
+      Number(ajustes._sum.monto ?? 0) -
+      Number(excedenteLiquidado),
   );
 }
 

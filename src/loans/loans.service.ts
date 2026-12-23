@@ -2845,9 +2845,15 @@ export class LoansService implements OnModuleInit {
         }
       }
       const excedenteYaLiquidado = Number(prestamo.excedenteLiquidado || 0);
+      // El saldo a favor también nace de correcciones de cuota (ajustes
+      // SALDO_FAVOR sobre la cuota origen): mismo pasivo 2.4, misma
+      // liquidación contra las cuotas del final al cerrar el crédito.
+      const favorPorCorreccion = (prestamo.ajustesCuota || [])
+        .filter((a) => a.tratamiento === 'SALDO_FAVOR')
+        .reduce((s, a) => s + Number(a.monto || 0), 0);
       const saldoFavorCliente = Math.max(
         0,
-        excedenteRecibidoVigente - excedenteYaLiquidado,
+        excedenteRecibidoVigente + favorPorCorreccion - excedenteYaLiquidado,
       );
       if (excedentePagoPorCuota.size > 0) {
         prestamo.cuotas = prestamo.cuotas.map((c) => ({

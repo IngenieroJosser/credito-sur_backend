@@ -12,6 +12,7 @@ import { CorreccionCarmenBejaranoArticuloArranque } from './correccion-carmen-be
 import { CorreccionPlanesHistoricosArranque } from './correccion-planes-historicos-arranque';
 import { CorreccionDianaCuestaArranque } from './correccion-diana-cuesta-arranque';
 import { CorreccionPlan150kHistoricoArranque } from './correccion-plan-150k-historico-arranque';
+import { ConciliacionRecibosHistoricosArranque } from './conciliacion-recibos-historicos-arranque';
 import { PrismaModule } from '../prisma/prisma.module';
 import { PrismaService } from '../prisma/prisma.service';
 import { LoggerMiddleware } from '../common/middleware/logger.middleware';
@@ -33,7 +34,7 @@ import { AccountingModule } from '../accounting/accounting.module';
     AccountingModule,
   ],
   controllers: [LoansController],
-  providers: [LoansService, MoraService, PrismaService, LoansScheduler, CorreccionInicialArticuloArranque, CorreccionPlanHistoricoSarlinArranque, CorreccionJudithGarridoArranque, CorreccionCarmenBejaranoArranque, CorreccionCarmenBejaranoFechasArranque, CorreccionCarmenBejaranoArticuloArranque, CorreccionPlanesHistoricosArranque, CorreccionDianaCuestaArranque, CorreccionPlan150kHistoricoArranque],
+  providers: [LoansService, MoraService, PrismaService, LoansScheduler, CorreccionInicialArticuloArranque, CorreccionPlanHistoricoSarlinArranque, CorreccionJudithGarridoArranque, CorreccionCarmenBejaranoArranque, CorreccionCarmenBejaranoFechasArranque, CorreccionCarmenBejaranoArticuloArranque, CorreccionPlanesHistoricosArranque, CorreccionDianaCuestaArranque, CorreccionPlan150kHistoricoArranque, ConciliacionRecibosHistoricosArranque],
   exports: [LoansService, MoraService],
 })
 export class LoansModule implements NestModule {
