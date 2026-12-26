@@ -261,6 +261,16 @@ describe('la proyección de la jornada sale igual', () => {
     expect(visitas.map((v) => v.cliente?.id)).toEqual(['c1', 'c2', 'c3', 'c6']);
   });
 
+  it('conserva el tipo del crédito en la visita y en la obligación operativa', () => {
+    const obligaciones = proyeccion.obligaciones as { prestamo: { tipoPrestamo: string } }[];
+    expect(obligaciones.map(o => o.prestamo.tipoPrestamo)).toEqual([
+      'EFECTIVO', 'EFECTIVO', 'EFECTIVO', 'EFECTIVO',
+    ]);
+    for (const visita of visitas) {
+      expect(visita).toMatchObject({ prestamos: [{ tipoPrestamo: 'EFECTIVO' }] });
+    }
+  });
+
   it('mantiene la huella completa del resultado', () => {
     /*
      * Cubre todo lo que las aserciones de arriba no nombran: las obligaciones
@@ -268,6 +278,11 @@ describe('la proyección de la jornada sale igual', () => {
      * reparto por crédito. Si la extracción mueve cualquiera de esas cosas, la
      * huella cae aunque las cifras grandes cuadren.
      */
-    expect(huella(proyeccion)).toBe('ba79762e374a63128f0819b9');
+    // La única diferencia con el contrato anterior es el tipo del crédito.
+    const anterior = JSON.parse(JSON.stringify(proyeccion, (clave, valor) =>
+      clave === 'tipoPrestamo' ? undefined : valor,
+    ));
+    expect(huella(anterior)).toBe('ba79762e374a63128f0819b9');
+    expect(huella(proyeccion)).toBe('77a07ae6677a56afc1d382c5');
   });
 });

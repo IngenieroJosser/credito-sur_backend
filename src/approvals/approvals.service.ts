@@ -43,7 +43,7 @@ import { LedgerService } from '../accounting/ledger.service';
 import { resolverFechaEfectivaOperativa } from '../common/fecha-efectiva-operacion';
 import { aplicarCobro, aplicacionVigente } from '../payments/aplicacion-de-cobro';
 import { liquidarExcedenteSiCierra } from '../payments/liquidacion-excedente';
-import { asegurarCuotaParaSaldoDescubierto } from '../payments/ampliacion-automatica';
+import { asegurarCuotaParaSaldoDescubierto } from '../payments/materializar-cuotas-plan-agotado';
 import { aplicarEfectosBajaPorPerdida } from '../loans/baja-por-perdida';
 import {
   cuotaVencidaEn,
@@ -2262,7 +2262,6 @@ export class ApprovalsService {
       await asegurarCuotaParaSaldoDescubierto(
         tx,
         prestamoActual,
-        fechaPagoBogota,
         montoTotal,
       );
 

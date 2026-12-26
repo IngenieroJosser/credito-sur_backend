@@ -24,6 +24,7 @@ import type {
 } from '../prisma/prisma.service';
 import { unidadesDeJson } from '../common/json.util';
 import { getBogotaDayKey } from '../utils/date-utils';
+
 import type {
   ConfirmarPlanAdministrativoDto,
   EditarPlanAdministrativoDto,
@@ -37,8 +38,11 @@ import {
 import { editarSoloCalendario } from './editar-solo-calendario';
 import { reconstruirPlanHistorico } from './reconstruccion-plan-historico';
 import { conciliarRecibosHistoricos } from './conciliar-recibos-historicos';
+import { cobrosVigentesPorCuota } from './cobros-vigentes-por-cuota';
 import { recalcularResumenMoraCliente } from './mora.service';
 import { anexarSeguimientoPrestamo } from '../common/anexar-seguimiento';
+import { saldoSinCuotaQueLoCubra } from '../payments/ampliacion-automatica';
+import { materializarCuotasDePrestamoEnTx, proyectarCuotasDescubiertas } from '../payments/materializar-cuotas-plan-agotado';
 import {
   aplicarCorreccionesCuotas,
   distribuirExcedente,
@@ -361,6 +365,34 @@ function importesDeEdicion(
   return { inicial, editaPrecio, editaCapital, precioAnterior, precio, monto };
 }
 
+async function validarAbonosCorregidos(
+  tx: TransaccionPrisma,
+  credito: CreditoEdicion,
+  correcciones: CorreccionesEdicion,
+) {
+  const porId = new Map(credito.cuotas.map(c => [c.id, c]));
+  const ids = correcciones.filter(c => c.montoPagado !== undefined && porId.get(c.cuotaId)?.detallesPago.length)
+    .map(c => c.cuotaId);
+  const cobros = credito.cargaHistoricaEn && ids.length
+    ? await cobrosVigentesPorCuota(tx, ids)
+    : new Map<string, number>();
+  for (const cambio of correcciones) {
+    if (cambio.montoPagado === undefined) continue;
+    const cuota = porId.get(cambio.cuotaId);
+    if (!cuota) continue;
+    if (!credito.cargaHistoricaEn && cuota._count.detallesPago > 0) {
+      throw new BadRequestException('El abonado de una cuota con pagos reales se corrige desde el historial de pagos.');
+    }
+    // El total incluye los cobros vigentes. Solo la diferencia es histórica.
+    const cobrado = cobros.get(cuota.id) ?? 0;
+    if (cambio.montoPagado < cobrado) {
+      throw new BadRequestException(
+        `Cuota ${cuota.numeroCuota}: el abonado total no puede ser menor que los $ ${cobrado.toLocaleString('es-CO')} de recibos vigentes. Corrija el recibo desde el historial si corresponde.`,
+      );
+    }
+  }
+}
+
 /** Carga el crédito con sus cuotas y valida las reglas básicas de la edición. */
 async function cargarYValidarEdicion(
   tx: TransaccionPrisma,
@@ -414,21 +446,7 @@ async function cargarYValidarEdicion(
   const correcciones = cambios.correccionesCuotas ?? [];
   const corrigeLiquidado =
     credito.estado === EstadoPrestamo.PAGADO && correcciones.length > 0;
-  const conPagoReal = new Set(
-    credito.cuotas
-      .filter((c) => (c._count?.detallesPago ?? 0) > 0)
-      .map((c) => c.id),
-  );
-  if (
-    !credito.cargaHistoricaEn &&
-    correcciones.some(
-      (c) => c.montoPagado !== undefined && conPagoReal.has(c.cuotaId),
-    )
-  ) {
-    throw new BadRequestException(
-      'El abonado de una cuota con pagos reales se corrige desde el historial de pagos.',
-    );
-  }
+  await validarAbonosCorregidos(tx, credito, correcciones);
   validarReglasEstadoYArticulo(credito, cambios, articulo, corrigeLiquidado);
   validarCombinacionDeCambios(cambios, correcciones, corrigeLiquidado, !!credito.cargaHistoricaEn);
   const frecuencia = cambios.frecuenciaPago ?? credito.frecuenciaPago;
@@ -761,11 +779,13 @@ function calcularAjustesPagado(
     pagado: number,
     capital: number,
     interes: number,
+    aplicado: CuotaCorregida['pagos'],
   ) => {
-    const i = Math.min(pagado, interes);
+    const historico = Math.max(0, pagado - aplicado.monto);
+    const i = Math.min(historico, Math.max(0, interes - aplicado.interes));
     return {
-      interes: i,
-      capital: Math.min(Math.max(0, pagado - interes), capital),
+      interes: aplicado.interes + i,
+      capital: aplicado.capital + Math.min(historico - i, Math.max(0, capital - aplicado.capital)),
     };
   };
   let dTotal = 0,
@@ -778,11 +798,13 @@ function calcularAjustesPagado(
       c.antes.montoPagado,
       c.antes.montoCapital,
       c.antes.montoInteres,
+      c.pagos,
     );
     const despues = cubiertoHistorico(
       c.montoPagado,
       c.montoCapital,
       c.montoInteres,
+      c.pagos,
     );
     dTotal += input - recibidoAntes(c);
     dCapital += despues.capital - antes.capital;
@@ -1049,6 +1071,7 @@ function construirPlanEditado(
     excedenteResult,
     remanenteTotal,
     fechaPrimerCobro,
+    estadoDeCuotas,
   } = cierre;
   let { saldoFinal, estado } = cierre;
   /*
@@ -1093,8 +1116,22 @@ function construirPlanEditado(
           100,
       ) / 100,
     );
-    if (saldoFinal <= 0) estado = EstadoPrestamo.PAGADO;
+    if (saldoFinal <= 0) {
+      estado = EstadoPrestamo.PAGADO;
+    } else if (estado === EstadoPrestamo.PAGADO) {
+      estado = estadoDeCuotas;
+    }
   }
+  // La huella y la simulación deben incluir las mismas cuotas que se
+  // materializarán bajo bloqueo. No se suman al capital del contrato.
+  const agendar = saldoFinal > 0 && (estado === EstadoPrestamo.ACTIVO || estado === EstadoPrestamo.EN_MORA);
+  const adicionales = agendar ? proyectarCuotasDescubiertas({
+    ...credito, cuotas: nuevas, saldoPendiente: saldoFinal, frecuenciaPago: frecuencia,
+    interesTotal: interesTotalEfectivo,
+    interesPagado: Number(credito.interesPagado) + (ajustesPagado?.interes ?? 0),
+  }, nuevas.reduce((s,c)=>s+Math.max(0, c.montoInteres - c.pagos.interes -
+    Math.max(0,c.montoPagado-c.pagos.monto)),0)).creadas : [];
+  if (adicionales.some(c=>getBogotaDayKey(c.fecha)<hoy)) estado = EstadoPrestamo.EN_MORA;
   const { antes, despues, correccionesInfo, excedenteInfo } =
     construirInstantaneas({
       credito,
@@ -1110,7 +1147,9 @@ function construirPlanEditado(
       fechaPrimerCobro,
       estado,
       cuotas,
-      nuevas,
+      nuevas: [...nuevas, ...adicionales.map(c=>({
+        ...c, montoPagado: 0, fechaVencimiento: c.fecha, fechaVencimientoProrroga: null,
+      }))],
       cuotasCorregidas,
       correcciones,
       cambioArticulo,
@@ -1203,10 +1242,10 @@ function cerrarPlanConExcedente(args: {
     hoy,
   );
   if (soloProducto) estado = credito.estado;
-  else if (
-    saldoFinal <= 0 &&
-    nuevas.every((c) => c.estado === EstadoCuota.PAGADA)
-  )
+  // Estado antes de forzar PAGADO por plan agotado: si después se recalcula
+  // la deuda real del artículo y queda saldo, se vuelve a este estado.
+  const estadoDeCuotas = estado;
+  if (!soloProducto && saldoFinal <= 0 && nuevas.every((c) => c.estado === EstadoCuota.PAGADA))
     estado = EstadoPrestamo.PAGADO;
   return {
     nuevas,
@@ -1215,6 +1254,7 @@ function cerrarPlanConExcedente(args: {
     saldoFinal,
     fechaPrimerCobro,
     estado,
+    estadoDeCuotas,
   };
 }
 
@@ -1401,6 +1441,7 @@ async function resolverAjusteCorreccionContable(
 }
 
 interface OpcionesEdicionPlan {
+  tx?: TransaccionPrisma;
   confirmar?: ConfirmarPlanAdministrativoDto;
   ledger?: LedgerEdicion;
   generarNumero?: (prefijo: string) => string;
@@ -1434,8 +1475,7 @@ export async function editarPlanAdministrativo(
     return editarSoloCalendario(prisma, id, cambios, actor, confirmar);
   }
   try {
-    return await prisma.$transaction(
-      async (tx) => {
+    const ejecutar = async (tx: TransaccionPrisma) => {
         const entrada = await cargarYValidarEdicion(tx, id, cambios, confirmar);
         const { credito, corrigeLiquidado } = entrada;
         if (credito.cargaHistoricaEn && cambios.correccionesCuotas?.some(c => c.montoPagado !== undefined)) {
@@ -1548,7 +1588,7 @@ export async function editarPlanAdministrativo(
           cambioArticulo,
           ajusteCorreccion,
           estadoPropuesto: plan.estado,
-          cuotaProyectada: futuras[0]?.monto ?? null,
+          cuotaProyectada: futuras[0]?.monto ?? plan.despues.cuotas[plan.nuevas.length]?.monto ?? null,
           plazoInteresMeses: calculado.plazoInteresMeses,
           cuotas: plan.despues.cuotas,
           cuotasConservadas: conservadas.length,
@@ -1599,12 +1639,12 @@ export async function editarPlanAdministrativo(
           contabilizado,
           resultado,
         });
-      },
-      {
+      };
+    if (opciones.tx) return await ejecutar(opciones.tx);
+    return await prisma.$transaction(ejecutar, {
         isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
         timeout: 30_000,
-      },
-    );
+      });
   } catch (error) {
     if (['P2025', 'P2034'].includes(codigoDeError(error) ?? '')) {
       throw new ConflictException(
@@ -2018,6 +2058,36 @@ async function registrarAjustesCuota(
   return ajustesCuotaIds;
 }
 
+/**
+ * Si la edición confirmada deja saldo vivo que las cuotas del plan no
+ * alcanzan a cubrir (típicamente un artículo cuyas cuotas quedaron todas
+ * PAGADA tras corregir obligaciones), agenda en la misma transacción las
+ * cuotas que faltan. Solo corre cuando el crédito queda operativo: si quedó
+ * PAGADO de verdad (saldo <= 0) o en un estado cerrado no toca nada.
+ */
+async function materializarCuotasDelPlanEditado(
+  tx: TransaccionPrisma,
+  c: ConfirmacionEdicion,
+) {
+  const { plan, id, actor } = c;
+  if (
+    plan.saldoFinal <= 0 ||
+    (plan.estado !== EstadoPrestamo.ACTIVO &&
+      plan.estado !== EstadoPrestamo.EN_MORA)
+  ) {
+    return null;
+  }
+  const falta = saldoSinCuotaQueLoCubra({
+    saldoPendiente: plan.saldoFinal,
+    cuotas: plan.nuevas,
+  });
+  if (falta <= 0) return null;
+  return materializarCuotasDePrestamoEnTx(tx, id, {
+    actor: { id: actor.id, rol: actor.rol },
+    origen: 'EDICION_PLAN_ADMINISTRATIVO',
+  });
+}
+
 /** Persistencia de la edición confirmada: cuotas, préstamo, asientos, ajustes y auditoría. */
 async function confirmarEdicionPlan(
   tx: TransaccionPrisma,
@@ -2025,6 +2095,18 @@ async function confirmarEdicionPlan(
 ): Promise<ResultadoEdicionPlan> {
   const { id, actor, confirmar, plan } = c;
   await persistirCuotasYPrestamo(tx, c);
+  const materializacion = await materializarCuotasDelPlanEditado(tx, c);
+  if ((materializacion?.cuotasCreadas ?? 0) !== plan.despues.cuotas.length - plan.nuevas.length) {
+    throw new ConflictException('El calendario generado difiere de la simulación. Revise el crédito antes de confirmar.');
+  }
+  if (materializacion?.estadoNuevo) {
+    // El calendario materializado pudo quedar con cuotas ya vencidas: el
+    // estado final persistido es el que devuelve la materialización, no el
+    // propuesto antes de agendarlas.
+    plan.estado = materializacion.estadoNuevo;
+    plan.despues.estado = materializacion.estadoNuevo;
+    c.resultado.estadoPropuesto = materializacion.estadoNuevo;
+  }
   // El plan nuevo puede mover vencimientos a uno y otro lado de hoy: el
   // resumen de mora del cliente se recalcula en la misma transacción.
   await recalcularResumenMoraCliente(tx, c.credito.clienteId);
@@ -2058,6 +2140,7 @@ async function confirmarEdicionPlan(
         ajusteCorreccion: c.ajusteCorreccion,
         correccionesCuotas: plan.correccionesInfo,
         excedente: plan.excedenteInfo,
+        materializacion: materializacion ?? null,
         ajustesCuotaIds,
         asientoAjusteId: asientos.asientoAjuste?.id ?? null,
         asientoVentaAjusteId: asientos.asientoVentaAjuste?.id ?? null,

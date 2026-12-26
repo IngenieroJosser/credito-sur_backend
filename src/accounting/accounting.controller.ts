@@ -609,6 +609,7 @@ export class AccountingController {
     RolUsuario.COBRADOR,
     RolUsuario.SUPERVISOR,
     RolUsuario.COORDINADOR,
+    RolUsuario.ADMIN,
     RolUsuario.SUPER_ADMINISTRADOR,
   )
   getSaldoDisponibleRuta(

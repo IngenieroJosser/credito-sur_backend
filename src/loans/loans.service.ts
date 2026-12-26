@@ -50,6 +50,8 @@ import {
 import { etiquetaTipoAmortizacion } from '../importaciones/interes-credito';
 import { calcularFechaVencimiento } from './utils/amortizacion.utils';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
+import { corregirLoteCuotas } from './corregir-lote-cuotas';
+import { cobrosVigentesPorCuota } from './cobros-vigentes-por-cuota';
 import {
   desglosePagosPorCuota,
   enriquecerExcedentesPorCuota,
@@ -3294,12 +3296,26 @@ export class LoansService implements OnModuleInit {
     actor: UsuarioAutenticado,
     confirmacion?: ConfirmarPlanAdministrativoDto,
   ) {
-    return editarPlanAdministrativo(
+    const editar = (
+      propuesta: EditarPlanAdministrativoDto,
+      confirmar?: ConfirmarPlanAdministrativoDto,
+      tx?: TransaccionPrisma,
+    ) => editarPlanAdministrativo(
       this.prisma,
       id,
-      cambios,
+      propuesta,
       actor,
-      (prestamo, propuesta) => this.calcularPlanDeEdicion(prestamo, propuesta),{ confirmar: confirmacion, ledger: this.ledgerService, generarNumero: (prefijo) => this.generarNumeroTransaccion(prefijo) });
+      (prestamo, datos) => this.calcularPlanDeEdicion(prestamo, datos),
+      { tx, confirmar, ledger: this.ledgerService, generarNumero: (prefijo) => this.generarNumeroTransaccion(prefijo) },
+    );
+    if (!cambios.fechasCuotas) return editar(cambios, confirmacion);
+    return corregirLoteCuotas(this.prisma, id, cambios, actor, editar, confirmacion).then(resultado => {
+      if (confirmacion) {
+        this.notificacionesGateway.broadcastPrestamosActualizados({ accion: 'ACTUALIZAR', prestamoId: id });
+        this.notificacionesGateway.broadcastDashboardsActualizados({});
+      }
+      return resultado;
+    });
   }
 
   private validarVersionEdicion(
@@ -4969,32 +4985,11 @@ export class LoansService implements OnModuleInit {
       );
       let cuotasBase = conGestion;
       if (cuotasConDetalle.length > 0) {
-        const detalles = await this.prisma.detallePago.findMany({
-          where: { cuotaId: { in: cuotasConDetalle.map((c) => c.id) } },
-          select: { cuotaId: true, pago: { select: { numeroPago: true } } },
-        });
-        const pagosPorCuota = new Map<string, string[]>();
-        for (const d of detalles) {
-          const lista = pagosPorCuota.get(d.cuotaId) ?? [];
-          lista.push(d.pago.numeroPago);
-          pagosPorCuota.set(d.cuotaId, lista);
-        }
-        const todosLosPagos = [...new Set([...pagosPorCuota.values()].flat())];
-        const trxCaja = todosLosPagos.length
-          ? await this.prisma.transaccion.findMany({
-              where: {
-                tipoReferencia: 'PAGO',
-                referenciaId: { in: todosLosPagos },
-              },
-              select: { referenciaId: true },
-            })
-          : [];
-        const conCaja = new Set(trxCaja.map((t) => t.referenciaId));
-        cuotasBase = conGestion.map((c) => ({
+        const cobros = await cobrosVigentesPorCuota(this.prisma, cuotasConDetalle.map(c => c.id));
+        cuotasBase = conGestion.map(c => ({
           ...c,
-          tienePagoReal: (pagosPorCuota.get(c.id) ?? []).some((np) =>
-            conCaja.has(np),
-          ),
+          montoCobrosVigentes: cobros.get(c.id) ?? 0,
+          tienePagoReal: cobros.has(c.id),
         }));
       }
 

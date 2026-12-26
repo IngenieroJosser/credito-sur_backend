@@ -1,7 +1,7 @@
 import { PickType } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
-  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt,
+  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsIn, IsInt,
   IsOptional, IsString, IsUUID, Length, Matches, Max, Min, ValidateNested,
 } from 'class-validator';
 import { UpdateLoanDto } from './update-loan.dto';
@@ -44,6 +44,21 @@ export class CorreccionCuotaDto {
   montoPagado?: number;
 }
 
+export class FechaCuotaDto {
+  @IsUUID()
+  cuotaId!: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true }, { message: 'El vencimiento de la cuota no es una fecha válida.' })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Indique el vencimiento con año, mes y día.' })
+  nuevaFechaVencimiento?: string;
+
+  @IsOptional()
+  @IsDateString({ strict: true }, { message: 'La fecha del abono no es válida.' })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Indique la fecha del abono con año, mes y día.' })
+  nuevaFechaPago?: string;
+}
+
 export class EditarPlanAdministrativoDto extends PickType(UpdateLoanDto, [
   'monto', 'cuotaInicial', 'tasaInteres', 'plazoMeses', 'cantidadCuotas',
   'frecuenciaPago', 'tipoAmortizacion', 'version', 'notas',
@@ -76,6 +91,14 @@ export class EditarPlanAdministrativoDto extends PickType(UpdateLoanDto, [
   @ValidateNested({ each: true })
   @Type(() => CorreccionCuotaDto)
   correccionesCuotas?: CorreccionCuotaDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => FechaCuotaDto)
+  fechasCuotas?: FechaCuotaDto[];
 
   /**
    * Corrección exclusivamente de calendario en créditos de carga

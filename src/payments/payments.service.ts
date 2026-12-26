@@ -6,8 +6,8 @@ import {
   aplicacionVigente,
   validarPagoOrdinario,
 } from './aplicacion-de-cobro';
+import { asegurarCuotaParaSaldoDescubierto } from './materializar-cuotas-plan-agotado';
 import {
-  asegurarCuotaParaSaldoDescubierto,
   elPagoNecesitaCuotaNueva,
   type CuotaAmpliada,
 } from './ampliacion-automatica';
@@ -1443,7 +1443,6 @@ export class PaymentsService {
         const cuotaAmpliada = await asegurarCuotaParaSaldoDescubierto(
           tx,
           prestamoActual,
-          fechaPagoBogota,
           montoTotal,
         );
 

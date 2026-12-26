@@ -197,7 +197,9 @@ function buildMockPrisma(overrides: Record<string, unknown> = {}) {
     pago: { create: jest.fn().mockResolvedValue(PAGO_CREADO) },
     cuota: {
       update: jest.fn().mockResolvedValue({}),
-      // La ampliación automática busca la última cuota y crea la siguiente.
+      createMany: jest.fn().mockImplementation(({data}) => ({ count: data.length })),
+      count: jest.fn().mockResolvedValue(1),
+      findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockImplementation(({ data }) =>
         Promise.resolve({ id: 'cuota-ampliada-1', ...data }),
@@ -205,6 +207,7 @@ function buildMockPrisma(overrides: Record<string, unknown> = {}) {
     },
     prestamo: {
       findFirst: jest.fn().mockResolvedValue(PRESTAMO_ACTIVO),
+      findUnique: jest.fn(),
       update: jest.fn().mockResolvedValue({}),
     },
     asignacionRuta: { findFirst: jest.fn().mockResolvedValue(ASIGNACION_RUTA) },
@@ -214,6 +217,7 @@ function buildMockPrisma(overrides: Record<string, unknown> = {}) {
         .fn()
         .mockResolvedValue({ id: 'ruta-1', cobradorId: 'cobrador-ruta' }),
     },
+    registroAuditoria: { create: jest.fn().mockResolvedValue({}) },
     registroVisita: {
       upsert: jest.fn().mockResolvedValue({}),
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -1330,12 +1334,21 @@ describe('PaymentsService', () => {
       cuotas: [],
     };
 
-    it('crea la cuota siguiente con todo el saldo cuando el plan se agotó y aplica el pago', async () => {
+    it('crea cuotas del valor pactado y un remanente cuando el plan se agotó y aplica el pago', async () => {
       prisma.prestamo.findFirst.mockResolvedValue(PRESTAMO_PLAN_AGOTADO);
       prisma._txMock.prestamo.findFirst.mockResolvedValue(
         PRESTAMO_PLAN_AGOTADO,
       );
-      prisma._txMock.cuota.findFirst.mockResolvedValue({ numeroCuota: 4 });
+      const tx = prisma._txMock;
+      tx.prestamo.findUnique.mockResolvedValue({
+        ...PRESTAMO_PLAN_AGOTADO, tipoPrestamo:'ARTICULO',estadoAprobacion:'APROBADO',frecuenciaPago:'QUINCENAL',
+        cuotas: [1,2,3,4].map(numeroCuota => ({
+          numeroCuota,monto:100000,montoCapital:100000,montoInteres:0,montoInteresMora:0,montoPagado:100000,
+          estado:'PAGADA',fechaVencimiento:new Date('2025-01-01T12:00:00-05:00'),
+        })),
+      });
+      tx.cuota.findMany.mockImplementation(async ()=>tx.cuota.createMany.mock.calls[0][0].data
+        .map((c:object,i:number)=>({...c,id:'cuota-ampliada-'+(i+1)})).reverse());
 
       const resultado = await service.create({
         prestamoId: 'prestamo-1',
@@ -1344,35 +1357,17 @@ describe('PaymentsService', () => {
         tipoRegistro: 'ABONO',
       });
 
-      // La cuota 5 nace con el saldo descubierto completo, todo capital
-      // (crédito de artículo sin interés), venciendo el día del pago.
-      expect(prisma._txMock.cuota.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            prestamoId: 'prestamo-1',
-            numeroCuota: 5,
-            monto: 210000,
-            montoCapital: 210000,
-            montoInteres: 0,
-            estado: EstadoCuota.PENDIENTE,
-            montoPagado: 0,
-          }),
-        }),
-      );
-      expect(prisma._txMock.prestamo.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            cantidadCuotas: { increment: 1 },
-          }),
-        }),
-      );
+      expect(tx.cuota.createMany.mock.calls[0][0].data.map((c:{monto:number})=>c.monto)).toEqual([100000,100000,10000]);
+      expect(tx.prestamo.update).toHaveBeenCalledWith(expect.objectContaining({
+        data:expect.objectContaining({cantidadCuotas:7}),
+      }));
       // El abono cae en la cuota recién creada.
       expect(prisma._txMock.cuota.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: 'cuota-ampliada-1' },
           data: expect.objectContaining({
             montoPagado: 50000,
-            estado: EstadoCuota.PARCIAL,
+            estado: EstadoCuota.VENCIDA,
           }),
         }),
       );
@@ -1382,7 +1377,7 @@ describe('PaymentsService', () => {
             cuotaAmpliada?: { numeroCuota: number; monto: number };
           }
         ).cuotaAmpliada,
-      ).toEqual({ numeroCuota: 5, monto: 210000 });
+      ).toEqual({ numeroCuota: 5, monto: 100000 });
     });
 
     it('no amplía el plan cuando el pago cabe en las cuotas pendientes', async () => {
@@ -1472,7 +1467,10 @@ describe('PaymentsService', () => {
       prisma._txMock.prestamo.findFirst.mockResolvedValue(
         prestamoConInteresProgramado,
       );
-      prisma._txMock.cuota.findFirst.mockResolvedValue({ numeroCuota: 1 });
+      prisma._txMock.prestamo.findUnique.mockResolvedValue({
+        ...prestamoConInteresProgramado, estadoAprobacion:'APROBADO', frecuenciaPago:'MENSUAL',
+      });
+      prisma._txMock.cuota.findMany.mockResolvedValue([{ id:'nueva', numeroCuota:2, monto:240000 }]);
 
       const resultado = await service.create({
         prestamoId: 'prestamo-1',
@@ -1481,18 +1479,9 @@ describe('PaymentsService', () => {
         tipoRegistro: 'ABONO',
       });
 
-      // La cuota 2 cubre los 240.000 descubiertos, todo capital: el interés
-      // pendiente ya estaba dentro de la cuota 1.
-      expect(prisma._txMock.cuota.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            numeroCuota: 2,
-            monto: 240000,
-            montoCapital: 240000,
-            montoInteres: 0,
-          }),
-        }),
-      );
+      expect(prisma._txMock.cuota.createMany.mock.calls[0][0].data[0]).toMatchObject({
+        numeroCuota: 2, monto: 240000, montoCapital: 240000, montoInteres: 0,
+      });
 
       // El pago cubre la cuota 1 entera (120.000 de interés y 600.000 de
       // capital); los 80.000 que sobran quedan como saldo a favor anotado en
