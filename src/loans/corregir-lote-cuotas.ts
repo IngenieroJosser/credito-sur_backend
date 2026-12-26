@@ -63,30 +63,55 @@ async function prepararFechas(
   // La validación del abono se hace en el plan, también cuando no hay fechas.
   const hoy = getBogotaDayKey();
   return fechas.map(f => {
-    const c = porId.get(f.cuotaId);
-    if (!c) throw new BadRequestException('Una cuota no pertenece a este crédito.');
-    const anterior = c.fechaVencimientoProrroga ?? c.fechaVencimiento;
-    const vencimiento = f.nuevaFechaVencimiento;
-    const abono = f.nuevaFechaPago;
-    const prefijo = `Cuota ${c.numeroCuota}: `;
-    if (!vencimiento && !abono) throw new BadRequestException(prefijo + 'indique una fecha.');
-    if (vencimiento && vencimiento === getBogotaDayKey(anterior)) {
-      throw new BadRequestException(prefijo + 'el vencimiento no cambió.');
-    }
-    if (abono) {
-      if (abono > hoy) throw new BadRequestException(prefijo + 'la fecha del abono no puede ser futura.');
-      if (tieneCobro(c)) throw new BadRequestException(prefijo + 'corrija la fecha del pago real desde su historial.');
-      if (c.fechaPago && abono === getBogotaDayKey(c.fechaPago)) throw new BadRequestException(prefijo + 'la fecha del abono no cambió.');
-      if (!credito.cargaHistoricaEn && Number(proyectadas.get(c.numeroCuota)?.montoPagado ?? c.montoPagado) <= 0) {
-        throw new BadRequestException(prefijo + 'no hay un abono registrado.');
-      }
-    }
-    return {
-      cuotaId: c.id, numeroCuota: c.numeroCuota,
-      antes: { vencimiento: getBogotaDayKey(anterior), abono: c.fechaPago ? getBogotaDayKey(c.fechaPago) : null },
-      despues: { vencimiento: vencimiento ?? getBogotaDayKey(anterior), abono: abono ?? (c.fechaPago ? getBogotaDayKey(c.fechaPago) : null) },
-    };
+    const cuota = porId.get(f.cuotaId);
+    if (!cuota) throw new BadRequestException('Una cuota no pertenece a este crédito.');
+    return prepararFechaCuota(
+      f, cuota, hoy, tieneCobro(cuota), Boolean(credito.cargaHistoricaEn),
+      Number(proyectadas.get(cuota.numeroCuota)?.montoPagado ?? cuota.montoPagado),
+    );
   });
+}
+
+function prepararFechaCuota(
+  f: NonNullable<EditarPlanAdministrativoDto['fechasCuotas']>[number],
+  c: Credito['cuotas'][number], hoy: string, cobroReal: boolean, historica: boolean, abonado: number,
+) {
+  const anterior = c.fechaVencimientoProrroga ?? c.fechaVencimiento;
+  const antes = { vencimiento: getBogotaDayKey(anterior), abono: c.fechaPago ? getBogotaDayKey(c.fechaPago) : null };
+  const vencimiento = f.nuevaFechaVencimiento;
+  const abono = f.nuevaFechaPago;
+  const prefijo = `Cuota ${c.numeroCuota}: `;
+  if (!vencimiento && !abono) throw new BadRequestException(prefijo + 'indique una fecha.');
+  if (vencimiento === antes.vencimiento) throw new BadRequestException(prefijo + 'el vencimiento no cambió.');
+  if (abono) {
+    if (abono > hoy) throw new BadRequestException(prefijo + 'la fecha del abono no puede ser futura.');
+    if (cobroReal) throw new BadRequestException(prefijo + 'corrija la fecha del pago real desde su historial.');
+    if (abono === antes.abono) throw new BadRequestException(prefijo + 'la fecha del abono no cambió.');
+    if (!historica && abonado <= 0) throw new BadRequestException(prefijo + 'no hay un abono registrado.');
+  }
+  return {
+    cuotaId: c.id, numeroCuota: c.numeroCuota, antes,
+    despues: { vencimiento: vencimiento ?? antes.vencimiento, abono: abono ?? antes.abono },
+  };
+}
+
+async function cambiarVencimiento(
+  tx: TransaccionPrisma, c: Credito['cuotas'][number], dia: string, hoy: string,
+) {
+  const fecha = diaBogota(dia);
+  const cambio: Prisma.CuotaUpdateInput = {};
+  if (c.fechaVencimientoProrroga) {
+    cambio.fechaVencimientoProrroga = c.fechaVencimientoProrroga = fecha;
+    if (c.extensionId) {
+      await tx.extensionPago.update({ where: { id: c.extensionId }, data: { nuevaFechaVencimiento: fecha } });
+    }
+  } else {
+    cambio.fechaVencimiento = c.fechaVencimiento = fecha;
+  }
+  if (c.estado === EstadoCuota.PENDIENTE || c.estado === EstadoCuota.VENCIDA) {
+    cambio.estado = c.estado = dia < hoy ? EstadoCuota.VENCIDA : EstadoCuota.PENDIENTE;
+  }
+  return cambio;
 }
 
 async function aplicarFechas(
@@ -99,28 +124,16 @@ async function aplicarFechas(
   for (const { cuotaId, antes, despues } of fechas) {
     const c = porId.get(cuotaId);
     if (!c) throw new ConflictException('El plan cambió. Revise las cuotas antes de guardar.');
-    const cambio: Prisma.CuotaUpdateInput = {};
-    if (despues.vencimiento !== antes.vencimiento) {
-      const fecha = diaBogota(despues.vencimiento);
-      if (c.fechaVencimientoProrroga) {
-        cambio.fechaVencimientoProrroga = c.fechaVencimientoProrroga = fecha;
-        if (c.extensionId) {
-          await tx.extensionPago.update({ where: { id: c.extensionId }, data: { nuevaFechaVencimiento: fecha } });
-        }
-      } else {
-        cambio.fechaVencimiento = c.fechaVencimiento = fecha;
-      }
-      if (c.estado === EstadoCuota.PENDIENTE || c.estado === EstadoCuota.VENCIDA) {
-        cambio.estado = c.estado = despues.vencimiento < hoy ? EstadoCuota.VENCIDA : EstadoCuota.PENDIENTE;
-      }
-    }
+    const cambio: Prisma.CuotaUpdateInput = despues.vencimiento !== antes.vencimiento
+      ? await cambiarVencimiento(tx, c, despues.vencimiento, hoy) : {};
     if (despues.abono && despues.abono !== antes.abono) cambio.fechaPago = diaBogota(despues.abono);
     await tx.cuota.update({ where: { id: cuotaId, prestamoId: id }, data: cambio });
   }
   const fechaFin = new Date(Math.max(...credito.cuotas.map(c => (c.fechaVencimientoProrroga ?? c.fechaVencimiento).getTime())));
-  const estado = credito.estado === EstadoPrestamo.ACTIVO || credito.estado === EstadoPrestamo.EN_MORA
-    ? credito.cuotas.some(c => c.estado === EstadoCuota.VENCIDA) ? EstadoPrestamo.EN_MORA : EstadoPrestamo.ACTIVO
-    : credito.estado;
+  let estado = credito.estado;
+  if (estado === EstadoPrestamo.ACTIVO || estado === EstadoPrestamo.EN_MORA) {
+    estado = credito.cuotas.some(c => c.estado === EstadoCuota.VENCIDA) ? EstadoPrestamo.EN_MORA : EstadoPrestamo.ACTIVO;
+  }
   await tx.prestamo.update({
     where: { id, version: credito.version },
     data: { fechaFin, estado, estadoSincronizacion: 'PENDIENTE', ...(soloFechas ? { version: { increment: 1 } } : {}) },

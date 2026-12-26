@@ -70,6 +70,7 @@ export const FRASES: Record<string, string> = {
   REVERSAR_LIQUIDACION_EXCEDENTE: 'Reversó la liquidación de un saldo a favor',
   CORREGIR_FECHA_PAGO: 'Corrigió la fecha de un pago',
   CORREGIR_FECHA_CUOTA: 'Corrigió la fecha de una cuota',
+  CORREGIR_FECHAS_CUOTAS: 'Corrigió las fechas de las cuotas del crédito',
   ASIGNAR_MORA: 'Asignó mora',
   MORA_PROCESADA: 'Procesó la mora del día',
 

@@ -38,6 +38,7 @@ import {
 import { editarSoloCalendario } from './editar-solo-calendario';
 import { reconstruirPlanHistorico } from './reconstruccion-plan-historico';
 import { conciliarRecibosHistoricos } from './conciliar-recibos-historicos';
+import { cobrosVigentesPorCuota } from './cobros-vigentes-por-cuota';
 import { recalcularResumenMoraCliente } from './mora.service';
 import { anexarSeguimientoPrestamo } from '../common/anexar-seguimiento';
 import { saldoSinCuotaQueLoCubra } from '../payments/ampliacion-automatica';
@@ -364,6 +365,34 @@ function importesDeEdicion(
   return { inicial, editaPrecio, editaCapital, precioAnterior, precio, monto };
 }
 
+async function validarAbonosCorregidos(
+  tx: TransaccionPrisma,
+  credito: CreditoEdicion,
+  correcciones: CorreccionesEdicion,
+) {
+  const porId = new Map(credito.cuotas.map(c => [c.id, c]));
+  const ids = correcciones.filter(c => c.montoPagado !== undefined && porId.get(c.cuotaId)?.detallesPago.length)
+    .map(c => c.cuotaId);
+  const cobros = credito.cargaHistoricaEn && ids.length
+    ? await cobrosVigentesPorCuota(tx, ids)
+    : new Map<string, number>();
+  for (const cambio of correcciones) {
+    if (cambio.montoPagado === undefined) continue;
+    const cuota = porId.get(cambio.cuotaId);
+    if (!cuota) continue;
+    if (!credito.cargaHistoricaEn && cuota._count.detallesPago > 0) {
+      throw new BadRequestException('El abonado de una cuota con pagos reales se corrige desde el historial de pagos.');
+    }
+    // El total incluye los cobros vigentes. Solo la diferencia es histórica.
+    const cobrado = cobros.get(cuota.id) ?? 0;
+    if (cambio.montoPagado < cobrado) {
+      throw new BadRequestException(
+        `Cuota ${cuota.numeroCuota}: el abonado total no puede ser menor que los $ ${cobrado.toLocaleString('es-CO')} de recibos vigentes. Corrija el recibo desde el historial si corresponde.`,
+      );
+    }
+  }
+}
+
 /** Carga el crédito con sus cuotas y valida las reglas básicas de la edición. */
 async function cargarYValidarEdicion(
   tx: TransaccionPrisma,
@@ -417,36 +446,7 @@ async function cargarYValidarEdicion(
   const correcciones = cambios.correccionesCuotas ?? [];
   const corrigeLiquidado =
     credito.estado === EstadoPrestamo.PAGADO && correcciones.length > 0;
-  const conPagoReal = new Set(
-    credito.cuotas
-      .filter((c) => (c._count?.detallesPago ?? 0) > 0)
-      .map((c) => c.id),
-  );
-  if (
-    !credito.cargaHistoricaEn &&
-    correcciones.some(
-      (c) => c.montoPagado !== undefined && conPagoReal.has(c.cuotaId),
-    )
-  ) {
-    throw new BadRequestException(
-      'El abonado de una cuota con pagos reales se corrige desde el historial de pagos.',
-    );
-  }
-  if (credito.cargaHistoricaEn) {
-    const porId = new Map(credito.cuotas.map(c => [c.id, c]));
-    for (const cambio of correcciones) {
-      if (cambio.montoPagado === undefined) continue;
-      const cuota = porId.get(cambio.cuotaId);
-      if (!cuota?.detallesPago.length) continue;
-      // El total incluye los cobros vigentes. Solo la diferencia es histórica.
-      const cobrado = cuota.detallesPago.reduce((s, d) => s + Number(d.monto), 0);
-      if (cambio.montoPagado < cobrado) {
-        throw new BadRequestException(
-          `Cuota ${cuota.numeroCuota}: el abonado total no puede ser menor que los $ ${cobrado.toLocaleString('es-CO')} de recibos vigentes. Corrija el recibo desde el historial si corresponde.`,
-        );
-      }
-    }
-  }
+  await validarAbonosCorregidos(tx, credito, correcciones);
   validarReglasEstadoYArticulo(credito, cambios, articulo, corrigeLiquidado);
   validarCombinacionDeCambios(cambios, correcciones, corrigeLiquidado, !!credito.cargaHistoricaEn);
   const frecuencia = cambios.frecuenciaPago ?? credito.frecuenciaPago;

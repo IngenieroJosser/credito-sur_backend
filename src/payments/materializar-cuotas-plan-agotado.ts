@@ -174,7 +174,7 @@ export function proyectarCuotasDescubiertas(
   }[] = [];
   if (falta <= 0) return { falta: 0, creadas };
   const plan = planMaterializacion(falta, valorCuotaRegular(prestamo.cuotas))!;
-  const ultima = prestamo.cuotas[prestamo.cuotas.length - 1];
+  const ultima = prestamo.cuotas.at(-1)!;
   const baseFecha = ultima.fechaVencimientoProrroga ?? ultima.fechaVencimiento;
   const frecuencia = prestamo.frecuenciaPago as FrecuenciaPago;
 
@@ -267,11 +267,8 @@ async function materializarUno(
    * edición administrativa de artículos): al materializar sus cuotas vuelven
    * a operación. Los demás estados cerrados no se tocan.
    */
-  if (
-    estadoAnterior !== EstadoPrestamo.ACTIVO &&
-    estadoAnterior !== EstadoPrestamo.EN_MORA &&
-    estadoAnterior !== EstadoPrestamo.PAGADO
-  ) {
+  const estadosRecuperables: EstadoPrestamo[] = ['ACTIVO', 'EN_MORA', 'PAGADO'];
+  if (!estadosRecuperables.includes(estadoAnterior)) {
     return sinMaterializacion();
   }
 
@@ -363,7 +360,7 @@ async function materializarUno(
       ...(creadas.length
         ? {
             cantidadCuotas: prestamo.cuotas.length + creadas.length,
-            fechaFin: creadas[creadas.length - 1].fecha,
+            fechaFin: creadas.at(-1)!.fecha,
           }
         : {}),
       ...(opciones.actor || opciones.origen === 'COBRO'

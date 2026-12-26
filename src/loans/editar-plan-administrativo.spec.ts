@@ -987,11 +987,7 @@ describe('editarPlanAdministrativo', () => {
     expect(createAjuste).toHaveBeenCalledTimes(2);
   });
 
-  it('un artículo cuyas cuotas quedan todas PAGADA con saldo real pendiente no queda PAGADO', async () => {
-    // Caso real del backup (HIST-632e5b...): edición administrativa corrige
-    // 3 cuotas de $833.333 a $250.000 con abonado de $250.000 cada una. El
-    // calendario queda agotado (plan.saldo = 0) pero la deuda del artículo
-    // (precio 3M - inicial 500k - abonado 750k) sigue en $1.750.000.
+  function prepararPlanAgotado(ano: string, saldoPendiente: number) {
     const creditoHistorico = {
       ...creditoContabilizado,
       tipoPrestamo: 'ARTICULO',
@@ -1001,7 +997,8 @@ describe('editarPlanAdministrativo', () => {
       precioVentaArticulo: 3_000_000,
       costoArticulo: 0,
       interesTotal: 0,
-      saldoPendiente: 2_500_000,
+      numeroPrestamo: 'HIST-632e5b',
+      saldoPendiente,
       totalPagado: 0,
       capitalPagado: 0,
       interesPagado: 0,
@@ -1010,13 +1007,13 @@ describe('editarPlanAdministrativo', () => {
       frecuenciaPago: 'QUINCENAL' as const,
       plazoMeses: 5,
       cantidadCuotas: 3,
-      fechaInicio: dia('2026-09-14'),
-      fechaPrimerCobro: dia('2026-09-30'),
-      fechaFin: dia('2026-10-30'),
+      fechaInicio: dia(ano + '-09-14'),
+      fechaPrimerCobro: dia(ano + '-09-30'),
+      fechaFin: dia(ano + '-10-30'),
       cuotas: [
-        { monto: 833_333, fecha: '2026-09-30' },
-        { monto: 833_333, fecha: '2026-10-15' },
-        { monto: 833_334, fecha: '2026-10-30' },
+        { monto: 833_333, fecha: ano + '-09-30' },
+        { monto: 833_333, fecha: ano + '-10-15' },
+        { monto: 833_334, fecha: ano + '-10-30' },
       ].map(({ monto, fecha }, i) => ({
         ...cuota(i + 1, fecha),
         monto,
@@ -1039,6 +1036,15 @@ describe('editarPlanAdministrativo', () => {
         montoPagado: 250_000,
       })),
     };
+    return { prisma, tx, datos, creditoHistorico };
+  }
+
+  it('un artículo cuyas cuotas quedan todas PAGADA con saldo real pendiente no queda PAGADO', async () => {
+    // Caso real del backup (HIST-632e5b...): edición administrativa corrige
+    // 3 cuotas de $833.333 a $250.000 con abonado de $250.000 cada una. El
+    // calendario queda agotado (plan.saldo = 0) pero la deuda del artículo
+    // (precio 3M - inicial 500k - abonado 750k) sigue en $1.750.000.
+    const { prisma, datos } = prepararPlanAgotado('2026', 2_500_000);
 
     const sim = await editarPlanAdministrativo(
       prisma,
@@ -1057,54 +1063,7 @@ describe('editarPlanAdministrativo', () => {
   it('al confirmar esa edición materializa cuotas nuevas y devuelve el artículo a EN_MORA en la misma transacción', async () => {
     // Mismo caso con fechas de calendario ya vencidas: las cuotas nuevas
     // también quedan vencidas y el crédito vuelve a EN_MORA de inmediato.
-    const creditoHistorico = {
-      ...creditoContabilizado,
-      numeroPrestamo: 'HIST-632e5b',
-      tipoPrestamo: 'ARTICULO',
-      estado: 'EN_MORA' as const,
-      monto: 2_500_000,
-      cuotaInicial: 500_000,
-      precioVentaArticulo: 3_000_000,
-      costoArticulo: 0,
-      interesTotal: 0,
-      saldoPendiente: 1_750_000,
-      totalPagado: 0,
-      capitalPagado: 0,
-      interesPagado: 0,
-      interesMoraPagado: 0,
-      interesCondonado: 0,
-      frecuenciaPago: 'QUINCENAL' as const,
-      plazoMeses: 5,
-      cantidadCuotas: 3,
-      fechaInicio: dia('2020-09-14'),
-      fechaPrimerCobro: dia('2020-09-30'),
-      fechaFin: dia('2020-10-30'),
-      cuotas: [
-        { monto: 833_333, fecha: '2020-09-30' },
-        { monto: 833_333, fecha: '2020-10-15' },
-        { monto: 833_334, fecha: '2020-10-30' },
-      ].map(({ monto, fecha }, i) => ({
-        ...cuota(i + 1, fecha),
-        monto,
-        montoCapital: monto,
-        montoInteres: 0,
-        montoPagado: 0,
-        montoInteresMora: 0,
-        estado: 'PENDIENTE' as const,
-        fechaPago: null,
-      })),
-    };
-    const { prisma, tx } = prismaDePrueba();
-    tx.prestamo.findFirst.mockResolvedValue(creditoHistorico);
-    const datos = {
-      version: 3,
-      correccionesCuotas: creditoHistorico.cuotas.map((c) => ({
-        cuotaId: c.id,
-        montoCapital: 250_000,
-        montoInteres: 0,
-        montoPagado: 250_000,
-      })),
-    };
+    const { prisma, tx, datos, creditoHistorico } = prepararPlanAgotado('2020', 1_750_000);
     const sim = await editarPlanAdministrativo(
       prisma,
       'prestamo-1',
