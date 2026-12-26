@@ -56,6 +56,7 @@ import { ORIGEN_OFICINA } from '../payments/origen-de-gestion';
 export interface PrestamoDeVisita {
   id: string;
   numeroPrestamo: string;
+  tipoPrestamo?: string;
   estado: string;
   monto: Prisma.Decimal | number;
   saldoPendiente: Prisma.Decimal | number;
@@ -166,6 +167,7 @@ const cuotaObjetivoNormalizada = (base: CuotaOperativa) => ({
 type PrestamoBaseDeVisita = {
   id: string;
   numeroPrestamo: string;
+  tipoPrestamo?: string;
   estado: string;
   monto: Prisma.Decimal | number;
   saldoPendiente: Prisma.Decimal | number;
@@ -211,6 +213,7 @@ const prestamoConCuotaObjetivo = (args: {
   return {
     id: prestamo.id,
     numeroPrestamo: prestamo.numeroPrestamo,
+    tipoPrestamo: prestamo.tipoPrestamo,
     monto: Number(prestamo.monto),
     saldoPendiente: Number(prestamo.saldoPendiente),
     frecuenciaPago: prestamo.frecuenciaPago,
@@ -1447,6 +1450,7 @@ function prestamoReprogramadoEnVista(
   return {
     id: p.id,
     numeroPrestamo: p.numeroPrestamo,
+    tipoPrestamo: p.tipoPrestamo,
     monto: Number(p.monto || 0),
     saldoPendiente: Number(p.saldoPendiente || 0),
     frecuenciaPago: p.frecuenciaPago,

@@ -89,6 +89,7 @@ function prismaDePrueba(opciones: { conAsiento?: boolean } = {}) {
     $queryRaw: jest.fn().mockResolvedValue([{ id: 'prestamo-1' }]),
     prestamo: {
       findFirst: jest.fn().mockResolvedValue(creditoContabilizado),
+      findUnique: jest.fn().mockResolvedValue(null),
       update: jest.fn().mockResolvedValue({ id: 'prestamo-1' }),
     },
     journalEntry: {
@@ -120,6 +121,7 @@ function prismaDePrueba(opciones: { conAsiento?: boolean } = {}) {
       update: jest.fn().mockResolvedValue({}),
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       createMany: jest.fn().mockResolvedValue({ count: 0 }),
+      create: jest.fn().mockResolvedValue({ id: 'cuota-nueva' }),
       findMany: jest.fn().mockResolvedValue([]),
     },
     registroAuditoria: { create: jest.fn().mockResolvedValue({}) },
@@ -983,5 +985,248 @@ describe('editarPlanAdministrativo', () => {
       }),
     );
     expect(createAjuste).toHaveBeenCalledTimes(2);
+  });
+
+  it('un artículo cuyas cuotas quedan todas PAGADA con saldo real pendiente no queda PAGADO', async () => {
+    // Caso real del backup (HIST-632e5b...): edición administrativa corrige
+    // 3 cuotas de $833.333 a $250.000 con abonado de $250.000 cada una. El
+    // calendario queda agotado (plan.saldo = 0) pero la deuda del artículo
+    // (precio 3M - inicial 500k - abonado 750k) sigue en $1.750.000.
+    const creditoHistorico = {
+      ...creditoContabilizado,
+      tipoPrestamo: 'ARTICULO',
+      estado: 'EN_MORA' as const,
+      monto: 2_500_000,
+      cuotaInicial: 500_000,
+      precioVentaArticulo: 3_000_000,
+      costoArticulo: 0,
+      interesTotal: 0,
+      saldoPendiente: 2_500_000,
+      totalPagado: 0,
+      capitalPagado: 0,
+      interesPagado: 0,
+      interesMoraPagado: 0,
+      interesCondonado: 0,
+      frecuenciaPago: 'QUINCENAL' as const,
+      plazoMeses: 5,
+      cantidadCuotas: 3,
+      fechaInicio: dia('2026-09-14'),
+      fechaPrimerCobro: dia('2026-09-30'),
+      fechaFin: dia('2026-10-30'),
+      cuotas: [
+        { monto: 833_333, fecha: '2026-09-30' },
+        { monto: 833_333, fecha: '2026-10-15' },
+        { monto: 833_334, fecha: '2026-10-30' },
+      ].map(({ monto, fecha }, i) => ({
+        ...cuota(i + 1, fecha),
+        monto,
+        montoCapital: monto,
+        montoInteres: 0,
+        montoPagado: 0,
+        montoInteresMora: 0,
+        estado: 'PENDIENTE' as const,
+        fechaPago: null,
+      })),
+    };
+    const { prisma, tx } = prismaDePrueba();
+    tx.prestamo.findFirst.mockResolvedValue(creditoHistorico);
+    const datos = {
+      version: 3,
+      correccionesCuotas: creditoHistorico.cuotas.map((c) => ({
+        cuotaId: c.id,
+        montoCapital: 250_000,
+        montoInteres: 0,
+        montoPagado: 250_000,
+      })),
+    };
+
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-1',
+      datos,
+      admin,
+      calcular,
+      { confirmar: undefined, ledger, generarNumero: undefined },
+    );
+
+    expect(sim.saldoPendiente).toBe(1_750_000);
+    expect(sim.estadoPropuesto).not.toBe('PAGADO');
+    expect(['ACTIVO', 'EN_MORA']).toContain(sim.estadoPropuesto);
+  });
+
+  it('al confirmar esa edición materializa cuotas nuevas y devuelve el artículo a EN_MORA en la misma transacción', async () => {
+    // Mismo caso con fechas de calendario ya vencidas: las cuotas nuevas
+    // también quedan vencidas y el crédito vuelve a EN_MORA de inmediato.
+    const creditoHistorico = {
+      ...creditoContabilizado,
+      numeroPrestamo: 'HIST-632e5b',
+      tipoPrestamo: 'ARTICULO',
+      estado: 'EN_MORA' as const,
+      monto: 2_500_000,
+      cuotaInicial: 500_000,
+      precioVentaArticulo: 3_000_000,
+      costoArticulo: 0,
+      interesTotal: 0,
+      saldoPendiente: 1_750_000,
+      totalPagado: 0,
+      capitalPagado: 0,
+      interesPagado: 0,
+      interesMoraPagado: 0,
+      interesCondonado: 0,
+      frecuenciaPago: 'QUINCENAL' as const,
+      plazoMeses: 5,
+      cantidadCuotas: 3,
+      fechaInicio: dia('2020-09-14'),
+      fechaPrimerCobro: dia('2020-09-30'),
+      fechaFin: dia('2020-10-30'),
+      cuotas: [
+        { monto: 833_333, fecha: '2020-09-30' },
+        { monto: 833_333, fecha: '2020-10-15' },
+        { monto: 833_334, fecha: '2020-10-30' },
+      ].map(({ monto, fecha }, i) => ({
+        ...cuota(i + 1, fecha),
+        monto,
+        montoCapital: monto,
+        montoInteres: 0,
+        montoPagado: 0,
+        montoInteresMora: 0,
+        estado: 'PENDIENTE' as const,
+        fechaPago: null,
+      })),
+    };
+    const { prisma, tx } = prismaDePrueba();
+    tx.prestamo.findFirst.mockResolvedValue(creditoHistorico);
+    const datos = {
+      version: 3,
+      correccionesCuotas: creditoHistorico.cuotas.map((c) => ({
+        cuotaId: c.id,
+        montoCapital: 250_000,
+        montoInteres: 0,
+        montoPagado: 250_000,
+      })),
+    };
+    const sim = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-1',
+      datos,
+      admin,
+      calcular,
+      { confirmar: undefined, ledger, generarNumero: undefined },
+    );
+    // La simulación ya refleja que las cuotas nuevas vencerán en el pasado.
+    expect(sim.estadoPropuesto).toBe('EN_MORA');
+    // Así queda el crédito en la base tras persistir el plan corregido.
+    tx.cuota.createMany.mockResolvedValueOnce({ count: 7 });
+    tx.prestamo.findUnique.mockResolvedValue({
+      id: 'prestamo-1',
+      numeroPrestamo: 'HIST-632e5b',
+      estadoAprobacion: 'APROBADO',
+      tipoPrestamo: 'ARTICULO',
+      estado: 'EN_MORA',
+      frecuenciaPago: 'QUINCENAL',
+      saldoPendiente: 1_750_000,
+      interesTotal: 0,
+      interesPagado: 0,
+      interesCondonado: 0,
+      cuotas: creditoHistorico.cuotas.map((c) => ({
+        ...c,
+        monto: 250_000,
+        montoCapital: 250_000,
+        montoInteres: 0,
+        montoPagado: 250_000,
+        estado: 'PAGADA' as const,
+        fechaPago: c.fechaVencimiento,
+        detallesPago: [],
+        ajustesDestino: [],
+      })),
+    });
+
+    const confirmacion = await editarPlanAdministrativo(
+      prisma,
+      'prestamo-1',
+      datos,
+      admin,
+      calcular,
+      {
+        confirmar: {
+          ...datos,
+          motivo: 'Corregir obligación pactada de las cuotas',
+          huella: sim.huella,
+          tipoCambio: 'CORRECCION',
+          autorizaAjusteCartera: true,
+        },
+        ledger,
+        generarNumero: undefined,
+      },
+    );
+
+    expect(confirmacion.estadoPropuesto).toBe('EN_MORA');
+    expect(confirmacion.saldoPendiente).toBe(1_750_000);
+    expect(sim.cuotas).toHaveLength(10);
+    expect(confirmacion.cuotas).toEqual(sim.cuotas);
+    expect(tx.cuota.createMany).toHaveBeenCalledTimes(1);
+    const nuevas = tx.cuota.createMany.mock.calls[0][0].data;
+    expect(nuevas).toHaveLength(7);
+    expect(nuevas[0]).toMatchObject({
+      prestamoId: 'prestamo-1',
+      numeroCuota: 4,
+      monto: 250_000,
+      estado: 'VENCIDA',
+    });
+    // El plan ya persistió EN_MORA: la materialización solo agrega cuotas,
+    // sin cambiar de nuevo el estado, y deja el crédito en la ruta hoy.
+    expect(tx.prestamo.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'prestamo-1' }),
+        data: expect.objectContaining({ estado: 'EN_MORA' }),
+      }),
+    );
+    expect(tx.prestamo.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'prestamo-1' }),
+        data: expect.objectContaining({
+          cantidadCuotas: 10,
+        }),
+      }),
+    );
+    expect(tx.prestamo.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          cantidadCuotas: 10,
+          estado: 'ACTIVO',
+        }),
+      }),
+    );
+    expect(tx.registroAuditoria.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          accion: 'MATERIALIZAR_CUOTAS_SALDO_DESCUBIERTO',
+          usuarioId: 'admin-1',
+          rolUsuario: RolUsuario.ADMIN,
+          valoresNuevos: expect.objectContaining({
+            origen: 'EDICION_PLAN_ADMINISTRATIVO',
+            cuotasCreadas: 7,
+          }),
+        }),
+      }),
+    );
+    const auditoriaMaterializacion = tx.registroAuditoria.create.mock.calls
+      .map((c) => c[0]?.data)
+      .find((d) => d?.accion === 'MATERIALIZAR_CUOTAS_SALDO_DESCUBIERTO');
+    expect(auditoriaMaterializacion?.valoresNuevos?.estadoAnterior).toBeUndefined();
+    expect(auditoriaMaterializacion?.valoresNuevos?.estadoNuevo).toBeUndefined();
+    expect(tx.registroAuditoria.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          accion: 'EDITAR_PLAN_ADMINISTRATIVO',
+          valoresNuevos: expect.objectContaining({ estado: 'EN_MORA' }),
+          cambios: expect.objectContaining({
+            materializacion: expect.objectContaining({
+              cuotasCreadas: 7,
+            }),
+          }),
+        }),
+      }),
+    );
   });
 });

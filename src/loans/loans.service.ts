@@ -50,6 +50,7 @@ import {
 import { etiquetaTipoAmortizacion } from '../importaciones/interes-credito';
 import { calcularFechaVencimiento } from './utils/amortizacion.utils';
 import { editarPlanAdministrativo } from './editar-plan-administrativo';
+import { corregirLoteCuotas } from './corregir-lote-cuotas';
 import {
   desglosePagosPorCuota,
   enriquecerExcedentesPorCuota,
@@ -3294,12 +3295,26 @@ export class LoansService implements OnModuleInit {
     actor: UsuarioAutenticado,
     confirmacion?: ConfirmarPlanAdministrativoDto,
   ) {
-    return editarPlanAdministrativo(
+    const editar = (
+      propuesta: EditarPlanAdministrativoDto,
+      confirmar?: ConfirmarPlanAdministrativoDto,
+      tx?: TransaccionPrisma,
+    ) => editarPlanAdministrativo(
       this.prisma,
       id,
-      cambios,
+      propuesta,
       actor,
-      (prestamo, propuesta) => this.calcularPlanDeEdicion(prestamo, propuesta),{ confirmar: confirmacion, ledger: this.ledgerService, generarNumero: (prefijo) => this.generarNumeroTransaccion(prefijo) });
+      (prestamo, datos) => this.calcularPlanDeEdicion(prestamo, datos),
+      { tx, confirmar, ledger: this.ledgerService, generarNumero: (prefijo) => this.generarNumeroTransaccion(prefijo) },
+    );
+    if (!cambios.fechasCuotas) return editar(cambios, confirmacion);
+    return corregirLoteCuotas(this.prisma, id, cambios, actor, editar, confirmacion).then(resultado => {
+      if (confirmacion) {
+        this.notificacionesGateway.broadcastPrestamosActualizados({ accion: 'ACTUALIZAR', prestamoId: id });
+        this.notificacionesGateway.broadcastDashboardsActualizados({});
+      }
+      return resultado;
+    });
   }
 
   private validarVersionEdicion(
@@ -4970,11 +4985,13 @@ export class LoansService implements OnModuleInit {
       let cuotasBase = conGestion;
       if (cuotasConDetalle.length > 0) {
         const detalles = await this.prisma.detallePago.findMany({
-          where: { cuotaId: { in: cuotasConDetalle.map((c) => c.id) } },
-          select: { cuotaId: true, pago: { select: { numeroPago: true } } },
+          where: { cuotaId: { in: cuotasConDetalle.map((c) => c.id) }, pago: { reversion: null } },
+          select: { cuotaId: true, monto: true, pago: { select: { numeroPago: true } } },
         });
         const pagosPorCuota = new Map<string, string[]>();
+        const cobrosPorCuota = new Map<string, number>();
         for (const d of detalles) {
+          cobrosPorCuota.set(d.cuotaId, (cobrosPorCuota.get(d.cuotaId) ?? 0) + Number(d.monto));
           const lista = pagosPorCuota.get(d.cuotaId) ?? [];
           lista.push(d.pago.numeroPago);
           pagosPorCuota.set(d.cuotaId, lista);
@@ -4992,6 +5009,7 @@ export class LoansService implements OnModuleInit {
         const conCaja = new Set(trxCaja.map((t) => t.referenciaId));
         cuotasBase = conGestion.map((c) => ({
           ...c,
+          montoCobrosVigentes: cobrosPorCuota.get(c.id) ?? 0,
           tienePagoReal: (pagosPorCuota.get(c.id) ?? []).some((np) =>
             conCaja.has(np),
           ),

@@ -1,8 +1,20 @@
-import { EstadoCuota, FrecuenciaPago, Prisma } from '@prisma/client';
+import {
+  EstadoCuota,
+  EstadoPrestamo,
+  FrecuenciaPago,
+  Prisma,
+  RolUsuario,
+} from '@prisma/client';
 import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
 import { calcularFechaVencimiento } from '../loans/utils/amortizacion.utils';
 import { aplicacionVigente, partesPendientes } from './aplicacion-de-cobro';
-import { saldoSinCuotaQueLoCubra } from './ampliacion-automatica';
+import {
+  elPagoNecesitaCuotaNueva,
+  saldoSinCuotaQueLoCubra,
+  type CuotaAmpliada,
+} from './ampliacion-automatica';
+import { estadoDePlanEditado } from '../loans/edicion-plan-con-historial';
+import { getBogotaDayKey } from '../utils/date-utils';
 import { mensajeDeError } from '../common/error.util';
 import { Logger } from '@nestjs/common';
 
@@ -17,12 +29,12 @@ import { Logger } from '@nestjs/common';
  * cuota cuando ya llega un pago — pero nadie puede iniciarlo si el cliente
  * no aparece en la ruta.
  *
- * Qué hace: por cada crédito ACTIVO/EN_MORA con `saldoSinCuotaQueLoCubra > 0`
+ * Qué hace: por cada crédito operativo o PAGADO con deuda descubierta
  * crea las cuotas que falten para cubrir ese saldo, con el MISMO valor de la
- * última cuota del plan y vencimientos que continúan la frecuencia desde la
+ * cuota regular del plan y vencimientos que continúan la frecuencia desde la
  * última fecha. NO toca monto, saldoPendiente ni ningún dato de la deuda:
  * solo agenda lo que ya se debe. Si las fechas caen en el pasado quedan
- * VENCIDA por el paso de mora normal — la deuda ya es exigible.
+ * VENCIDA en la misma transacción — la deuda ya es exigible.
  *
  * Idempotente: corre a diario dentro del proceso de mora y al arranque; si el
  * plan ya cubre el saldo no crea nada.
@@ -31,30 +43,41 @@ import { Logger } from '@nestjs/common';
 const trunc = (n: number) => Math.trunc(n + 0.0000001);
 const num = (v: unknown) => Number(v ?? 0);
 
-const MAX_CUOTAS_POR_CORRIDA = 120;
+const MAX_CUOTAS_POR_CORRIDA = 1200;
 
 export type PlanMaterializacion = {
   cantidad: number;
   /** monto de cada cuota nueva; la última puede ser menor (resto). */
   valorCuota: number;
-  /** true cuando el remanente cupo en una sola cuota mayor al valor base. */
+  /** Se conserva por compatibilidad: nunca se sube el valor base. */
   valorAjustado: boolean;
 };
 
 /**
  * Cuántas cuotas hacen falta y de qué valor, sin tocar datos del crédito.
- * `valorBase` es el valor de la cuota regular del plan (la última cuota, o la
- * penúltima si la última es un remanente atípicamente pequeño).
+ * `valorBase` es la cuota regular sin cargos de mora.
  */
 export function planMaterializacion(
   falta: number,
   valorBase: number,
 ): PlanMaterializacion | null {
   if (falta <= 0) return null;
-  const base = Math.max(1, Math.trunc(valorBase));
-  const valorCuota = Math.max(base, Math.ceil(falta / MAX_CUOTAS_POR_CORRIDA));
-  const cantidad = Math.max(1, Math.ceil(falta / valorCuota));
-  return { cantidad, valorCuota, valorAjustado: valorCuota !== base };
+  if (
+    !Number.isSafeInteger(falta) ||
+    !Number.isSafeInteger(valorBase) ||
+    valorBase <= 0
+  ) {
+    throw new Error(
+      'El saldo y la cuota regular deben ser importes válidos en pesos enteros.',
+    );
+  }
+  const cantidad = Math.ceil(falta / valorBase);
+  if (cantidad > MAX_CUOTAS_POR_CORRIDA) {
+    throw new Error(
+      'El calendario excede el límite de seguridad. Revise la cuota pactada antes de continuar.',
+    );
+  }
+  return { cantidad, valorCuota: valorBase, valorAjustado: false };
 }
 
 /**
@@ -63,10 +86,12 @@ export function planMaterializacion(
  * adicional puede tener valor arbitrario — la moda representa la cuota
  * regular que el cliente realmente paga.
  */
-function valorCuotaRegular(cuotas: { monto: unknown }[]): number {
+function valorCuotaRegular(
+  cuotas: readonly { monto: unknown; montoInteresMora: unknown }[],
+): number {
   const frecuencias = new Map<number, number>();
   for (const c of cuotas) {
-    const m = trunc(num(c.monto));
+    const m = trunc(num(c.monto) - num(c.montoInteresMora));
     if (m <= 0) continue;
     frecuencias.set(m, (frecuencias.get(m) ?? 0) + 1);
   }
@@ -100,36 +125,55 @@ const selectCuotas = {
 
 type CuotaFila = Prisma.CuotaGetPayload<{ select: typeof selectCuotas.select }>;
 
-async function materializarUno(
-  tx: TransaccionPrisma,
-  prestamoId: string,
-): Promise<number> {
-  await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${prestamoId} FOR UPDATE`;
-  const prestamo = await tx.prestamo.findUnique({
-    where: { id: prestamoId },
-    select: {
-      id: true,
-      numeroPrestamo: true,
-      tipoPrestamo: true,
-      frecuenciaPago: true,
-      saldoPendiente: true,
-      interesTotal: true,
-      interesPagado: true,
-      interesCondonado: true,
-      cuotas: selectCuotas,
-    },
-  });
-  if (!prestamo || prestamo.cuotas.length === 0) return 0;
+export interface OpcionesMaterializacion {
+  /** Actor que origina la materialización (edición administrativa). */
+  actor?: { id: string; rol: RolUsuario } | null;
+  /** Proceso que la dispara, para la auditoría. */
+  origen?: string;
+}
 
-  const falta = saldoSinCuotaQueLoCubra({
-    saldoPendiente: prestamo.saldoPendiente,
-    cuotas: prestamo.cuotas,
-  });
-  if (falta <= 0) return 0;
+export interface ResultadoMaterializacionPrestamo {
+  cuotasCreadas: number;
+  estadoAnterior: EstadoPrestamo | null;
+  estadoNuevo: EstadoPrestamo | null;
+}
 
-  const plan = planMaterializacion(falta, valorCuotaRegular(prestamo.cuotas));
-  if (!plan) return 0;
+const sinMaterializacion = (): ResultadoMaterializacionPrestamo => ({
+  cuotasCreadas: 0,
+  estadoAnterior: null,
+  estadoNuevo: null,
+});
 
+export function proyectarCuotasDescubiertas(
+  prestamo: {
+    cuotas: readonly {
+      numeroCuota: number;
+      estado: EstadoCuota;
+      monto: unknown;
+      montoPagado: unknown;
+      montoInteresMora: unknown;
+      fechaVencimiento: Date;
+      fechaVencimientoProrroga: Date | null;
+    }[];
+    frecuenciaPago: FrecuenciaPago;
+    tipoPrestamo: string;
+    saldoPendiente: unknown;
+    interesTotal: unknown;
+    interesPagado: unknown;
+    interesCondonado: unknown;
+  },
+  interesYaProgramado: number,
+) {
+  const falta = saldoSinCuotaQueLoCubra(prestamo);
+  const creadas: {
+    numeroCuota: number;
+    monto: number;
+    montoCapital: number;
+    montoInteres: number;
+    fecha: Date;
+  }[] = [];
+  if (falta <= 0) return { falta: 0, creadas };
+  const plan = planMaterializacion(falta, valorCuotaRegular(prestamo.cuotas))!;
   const ultima = prestamo.cuotas[prestamo.cuotas.length - 1];
   const baseFecha = ultima.fechaVencimientoProrroga ?? ultima.fechaVencimiento;
   const frecuencia = prestamo.frecuenciaPago as FrecuenciaPago;
@@ -144,10 +188,7 @@ async function materializarUno(
         num(prestamo.interesCondonado),
     ),
   );
-  const interesYaProgramado = prestamo.cuotas.reduce(
-    (total, cuota) => total + partesPendientes(cuota).faltaInteres,
-    0,
-  );
+
   const interesPorRepartir = Math.min(
     falta,
     Math.max(0, trunc(interesPendienteDelCredito - interesYaProgramado)),
@@ -157,7 +198,6 @@ async function materializarUno(
   let numeroBase = ultima.numeroCuota;
   let restante = falta;
   let interesRestante = esArticulo ? 0 : interesPorRepartir;
-  const creadas: { numeroCuota: number; monto: number; fecha: Date }[] = [];
 
   for (let i = 0; i < plan.cantidad; i++) {
     const esUltima = i === plan.cantidad - 1;
@@ -165,65 +205,256 @@ async function materializarUno(
     if (monto <= 0) break;
     numeroBase += 1;
     const interes = Math.min(
-      esUltima ? interesRestante : Math.round((monto * interesRestante) / Math.max(1, restante)),
-      Math.max(0, monto - 1),
+      esUltima
+        ? interesRestante
+        : Math.round((monto * interesRestante) / Math.max(1, restante)),
+      Math.min(monto, interesRestante),
     );
     const capital = monto - interes;
-    const fecha = calcularFechaVencimiento(baseFecha, i + 2, frecuencia);
-    await tx.cuota.create({
-      data: {
-        prestamoId: prestamo.id,
-        numeroCuota: numeroBase,
-        fechaVencimiento: fecha,
-        monto,
-        montoCapital: capital,
-        montoInteres: interes,
-        montoInteresMora: 0,
-        estado: EstadoCuota.PENDIENTE,
-        montoPagado: 0,
-      },
+    const fecha =
+      frecuencia === FrecuenciaPago.DIARIO && i > 0
+        ? calcularFechaVencimiento(creadas[i - 1].fecha, 2, frecuencia)
+        : calcularFechaVencimiento(baseFecha, i + 2, frecuencia);
+    creadas.push({
+      numeroCuota: numeroBase,
+      monto,
+      montoCapital: capital,
+      montoInteres: interes,
+      fecha,
     });
-    creadas.push({ numeroCuota: numeroBase, monto, fecha });
     restante -= monto;
     interesRestante -= interes;
   }
-  if (creadas.length === 0) return 0;
+  return { falta, creadas };
+}
+
+async function materializarUno(
+  tx: TransaccionPrisma,
+  prestamoId: string,
+  opciones: OpcionesMaterializacion = {},
+): Promise<ResultadoMaterializacionPrestamo> {
+  await tx.$queryRaw`SELECT id FROM "Prestamo" WHERE id = ${prestamoId} FOR UPDATE`;
+  const prestamo = await tx.prestamo.findUnique({
+    where: { id: prestamoId },
+    select: {
+      id: true,
+      numeroPrestamo: true,
+      eliminadoEn: true,
+      estadoAprobacion: true,
+      soloPruebaHistorica: true,
+      tipoPrestamo: true,
+      estado: true,
+      frecuenciaPago: true,
+      saldoPendiente: true,
+      interesTotal: true,
+      interesPagado: true,
+      interesCondonado: true,
+      cuotas: selectCuotas,
+    },
+  });
+  if (
+    !prestamo ||
+    prestamo.eliminadoEn ||
+    prestamo.soloPruebaHistorica ||
+    prestamo.estadoAprobacion !== 'APROBADO' ||
+    num(prestamo.saldoPendiente) <= 0
+  )
+    return sinMaterializacion();
+  const estadoAnterior = prestamo.estado;
+  /*
+   * PAGADO entra solo para recuperar créditos que quedaron marcados como
+   * liquidados conservando saldo real y sin cuotas pendientes (el bug de la
+   * edición administrativa de artículos): al materializar sus cuotas vuelven
+   * a operación. Los demás estados cerrados no se tocan.
+   */
+  if (
+    estadoAnterior !== EstadoPrestamo.ACTIVO &&
+    estadoAnterior !== EstadoPrestamo.EN_MORA &&
+    estadoAnterior !== EstadoPrestamo.PAGADO
+  ) {
+    return sinMaterializacion();
+  }
+
+  const interesYaProgramado = prestamo.cuotas.reduce(
+    (total, cuota) =>
+      total +
+      (cuota.estado === EstadoCuota.PAGADA
+        ? 0
+        : partesPendientes(cuota).faltaInteres),
+    0,
+  );
+  const { falta, creadas } = proyectarCuotasDescubiertas(
+    prestamo,
+    interesYaProgramado,
+  );
+  if (!creadas.length && estadoAnterior !== EstadoPrestamo.PAGADO)
+    return sinMaterializacion();
+
+  const hoy = getBogotaDayKey();
+  const registros = creadas.map(({ fecha, ...cuota }) => ({
+    ...cuota,
+    prestamoId: prestamo.id,
+    fechaVencimiento: fecha,
+    montoInteresMora: 0,
+    estado:
+      getBogotaDayKey(fecha) < hoy
+        ? EstadoCuota.VENCIDA
+        : EstadoCuota.PENDIENTE,
+    montoPagado: 0,
+  }));
+  if (registros.length > 0) {
+    const { count } = await tx.cuota.createMany({ data: registros });
+    if (count !== registros.length)
+      throw new Error('No se pudo completar el calendario de cobro.');
+  }
+
+  /*
+   * Estado resultante tras agendar la deuda descubierta. Si el crédito venía
+   * de un PAGADO incoherente (saldo real > 0) vuelve a operación; si sus
+   * cuotas nuevas ya vencieron queda EN_MORA y si son futuras ACTIVO. Sin
+   * esto, la materialización al editar dejaba el crédito ACTIVO con cuotas
+   * atrasadas hasta la corrida de mora siguiente.
+   */
+  const estadoBase =
+    estadoAnterior === EstadoPrestamo.PAGADO
+      ? EstadoPrestamo.ACTIVO
+      : estadoAnterior;
+  const estadoNuevo = estadoDePlanEditado(
+    estadoBase,
+    [
+      ...prestamo.cuotas.map((c) => ({
+        id: c.id,
+        numeroCuota: c.numeroCuota,
+        fechaVencimiento: c.fechaVencimiento,
+        fechaVencimientoProrroga: c.fechaVencimientoProrroga,
+        extensionId: null,
+        monto: num(c.monto),
+        montoCapital: num(c.montoCapital),
+        montoInteres: num(c.montoInteres),
+        montoPagado: num(c.montoPagado),
+        montoInteresMora: num(c.montoInteresMora),
+        estado: c.estado,
+        fechaPago: null,
+        detalles: 0,
+      })),
+      ...creadas.map((c) => ({
+        id: `materializada-${c.numeroCuota}`,
+        numeroCuota: c.numeroCuota,
+        fechaVencimiento: c.fecha,
+        fechaVencimientoProrroga: null,
+        extensionId: null,
+        monto: c.monto,
+        montoCapital: c.montoCapital,
+        montoInteres: c.montoInteres,
+        montoPagado: 0,
+        montoInteresMora: 0,
+        estado: EstadoCuota.PENDIENTE,
+        fechaPago: null,
+        detalles: 0,
+      })),
+    ],
+    hoy,
+  );
+  const cambiaEstado = estadoNuevo !== estadoAnterior;
 
   await tx.prestamo.update({
     where: { id: prestamo.id },
     data: {
-      cantidadCuotas: { increment: creadas.length },
-      fechaFin: creadas[creadas.length - 1].fecha,
+      ...(creadas.length
+        ? {
+            cantidadCuotas: prestamo.cuotas.length + creadas.length,
+            fechaFin: creadas[creadas.length - 1].fecha,
+          }
+        : {}),
+      ...(opciones.actor || opciones.origen === 'COBRO'
+        ? {}
+        : { version: { increment: 1 } }),
       estadoSincronizacion: 'PENDIENTE',
+      ...(cambiaEstado ? { estado: estadoNuevo } : {}),
     },
   });
 
   await tx.registroAuditoria.create({
     data: {
-      usuarioId: null,
-      rolUsuario: null,
+      usuarioId: opciones.actor?.id ?? null,
+      rolUsuario: opciones.actor?.rol ?? null,
       accion: 'MATERIALIZAR_CUOTAS_SALDO_DESCUBIERTO',
       entidad: 'Prestamo',
       entidadId: prestamo.id,
       valoresNuevos: {
-        motivo:
-          'El plan no cubría el saldo pendiente: se agregaron cuotas del mismo valor para que el crédito vuelva a aparecer en la ruta del cobrador. No se modificó la deuda.',
+        motivo: creadas.length
+          ? 'Se agendó el saldo descubierto sin modificar la deuda.'
+          : 'Se recuperó el estado operativo de un crédito con saldo y cuotas pendientes.',
         script: 'materializar-cuotas-plan-agotado.ts',
+        origen: opciones.origen ?? 'SERVICIO_MATERIALIZACION',
         numeroPrestamo: prestamo.numeroPrestamo,
         saldoDescubierto: falta,
         cuotasCreadas: creadas.length,
-        primeraCuota: creadas[0].numeroCuota,
-        ultimaCuota: creadas[creadas.length - 1].numeroCuota,
+        primeraCuota: creadas[0]?.numeroCuota ?? null,
+        ultimaCuota: creadas.at(-1)?.numeroCuota ?? null,
+        ...(cambiaEstado ? { estadoAnterior, estadoNuevo } : {}),
       },
       cambios: { diff: 'auto-mora' },
     },
   });
-  return creadas.length;
+  return {
+    cuotasCreadas: creadas.length,
+    estadoAnterior: cambiaEstado ? estadoAnterior : null,
+    estadoNuevo: cambiaEstado ? estadoNuevo : null,
+  };
+}
+
+/**
+ * Materializa las cuotas que faltan para cubrir el saldo descubierto de un
+ * crédito dentro de una transacción ya abierta. Pensado para que la edición
+ * administrativa deje el plan cubriendo la deuda en la misma transacción.
+ */
+export async function materializarCuotasDePrestamoEnTx(
+  tx: TransaccionPrisma,
+  prestamoId: string,
+  opciones: OpcionesMaterializacion = {},
+): Promise<ResultadoMaterializacionPrestamo> {
+  return materializarUno(tx, prestamoId, opciones);
+}
+
+/** Si el cobro gana la carrera al barrido, usa el mismo calendario, no
+ * una cuota gigante por toda la deuda. El llamador ya bloqueó el préstamo. */
+export async function asegurarCuotaParaSaldoDescubierto(
+  tx: TransaccionPrisma,
+  prestamo: {
+    id: string;
+    estado: EstadoPrestamo;
+    saldoPendiente: unknown;
+    cuotas: CuotaFila[];
+  },
+  montoPago: number,
+): Promise<CuotaAmpliada | null> {
+  if (!elPagoNecesitaCuotaNueva(prestamo, montoPago)) return null;
+  const resultado = await materializarUno(tx, prestamo.id, { origen: 'COBRO' });
+  if (!resultado.cuotasCreadas)
+    throw new Error(
+      'El calendario del crédito no está disponible para cobrar.',
+    );
+  if (resultado.estadoNuevo) prestamo.estado = resultado.estadoNuevo;
+  const nuevas = await tx.cuota.findMany({
+    where: { prestamoId: prestamo.id },
+    orderBy: { numeroCuota: 'desc' },
+    take: resultado.cuotasCreadas,
+    include: aplicacionVigente,
+  });
+  if (nuevas.length !== resultado.cuotasCreadas)
+    throw new Error('El calendario quedó incompleto.');
+  nuevas.reverse();
+  prestamo.cuotas.push(...nuevas);
+  return { numeroCuota: nuevas[0].numeroCuota, monto: Number(nuevas[0].monto) };
 }
 
 /**
  * Barre los créditos vigentes y materializa las cuotas que falten para
- * cubrir el saldo descubierto. Devuelve cuántos créditos/cuotas tocó.
+ * cubrir el saldo descubierto. Incluye PAGADO con saldo real > 0 para
+ * recuperar los créditos que quedaron marcados como liquidados sin estarlo:
+ * al materializar cuotas vuelven a estado operativo. Devuelve cuántos
+ * créditos/cuotas tocó.
  */
 export async function materializarCuotasPlanAgotado(
   prisma: PrismaService,
@@ -231,7 +462,7 @@ export async function materializarCuotasPlanAgotado(
   const logger = new Logger('MaterializarCuotasPlanAgotado');
   const candidatos = await prisma.prestamo.findMany({
     where: {
-      estado: { in: ['ACTIVO', 'EN_MORA'] },
+      estado: { in: ['ACTIVO', 'EN_MORA', 'PAGADO'] },
       eliminadoEn: null,
       estadoAprobacion: 'APROBADO',
       soloPruebaHistorica: false,
@@ -244,12 +475,14 @@ export async function materializarCuotasPlanAgotado(
   let cuotasCreadas = 0;
   for (const candidato of candidatos) {
     try {
-      const creadas = await prisma.$transaction((tx) =>
-        materializarUno(tx, candidato.id),
+      const resultado = await prisma.$transaction((tx) =>
+        materializarUno(tx, candidato.id, {
+          origen: 'MATERIALIZACION_PROACTIVA',
+        }),
       );
-      if (creadas > 0) {
+      if (resultado.cuotasCreadas > 0 || resultado.estadoNuevo) {
         creditos += 1;
-        cuotasCreadas += creadas;
+        cuotasCreadas += resultado.cuotasCreadas;
       }
     } catch (error) {
       logger.error(
