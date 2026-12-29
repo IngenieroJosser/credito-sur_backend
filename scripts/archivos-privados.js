@@ -11,40 +11,31 @@ function carpetaPrivada() {
   return raiz;
 }
 
-function comprobarDentro(raiz, destino) {
-  const relativo = path.relative(raiz, destino);
-  if (path.isAbsolute(relativo) || relativo.split(path.sep).includes('..')) {
-    throw new Error('El archivo debe estar dentro de la carpeta privada.');
-  }
-}
-
-function archivoPrivado(ruta, extension, salida = false) {
+function archivoPrivado(ruta, extension) {
   const raiz = carpetaPrivada();
-  const destino = path.resolve(raiz, ruta);
-  comprobarDentro(raiz, destino);
-  const real = salida
-    ? path.join(fs.realpathSync(path.dirname(destino)), path.basename(destino))
-    : fs.realpathSync(destino);
-  comprobarDentro(raiz, real);
-  if (path.extname(real).toLowerCase() !== extension || path.basename(real).includes(':')) {
-    throw new Error('La extensión del archivo no es válida.');
+  const nombre = path.basename(ruta);
+  if (ruta !== nombre && ruta !== path.join(raiz, nombre)) {
+    throw new Error('Use un archivo directamente en la carpeta privada.');
   }
-  for (let dir = path.dirname(real); ; dir = path.dirname(dir)) {
+  if (!/^[\p{L}\p{N}_() .-]+$/u.test(nombre) || path.extname(nombre).toLowerCase() !== extension) {
+    throw new Error('El nombre o la extensión del archivo no son válidos.');
+  }
+  for (let dir = raiz; ; dir = path.dirname(dir)) {
     if (fs.existsSync(path.join(dir, '.git'))) throw new Error('Los archivos privados deben estar fuera de Git.');
     if (path.dirname(dir) === dir) break;
   }
-  return real;
+  return path.join(raiz, path.basename(nombre));
 }
 
 function leerPrivado(ruta, extension, limite) {
   const archivo = archivoPrivado(ruta, extension);
-  const info = fs.statSync(archivo);
+  const info = fs.lstatSync(archivo);
   if (!info.isFile() || info.size > limite) throw new Error('Archivo inválido o demasiado grande.');
   return fs.readFileSync(archivo);
 }
 
 function reservarSalida(ruta, extension) {
-  const fd = fs.openSync(archivoPrivado(ruta, extension, true), 'wx', 0o600);
+  const fd = fs.openSync(archivoPrivado(ruta, extension), 'wx', 0o600);
   return {
     escribir: (datos) => fs.writeFileSync(fd, datos),
     cerrar: () => fs.closeSync(fd),

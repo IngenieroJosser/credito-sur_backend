@@ -31,6 +31,8 @@ describe('Archivos privados de los scripts de cartera', () => {
       expect(() => leerPrivado(ruta, '.txt', 100)).toThrow();
     }
     expect(() => reservarSalida('enlace/reporte.json', '.json')).toThrow();
+    expect(() => reservarSalida('../externa/reporte.json', '.json')).toThrow();
+    expect(() => reservarSalida('reporte.json:otro.json', '.json')).toThrow();
   });
 
   it('no sobrescribe informes y exige extensión, tamaño y carpeta autorizados', () => {
@@ -45,6 +47,7 @@ describe('Archivos privados de los scripts de cartera', () => {
     expect(() => leerPrivado('reporte.json', '.txt', 100)).toThrow();
     expect(() => leerPrivado('reporte.json', '.json', 1)).toThrow();
     expect(leerPrivado('reporte.json', '.json', 100).toString()).toBe('{}');
+    expect(leerPrivado(join(raiz, 'reporte.json'), '.json', 100).toString()).toBe('{}');
     delete process.env.CREDISUR_DIRECTORIO_PRIVADO;
     expect(() => leerPrivado('reporte.json', '.json', 100)).toThrow();
   });

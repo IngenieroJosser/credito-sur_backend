@@ -3,7 +3,7 @@
 Antes de ejecutar los scripts de preparación o reversión con archivos, configure
 `CREDISUR_DIRECTORIO_PRIVADO` con una carpeta existente, privada y fuera de Git
 (por ejemplo, `$env:CREDISUR_DIRECTORIO_PRIVADO = 'C:\Privado'` en PowerShell).
-Use rutas dentro de esa carpeta. Las listas de créditos son archivos `.txt` y los
+Use nombres de archivo o rutas directas en esa carpeta, sin subcarpetas. Las listas de créditos son archivos `.txt` y los
 informes de reversión son `.json`. Cada salida debe tener un nombre nuevo.
 
 ## Alcance de la fase
