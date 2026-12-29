@@ -1,4 +1,5 @@
 import { MoraService } from './mora.service';
+import { diasMaximosDeMora } from './resumen-mora-cliente';
 import {
   comoDependencia,
   comoPrisma,
@@ -48,6 +49,25 @@ describe('MoraService', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('toma la mayor mora entre créditos y respeta la prórroga y el domingo', () => {
+    const hoy = new Date('2026-06-08T15:00:00Z');
+    const prestamos = [
+      {
+        frecuenciaPago: 'SEMANAL',
+        cuotas: [{
+          fechaVencimiento: new Date('2026-05-01T05:00:00Z'),
+          fechaVencimientoProrroga: new Date('2026-06-07T05:00:00Z'),
+        }],
+      },
+      {
+        frecuenciaPago: 'DIARIO',
+        cuotas: [{ fechaVencimiento: new Date('2026-06-05T05:00:00Z') }],
+      },
+    ];
+    expect(diasMaximosDeMora(prestamos, hoy)).toBe(2);
+    expect(diasMaximosDeMora([], hoy)).toBe(0);
   });
 
   it('calcula mora diaria excluyendo domingos antes de subir riesgo', async () => {

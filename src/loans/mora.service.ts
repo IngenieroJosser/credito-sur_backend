@@ -7,208 +7,40 @@ import {
 } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
-import { PrismaService, TransaccionPrisma } from '../prisma/prisma.service';
+import { PrismaService } from '../prisma/prisma.service';
 import { mensajeDeError } from '../common/error.util';
 import { NotificacionesService } from '../notificaciones/notificaciones.service';
 import { NotificacionesGateway } from '../notificaciones/notificaciones.gateway';
 import { PushService } from '../push/push.service';
 import { MetricasService } from '../common/metricas.service';
 import { aplicarCambioNivelRiesgo } from './mora-nivel-riesgo';
+import { notificarMoraCliente } from './notificar-mora-cliente';
+import { consultarMoraCliente } from './consultar-mora-cliente';
+export { calcularDiasMoraOperativos } from './dias-mora-operativos';
 import { materializarCuotasPlanAgotado } from '../payments/materializar-cuotas-plan-agotado';
 import {
   formatBogotaOffsetIso,
   getBogotaDayKey,
-  getBogotaStartEndOfDay,
 } from '../utils/date-utils';
 
-/**
- * Umbrales de días en mora para cada nivel de mora.
- *
- * Mínimo    → 0 días (estado por defecto, sin retraso) → VERDE
- * Leve      → 1 a 2 días                              → VERDE
- * Precaución→ 3 a 4 días                              → AMARILLO
- * Moderado  → 5 a 7 días                              → AMARILLO
- * Crítico   → 8 o más días                            → ROJO
- */
-export const MORA_THRESHOLDS = {
-  LEVE: 1, // 1 día  → Leve, sigue en VERDE
-  PRECAUCION: 3, // 3 días → Precaución, sube a AMARILLO
-  MODERADO: 5, // 5 días → Moderado, sigue en AMARILLO
-  CRITICO: 8, // 8+ días→ Crítico, sube a ROJO
-};
+import {
+  diasMaximosDeMora,
+  etiquetaMora,
+  filtroCuotasVencidas,
+  nivelMoraNumerico,
+  nivelRiesgoPorDias,
+  recalcularResumenMoraCliente,
+  type MoraDbClient,
+} from './resumen-mora-cliente';
+export {
+  etiquetaMora,
+  MORA_THRESHOLDS,
+  nivelRiesgoPorDias,
+  recalcularResumenMoraCliente,
+  type MoraDbClient,
+} from './resumen-mora-cliente';
 
-/**
- * Etiqueta legible de mora según días vencidos.
- * "Mínimo" es el estado base (0 días = al día, siempre VERDE).
- */
-export function etiquetaMora(dias: number): string {
-  if (dias >= MORA_THRESHOLDS.CRITICO) return 'Crítico'; // 8+
-  if (dias >= MORA_THRESHOLDS.MODERADO) return 'Moderado'; // 5-7
-  if (dias >= MORA_THRESHOLDS.PRECAUCION) return 'Precaución'; // 3-4
-  if (dias >= MORA_THRESHOLDS.LEVE) return 'Leve'; // 1-2
-  return 'Mínimo'; // 0 días → siempre verde, estado base
-}
 
-/** Emoji de alerta según etiqueta */
-function emojiMora(etiqueta: string): string {
-  switch (etiqueta) {
-    case 'Crítico':
-      return '🔴';
-    case 'Moderado':
-      return '🟠';
-    case 'Precaución':
-      return '🟡';
-    case 'Leve':
-      return '🟢';
-    default:
-      return '✅';
-  }
-}
-
-/**
- * Nivel de riesgo del schema Prisma (VERDE / AMARILLO / ROJO) según días en mora.
- *
- * Exportada para que el cálculo DERIVADO del expediente del cliente use esta
- * misma escala y no una copia que se desincronice.
- */
-export function nivelRiesgoPorDias(
-  dias: number,
-): 'VERDE' | 'AMARILLO' | 'ROJO' {
-  if (dias >= MORA_THRESHOLDS.CRITICO) return 'ROJO'; // 8+
-  if (dias >= MORA_THRESHOLDS.PRECAUCION) return 'AMARILLO'; // 3-7
-  return 'VERDE'; // 0-2 → Mínimo / Leve, siguen en verde
-}
-
-/**
- * Determina el "nivel mora interno" (1-5) para detectar cambios de sub-nivel
- * aunque el nivelRiesgo del schema sea el mismo (ej: Precaución y Moderado son AMARILLO).
- */
-function nivelMoraNumerico(dias: number): number {
-  if (dias >= MORA_THRESHOLDS.CRITICO) return 5; // Crítico
-  if (dias >= MORA_THRESHOLDS.MODERADO) return 4; // Moderado
-  if (dias >= MORA_THRESHOLDS.PRECAUCION) return 3; // Precaución
-  if (dias >= MORA_THRESHOLDS.LEVE) return 2; // Leve
-  return 1; // Mínimo
-}
-
-/*
- * `buildBogotaNoon`, `shiftBogotaKey` y el import de `getBogotaWeekday` se
- * fueron con el bucle:
- * existian solo para avanzar dia a dia contando domingos. La forma cerrada de
- * `calcularDiasMoraOperativos` no los necesita, y dejarlos ahi seria codigo
- * muerto que el siguiente lector tomaria por util. `getBogotaWeekday` sigue
- * exportado desde `date-utils` para quien lo use de verdad.
- */
-
-/**
- * El numero de dia de una clave `YYYY-MM-DD`, para restar dias con enteros.
- *
- * Vale porque Colombia **no tiene horario de verano**: la clave ya es la fecha
- * del calendario de Bogota, y convertirla asi no mete ningun desplazamiento.
- * `Date.UTC` solo se usa de calculadora; no representa un instante.
- */
-function numeroDeDia(key: string): number {
-  const [anio, mes, dia] = key.split('-').map(Number);
-  return Math.floor(Date.UTC(anio, mes - 1, dia) / 86_400_000);
-}
-
-/**
- * El dia de la semana de una clave (0 = domingo), sin formateadores.
- *
- * `getBogotaWeekday` hace lo mismo con `Intl`, que es correcto pero cuesta;
- * aqui se necesita dentro de una cuenta que se repite por cada cliente del
- * listado. Comprobado contra el: `mora-sin-recorrer-los-dias.spec.ts`.
- */
-function diaDeLaSemanaDeClave(key: string): number {
-  const [anio, mes, dia] = key.split('-').map(Number);
-  return new Date(Date.UTC(anio, mes - 1, dia)).getUTCDay();
-}
-
-/**
- * Días de atraso de una cuota, contados como los cuenta la operación.
- *
- *  - Frecuencia DIARIO: se cuentan días hábiles de ruta, SIN domingos. El
- *    domingo no hay jornada, así que un cliente diario no puede atrasarse ese
- *    día; contarlo lo haría subir de nivel por un cobro que nadie salió a hacer.
- *  - Resto de frecuencias: días calendario.
- *
- * Se compara por clave de día de Bogotá y se ancla cada día al mediodía
- * (`buildBogotaNoon`): así la resta de fechas nunca cae en el borde de
- * medianoche, donde el desfase con UTC cambiaría el día.
- *
- * Devuelve 0 si la cuota vence hoy o después.
- */
-export function calcularDiasMoraOperativos(
-  fechaVencimiento: Date,
-  hoy: Date,
-  frecuenciaPago?: string | null,
-): number {
-  const vencimientoKey = getBogotaDayKey(fechaVencimiento);
-  const hoyKey = getBogotaDayKey(hoy);
-  if (!vencimientoKey || !hoyKey || vencimientoKey >= hoyKey) return 0;
-
-  /*
-   * Los dias de calendario salen de restar NUMEROS DE DIA, no fechas.
-   *
-   * Es lo mismo que hacia antes `buildBogotaNoon` en las dos claves y restar:
-   * las dos quedaban al mediodia con el mismo desplazamiento, asi que la resta
-   * era exacta. Aqui se hace con enteros y sin construir ninguna fecha.
-   */
-  const diasCalendario = numeroDeDia(hoyKey) - numeroDeDia(vencimientoKey);
-
-  if (String(frecuenciaPago || '').toUpperCase() !== 'DIARIO') {
-    return Math.max(0, diasCalendario);
-  }
-
-  /*
-   * DIARIO: los dias del rango menos los domingos, en forma cerrada.
-   *
-   * ── Lo que habia, y lo que costaba ─────────────────────────────────────
-   *
-   * Esto era un bucle DIA POR DIA desde el vencimiento hasta hoy, y cada
-   * vuelta llamaba a `shiftBogotaKey` -que construye una fecha y formatea con
-   * `Intl`-, otra vez a `buildBogotaNoon`, y a `getBogotaWeekday`, que formatea
-   * otra vez. Dos llamadas a `Intl` por dia de atraso.
-   *
-   * Medido con una sonda dentro del servicio, sobre 2.000 clientes y 3.000
-   * creditos: el listado de clientes tardaba **12,6-14,7 s**, de los cuales
-   * **11,9-14,1 s (el 94%) estaban en el `map` que transforma cada cliente**,
-   * y dentro de el en esta cuenta. Unos 6 ms por cliente, con clientes de
-   * 160-264 dias de atraso: ~320 llamadas a `Intl` cada uno, 640.000 en una
-   * sola peticion. Y empeora con la antiguedad de la cartera, que es justo lo
-   * que crece con el tiempo.
-   *
-   * ── Por que la forma cerrada da LO MISMO ───────────────────────────────
-   *
-   * El bucle contaba los dias que NO son domingo en el rango cerrado
-   * [vencimiento+1, hoy]. Ese rango tiene `diasCalendario` dias, y los domingos
-   * que caen dentro se cuentan con aritmetica: se busca el primer domingo a
-   * partir del inicio y se avanza de siete en siete.
-   *
-   * Colombia **no tiene horario de verano** -por eso todo el repo usa el
-   * mediodia de Bogota, `-05:00` fijo-, asi que una clave de dia se puede
-   * convertir a numero de dia y a dia de la semana con aritmetica exacta, sin
-   * formateadores.
-   *
-   * La equivalencia no se razona, se comprueba: `mora-sin-recorrer-los-dias.
-   * spec.ts` corre el bucle original como referencia y compara las dos
-   * implementaciones dia a dia sobre varios años y todas las frecuencias.
-   */
-  if (diasCalendario <= 0) return 0;
-
-  // Dia de la semana del PRIMER dia del rango, que es el siguiente al
-  // vencimiento.
-  const diaSemanaInicio = (diaDeLaSemanaDeClave(vencimientoKey) + 1) % 7;
-  // Cuantos dias hay que avanzar desde el inicio para caer en domingo (0 si el
-  // propio inicio ya es domingo).
-  const hastaElPrimerDomingo = (7 - diaSemanaInicio) % 7;
-  const domingos =
-    hastaElPrimerDomingo > diasCalendario - 1
-      ? 0
-      : 1 + Math.floor((diasCalendario - 1 - hastaElPrimerDomingo) / 7);
-
-  return diasCalendario - domingos;
-}
 
 export interface ResultadoProcesarMora {
   cuotasVencidas: number;
@@ -220,151 +52,6 @@ export interface ResultadoProcesarMora {
   procesadoEn: string;
 }
 
-export type MoraDbClient = PrismaService | TransaccionPrisma;
-
-/**
- * Recalcula `Cliente.nivelRiesgo`, `diasEnMora` y `nivelMoraNotificado` desde
- * las cuotas exigibles de sus créditos vigentes — la MISMA cuenta que hace el
- * proceso de mora diario, pero para UN cliente y en el momento.
- *
- * La usa el proceso de mora por lotes (a través de `MoraService`) y también
- * las correcciones administrativas (fecha de cuota, edición del plan,
- * reapertura/baja de crédito), que cambian la mora al instante y no deben
- * esperar a la corrida de las 6 a. m.
- *
- * `db` puede ser la transacción que produjo el cambio: el recálculo queda
- * atómico con él y ve sus escrituras.
- */
-export async function recalcularResumenMoraCliente(
-  db: MoraDbClient,
-  clienteId: string,
-): Promise<{
-  clienteId: string;
-  diasEnMora: number;
-  nivelRiesgo: 'VERDE' | 'AMARILLO' | 'ROJO';
-  actualizado: boolean;
-} | null> {
-  if (!clienteId) return null;
-  // Tolerante a dobles de prueba sin el delegado `cliente` (mismo criterio
-  // que `auditoria-solicitud.ts`): sin delegado no hay resumen que tocar y la
-  // operación que lo invocó no debe romperse por él.
-  const delegadoCliente = (
-    db as { cliente?: { findUnique?: unknown } }
-  ).cliente;
-  if (typeof delegadoCliente?.findUnique !== 'function') return null;
-
-  const hoy = new Date();
-
-  const cliente = await db.cliente.findUnique({
-    where: { id: clienteId },
-    select: {
-      id: true,
-      nivelRiesgo: true,
-      nivelMoraNotificado: true,
-      enListaNegra: true,
-      prestamos: {
-        where: {
-          estado: { in: ['ACTIVO', 'EN_MORA'] },
-          eliminadoEn: null,
-        },
-        select: {
-          frecuenciaPago: true,
-          cuotas: {
-            where: filtroCuotasVencidas(db, hoy),
-            select: {
-              fechaVencimiento: true,
-              fechaVencimientoProrroga: true,
-            },
-          },
-        },
-      },
-    },
-  });
-
-  if (!cliente || cliente.enListaNegra) return null;
-
-  let diasMoraMax = 0;
-  for (const prestamo of cliente.prestamos) {
-    for (const cuota of prestamo.cuotas) {
-      const dias = calcularDiasMoraOperativos(
-        cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
-        hoy,
-        prestamo.frecuenciaPago,
-      );
-      if (dias > diasMoraMax) diasMoraMax = dias;
-    }
-  }
-
-  const nuevoNivel =
-    diasMoraMax > 0 ? nivelRiesgoPorDias(diasMoraMax) : 'VERDE';
-
-  const cambioRiesgo = cliente.nivelRiesgo !== nuevoNivel;
-
-  // Esto corre despues de un pago o una correccion, donde el nivel de mora
-  // solo puede bajar o moverse por la decision del administrador. Se guarda
-  // SOLO la bajada: si se guardara una subida, el proceso de mora la tomaria
-  // como ya conocida y nunca la notificaria. Un NULL se deja intacto para que
-  // el proceso de mora lo siembre.
-  const nuevoNivelMora = nivelMoraNumerico(diasMoraMax);
-  const bajoNivelMora =
-    cliente.nivelMoraNotificado != null &&
-    nuevoNivelMora < cliente.nivelMoraNotificado;
-
-  if (cambioRiesgo) {
-    // El par update+auditoria va junto: dentro del tx del cambio quedan
-    // atomicos con el; sueltos, una fila de auditoria nunca queda huerfana
-    // ni un cambio de riesgo sin registro.
-    await aplicarCambioNivelRiesgo(db, {
-      clienteId: cliente.id,
-      datosCliente: {
-        nivelRiesgo: nuevoNivel,
-        ultimaActualizacionRiesgo: new Date(),
-        ...(bajoNivelMora ? { nivelMoraNotificado: nuevoNivelMora } : {}),
-      },
-      valoresAnteriores: {
-        nivelRiesgo: cliente.nivelRiesgo,
-        nivelMoraNotificado: cliente.nivelMoraNotificado,
-      },
-      valoresNuevos: {
-        nivelRiesgo: nuevoNivel,
-        nivelMoraNotificado: bajoNivelMora
-          ? nuevoNivelMora
-          : cliente.nivelMoraNotificado,
-        diasEnMora: diasMoraMax,
-      },
-      cambios: { origen: 'RECALCULO_TRAS_PAGO' },
-    });
-  } else if (bajoNivelMora) {
-    await db.cliente.update({
-      where: { id: cliente.id },
-      data: { nivelMoraNotificado: nuevoNivelMora },
-    });
-  }
-
-  return {
-    clienteId: cliente.id,
-    diasEnMora: diasMoraMax,
-    nivelRiesgo: nuevoNivel,
-    actualizado: cliente.nivelRiesgo !== nuevoNivel,
-  };
-}
-
-function filtroCuotasVencidas(
-  db: MoraDbClient,
-  hoy: Date,
-): Prisma.CuotaWhereInput {
-  const { startDate } = getBogotaStartEndOfDay(hoy);
-  return {
-    estado: { in: ['PENDIENTE', 'PARCIAL', 'VENCIDA', 'PRORROGADA'] },
-    monto: { gt: (db as PrismaService).cuota?.fields?.montoPagado ?? 0 },
-    OR: [
-      { fechaVencimientoProrroga: { lt: startDate } },
-      { fechaVencimientoProrroga: null, fechaVencimiento: { lt: startDate } },
-    ],
-  };
-}
-
-@Injectable()
 export class MoraService implements OnModuleInit {
   private readonly logger = new Logger(MoraService.name);
   /** Previene ejecuciones simultáneas del proceso de mora. */
@@ -699,17 +386,7 @@ export class MoraService implements OnModuleInit {
 
         for (const cliente of lote) {
           try {
-            let diasMoraMax = 0;
-            for (const prestamo of cliente.prestamos) {
-              for (const cuota of prestamo.cuotas) {
-                const dias = calcularDiasMoraOperativos(
-                  cuota.fechaVencimientoProrroga ?? cuota.fechaVencimiento,
-                  hoy,
-                  prestamo.frecuenciaPago,
-                );
-                if (dias > diasMoraMax) diasMoraMax = dias;
-              }
-            }
+            const diasMoraMax = diasMaximosDeMora(cliente.prestamos, hoy);
 
             const nuevoNivelPrisma =
               diasMoraMax > 0 ? nivelRiesgoPorDias(diasMoraMax) : 'VERDE';
@@ -771,125 +448,11 @@ export class MoraService implements OnModuleInit {
             }
 
             if (subioDeNivel || esNuevoEnMora) {
-              const nombreCliente = `${cliente.nombres} ${cliente.apellidos}`;
-              const asignacion = cliente.asignacionesRuta[0];
-              const ruta = asignacion?.ruta;
-              const cobrador = ruta?.cobrador;
-              const emoji = emojiMora(nuevaEtiqueta);
-
-              const tituloNotif = `${emoji} Cliente en mora: ${nuevaEtiqueta}`;
-              const mensajeNotif =
-                `${nombreCliente} (C.C. ${cliente.dni}) tiene ${diasMoraMax} día${diasMoraMax !== 1 ? 's' : ''} en mora` +
-                ` y está en nivel ${nuevaEtiqueta}.` +
-                (ruta
-                  ? ` Ruta: ${ruta.nombre} (${ruta.zona}).`
-                  : ' Sin ruta asignada.') +
-                (cobrador
-                  ? ` Cobrador: ${cobrador.nombres} ${cobrador.apellidos}.`
-                  : '');
-
-              const metadataNotif = {
-                clienteId: cliente.id,
-                clienteNombre: nombreCliente,
-                clienteDni: cliente.dni,
-                diasEnMora: diasMoraMax,
-                etiquetaMora: nuevaEtiqueta,
-                nivelRiesgo: nuevoNivelPrisma,
-                rutaId: ruta?.id,
-                rutaNombre: ruta?.nombre,
-                rutaZona: ruta?.zona,
-                cobradorId: cobrador?.id,
-                cobradorNombre: cobrador
-                  ? `${cobrador.nombres} ${cobrador.apellidos}`
-                  : null,
-              };
-
-              try {
-                await this.notificacionesService.notifyApprovers({
-                  titulo: tituloNotif,
-                  mensaje: mensajeNotif,
-                  tipo: 'ALERTA',
-                  entidad: 'Cliente',
-                  entidadId: cliente.id,
-                  metadata: metadataNotif,
-                });
-                resultado.notificacionesEnviadas++;
-              } catch (err) {
-                this.logger.warn(
-                  `[MORA] Error notif interna cliente ${cliente.id}: ${mensajeDeError(err)}`,
-                );
-              }
-
-              if (cobrador?.id) {
-                try {
-                  await this.notificacionesService.create({
-                    usuarioId: cobrador.id,
-                    titulo: tituloNotif,
-                    mensaje:
-                      `Tu cliente ${nombreCliente} tiene ${diasMoraMax} día${diasMoraMax !== 1 ? 's' : ''} ` +
-                      `en mora (nivel ${nuevaEtiqueta}). Por favor gestionar el cobro.`,
-                    tipo: 'ALERTA',
-                    entidad: 'Cliente',
-                    entidadId: cliente.id,
-                    metadata: metadataNotif,
-                  });
-                  resultado.notificacionesEnviadas++;
-                } catch (err) {
-                  this.logger.warn(
-                    `[MORA] Error notif cobrador ${cobrador.id}: ${mensajeDeError(err)}`,
-                  );
-                }
-              }
-
-              try {
-                await this.pushService.sendPushNotification({
-                  title: tituloNotif,
-                  body: mensajeNotif,
-                  roleFilter: [
-                    'ADMIN',
-                    'SUPER_ADMINISTRADOR',
-                    'COORDINADOR',
-                    'SUPERVISOR',
-                  ],
-                  data: {
-                    type: 'MORA_NIVEL',
-                    clienteId: cliente.id,
-                    etiqueta: nuevaEtiqueta,
-                    diasEnMora: diasMoraMax,
-                    rutaNombre: ruta?.nombre ?? null,
-                  },
-                });
-                resultado.notificacionesEnviadas++;
-              } catch (err) {
-                this.logger.warn(
-                  `[MORA] Error push admins: ${mensajeDeError(err)}`,
-                );
-              }
-
-              if (cobrador?.id) {
-                try {
-                  await this.pushService.sendPushNotification({
-                    title: tituloNotif,
-                    body: `${nombreCliente} lleva ${diasMoraMax} días sin pagar. Nivel: ${nuevaEtiqueta}. Gestiona el cobro hoy.`,
-                    userId: cobrador.id,
-                    data: {
-                      type: 'MORA_NIVEL',
-                      clienteId: cliente.id,
-                      etiqueta: nuevaEtiqueta,
-                      diasEnMora: diasMoraMax,
-                    },
-                  });
-                  resultado.notificacionesEnviadas++;
-                } catch (err) {
-                  this.logger.warn(
-                    `[MORA] Error push cobrador ${cobrador.id}: ${mensajeDeError(err)}`,
-                  );
-                }
-              }
-
-              this.logger.log(
-                `[MORA] 🔔 Notificado: ${nombreCliente} → ${nuevaEtiqueta} (${diasMoraMax} días)` +
-                  (ruta ? ` | Ruta: ${ruta.nombre}` : ''),
+              await notificarMoraCliente(
+                { logger: this.logger, notificacionesService: this.notificacionesService, pushService: this.pushService },
+                cliente,
+                { diasMoraMax, nuevaEtiqueta, nuevoNivelPrisma },
+                resultado,
               );
             }
           } catch (err) {
@@ -1110,122 +673,6 @@ export class MoraService implements OnModuleInit {
     clienteId: string,
     actor?: { id?: string; rol?: string } | null,
   ) {
-    const { startDate: hoy } = getBogotaStartEndOfDay(new Date());
-
-    /*
-     * El endpoint admite COBRADOR y SUPERVISOR y el clienteId va en la URL:
-     * sin este alcance cualquier cobrador leia la mora de cualquier cliente
-     * —deuda, dias vencidos, riesgo— con solo conocer el id. Es el mismo
-     * criterio con el que `clients.service` decide que clientes ve cada uno.
-     */
-    const rol = String(actor?.rol || '').toUpperCase();
-    const alcance: Prisma.ClienteWhereInput =
-      rol === 'COBRADOR' && actor?.id
-        ? {
-            asignacionesRuta: {
-              some: {
-                activa: true,
-                OR: [
-                  { cobradorId: actor.id },
-                  { ruta: { cobradorId: actor.id } },
-                ],
-              },
-            },
-          }
-        : rol === 'SUPERVISOR' && actor?.id
-          ? {
-              asignacionesRuta: {
-                some: {
-                  activa: true,
-                  ruta: { supervisorId: actor.id },
-                },
-              },
-            }
-          : {};
-
-    const cliente = await this.prisma.cliente.findFirst({
-      where: { id: clienteId, ...alcance },
-      select: {
-        id: true,
-        nombres: true,
-        apellidos: true,
-        nivelRiesgo: true,
-        asignacionesRuta: {
-          where: { activa: true },
-          take: 1,
-          select: {
-            ruta: {
-              select: {
-                nombre: true,
-                zona: true,
-                cobrador: { select: { nombres: true, apellidos: true } },
-              },
-            },
-          },
-        },
-        prestamos: {
-          where: {
-            estado: { in: ['ACTIVO', 'EN_MORA'] },
-            eliminadoEn: null,
-          },
-          select: {
-            numeroPrestamo: true,
-            saldoPendiente: true,
-            frecuenciaPago: true,
-            cuotas: {
-              where: this.filtroCuotasVencidas(hoy),
-              orderBy: { fechaVencimiento: 'asc' },
-              select: {
-                fechaVencimiento: true,
-                fechaVencimientoProrroga: true,
-                monto: true,
-                montoPagado: true,
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!cliente) return null;
-
-    let diasMoraMax = 0;
-    let cuotasVencidasTotal = 0;
-    let montoVencidoTotal = 0;
-
-    for (const p of cliente.prestamos) {
-      cuotasVencidasTotal += p.cuotas.length;
-      for (const c of p.cuotas) {
-        const dias = calcularDiasMoraOperativos(
-          c.fechaVencimientoProrroga ?? c.fechaVencimiento,
-          hoy,
-          p.frecuenciaPago,
-        );
-        if (dias > diasMoraMax) diasMoraMax = dias;
-        montoVencidoTotal += Number(c.monto) - Number(c.montoPagado);
-      }
-    }
-
-    const asignacion = cliente.asignacionesRuta[0];
-    const ruta = asignacion?.ruta;
-
-    return {
-      clienteId,
-      clienteNombre: `${cliente.nombres} ${cliente.apellidos}`,
-      diasEnMora: diasMoraMax,
-      nivelRiesgo: diasMoraMax > 0 ? nivelRiesgoPorDias(diasMoraMax) : 'VERDE',
-      etiqueta: etiquetaMora(diasMoraMax),
-      cuotasVencidas: cuotasVencidasTotal,
-      montoVencido: montoVencidoTotal,
-      ruta: ruta
-        ? {
-            nombre: ruta.nombre,
-            zona: ruta.zona,
-            cobrador: ruta.cobrador
-              ? `${ruta.cobrador.nombres} ${ruta.cobrador.apellidos}`
-              : 'Sin cobrador',
-          }
-        : null,
-    };
+    return consultarMoraCliente(this.prisma, clienteId, actor);
   }
 }
