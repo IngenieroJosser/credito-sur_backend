@@ -38,14 +38,6 @@ function cliPrisma() {
 }
 
 /** Host sin credenciales, para poder registrar que se uso sin filtrar la clave. */
-function hostDe(url) {
-  try {
-    return new URL(url).hostname;
-  } catch {
-    return '(url invalida)';
-  }
-}
-
 /** Misma base, endpoint directo: Neon lo expone quitando `-pooler` del host. */
 function urlDirecta(url) {
   if (!url) return null;
@@ -83,7 +75,7 @@ function intentar(url, etiqueta) {
   for (let intento = 1; intento <= INTENTOS_POR_URL; intento++) {
     try {
       console.log(
-        `[migrate] Aplicando migraciones contra ${etiqueta} (${hostDe(url || process.env.DATABASE_URL || '')}), intento ${intento}/${INTENTOS_POR_URL}...`,
+        `[migrate] Aplicando migraciones contra ${etiqueta}, intento ${intento}/${INTENTOS_POR_URL}...`,
       );
       migrar(url);
       console.log('[migrate] Migraciones aplicadas.');

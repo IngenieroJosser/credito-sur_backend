@@ -36,17 +36,20 @@ async function main() {
   const NUM_CLIENTES = args.clientes ?? 1000;
   const NUM_CREDITOS = args.creditos ?? 2000;
   const CUOTAS_POR_CREDITO = 24;
-  const URL = process.env.DATABASE_URL ?? '';
+  const conexion = process.env.DATABASE_URL ?? '';
 
-  if (!URL.includes('credito_sur_test') && !URL.includes('fase3_pruebas')) {
+  const destino = URL.canParse(conexion) ? new URL(conexion) : null;
+  if (!destino || !['postgresql:', 'postgres:'].includes(destino.protocol) ||
+      !['/credito_sur_test', '/fase3_pruebas'].includes(destino.pathname) ||
+      destino.searchParams.has('database')) {
     console.error(
-      `NEGADO: DATABASE_URL no apunta a una base de pruebas (${URL.slice(0, 30)}...). ` +
+      'NEGADO: DATABASE_URL no apunta a una base de pruebas. ' +
       `Use credito_sur_test o fase3_pruebas.`,
     );
     process.exit(1);
   }
 
-  const pool = new Pool({ connectionString: URL, max: 4 });
+  const pool = new Pool({ connectionString: conexion, max: 4 });
   const adapter = new PrismaPg(pool);
   const prisma = new PrismaClient({ adapter } as Parameters<typeof PrismaClient>[0]);
 
@@ -180,4 +183,4 @@ async function main() {
   await pool.end();
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().catch(() => { console.error('No se pudieron generar los datos de prueba.'); process.exit(1); });

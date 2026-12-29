@@ -110,7 +110,7 @@ async function main() {
   const preparacion = await prepararHistoricos(
     { nombre: basename(cartera), bytes: carteraBytes },
     { nombre: basename(inventario ?? cartera), bytes: inventarioBytes },
-    decisiones ? JSON.parse((await leerArchivo(decisiones, 2 * 1024 * 1024)).toString('utf8').replace(/^\uFEFF/, '')) : undefined,
+    decisiones ? JSON.parse((await leerArchivo(decisiones, 2 * 1024 * 1024, '.json')).toString('utf8').replace(/^\uFEFF/, '')) : undefined,
   );
   const observados = url ? await observar(url) : [];
   const resultado = { ...construirDryRunHistorico(preparacion, observados), consultaBd: url !== null };

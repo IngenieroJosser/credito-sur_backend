@@ -2479,6 +2479,41 @@ describe('PaymentsService', () => {
       expect(guardado.data.idempotencyKey).toContain('110000');
     });
 
+    it('las claves largas nuevas se guardan con SHA-256 y reconocen la anterior sin duplicar el pago', async () => {
+      const dto = { ...DTO, prestamoId: 'P'.repeat(90) };
+      const reloj = jest.spyOn(Date, 'now').mockReturnValue(0);
+      try {
+        await service.create(dto);
+        const guardada = prisma._txMock.pago.create.mock.calls[0][0].data.idempotencyKey;
+        expect(guardada).toMatch(/^auto:[a-f0-9]{64}$/);
+        const anterior = 'auto:957410aeebc98a07b2943e3433a8f68385322958';
+        jest.clearAllMocks();
+        prisma.pago.findFirst.mockImplementation(async (args: { where: { idempotencyKey?: { in?: string[] } } }) =>
+          args.where.idempotencyKey?.in?.includes(anterior) ? PAGO_EXISTENTE : null);
+        expect(pagoRegistrado(await service.create(dto)).idempotentReplay).toBe(true);
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+      } finally {
+        reloj.mockRestore();
+      }
+    });
+
+    it('reconoce una transferencia pendiente con clave larga anterior sin duplicar la solicitud', async () => {
+      const reloj = jest.spyOn(Date, 'now').mockReturnValue(0);
+      try {
+        prisma.aprobacion.findFirst.mockImplementation(async (args: { where: { idempotencyKey?: { in?: string[] } } }) =>
+          args.where.idempotencyKey?.in?.includes('auto:957410aeebc98a07b2943e3433a8f68385322958')
+            ? { id: 'pendiente-1', estado: 'PENDIENTE' } : null);
+        const resultado = await service.create(
+          { ...DTO, prestamoId: 'P'.repeat(90), metodoPago: MetodoPago.TRANSFERENCIA },
+          { originalname: 'comprobante.jpg', mimetype: 'image/jpeg' } as Express.Multer.File,
+        );
+        expect(resultado).toMatchObject({ aprobacionId: 'pendiente-1', idempotentReplay: true });
+        expect(prisma.aprobacion.create).not.toHaveBeenCalled();
+      } finally {
+        reloj.mockRestore();
+      }
+    });
+
     it('dos pagos iguales seguidos producen la MISMA llave', async () => {
       // Es la propiedad de la que depende todo: si la llave cambiara entre un
       // envio y el siguiente, el indice unico no veria nada que frenar.

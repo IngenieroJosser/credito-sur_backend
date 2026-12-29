@@ -63,5 +63,8 @@ async function main() {
         await prisma.$disconnect();
     }
 }
-main();
+main().catch(() => {
+    console.error('No se pudo completar la limpieza de datos.');
+    process.exitCode = 1;
+});
 //# sourceMappingURL=reset-data.js.map

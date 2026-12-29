@@ -466,7 +466,8 @@ export class LedgerService {
         deltas.set(line.cajaId, (deltas.get(line.cajaId) ?? 0) + delta);
       }
 
-      for (const cajaId of [...deltas.keys()].sort()) {
+      // Mantener el mismo orden de bloqueo que las instancias anteriores.
+      for (const cajaId of [...deltas.keys()].sort((a, b) => Number(a > b) - Number(a < b))) {
         await this.applyCajaDeltaSafely(tx, cajaId, deltas.get(cajaId)!);
       }
 

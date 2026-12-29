@@ -486,7 +486,7 @@ export class PaymentsService {
     };
   }
 
-  private async findPagoByIdempotencyKey(idempotencyKey?: string) {
+  private async findPagoByIdempotencyKey(idempotencyKey?: string | Prisma.StringNullableFilter) {
     if (!idempotencyKey) return null;
     return this.prisma.pago.findFirst({
       where: { idempotencyKey },
@@ -552,7 +552,7 @@ export class PaymentsService {
     prestamoId?: string;
     montoTotal: number;
     cobradorId?: string;
-  }): string | undefined {
+  }): { actual: string; anterior?: string } | undefined {
     const ventanaMs = this.ventanaDePagoRepetidoEnMs();
     // Ventana cero: se apaga la protección a propósito, por configuración.
     if (ventanaMs <= 0) return undefined;
@@ -571,9 +571,10 @@ export class PaymentsService {
     // con un resumen, que conserva la propiedad que importa: igual entrada,
     // igual llave. Sin esto, dos pagos distintos de un mismo crédito con ids
     // largos podrían recortarse al mismo texto y fundirse.
-    if (partes.length <= 100) return partes;
-    const resumen = createHash('sha1').update(partes).digest('hex');
-    return `auto:${resumen}`;
+    if (partes.length <= 100) return { actual: partes };
+    // Solo para consultar registros previos al despliegue, nunca para escribir.
+    const anterior = `auto:${createHash('sha1').update(partes).digest('hex')}`;
+    return { actual: `auto:${createHash('sha256').update(partes).digest('hex')}`, anterior };
   }
 
   /**
@@ -788,8 +789,11 @@ export class PaymentsService {
     //
     // A partir de aquí, TODO pago lleva llave: la que trajo quien lo manda, o
     // una derivada de su contenido. De ahí en adelante no hay dos caminos.
-    const idempotencyKey =
-      llaveRecibida ?? this.llaveDerivadaDelPago(paymentDto);
+    const derivada = llaveRecibida ? undefined : this.llaveDerivadaDelPago(paymentDto);
+    const idempotencyKey = llaveRecibida ?? derivada?.actual;
+    const llaveConsulta = derivada?.anterior
+      ? { in: [derivada.actual, derivada.anterior] }
+      : idempotencyKey;
 
     // Con la llave derivada ya usada, el doble envío llegó: se devuelve el pago
     // que sí entró, igual que con una llave propia. Esto atrapa el doble clic
@@ -797,7 +801,7 @@ export class PaymentsService {
     // paralelo lo atrapa el índice único al escribir, y se resuelve igual en el
     // `catch` de abajo.
     if (!llaveRecibida && idempotencyKey) {
-      const yaEntro = await this.findPagoByIdempotencyKey(idempotencyKey);
+      const yaEntro = await this.findPagoByIdempotencyKey(llaveConsulta);
       if (yaEntro) {
         return this.buildIdempotentPaymentReplay(yaEntro);
       }
@@ -1108,7 +1112,7 @@ export class PaymentsService {
 
       const aprobacionExistente = idempotencyKey
         ? await this.prisma.aprobacion.findFirst({
-            where: { idempotencyKey },
+            where: { idempotencyKey: llaveConsulta },
             select: { id: true, estado: true },
           })
         : null;

@@ -224,7 +224,7 @@ async function main() {
   } });
   if (!values.manifiesto) throw new Error('Indique --manifiesto archivo.json; la acción por omisión es simular.');
   const url = comprobarCopiaAislada();
-  const manifiesto = JSON.parse((await leerArchivo(values.manifiesto, 2 * 1024 * 1024)).toString('utf8').replace(/^\uFEFF/, ''));
+  const manifiesto = JSON.parse((await leerArchivo(values.manifiesto, 2 * 1024 * 1024, '.json')).toString('utf8').replace(/^\uFEFF/, ''));
   const client = new Client({ connectionString: url, connectionTimeoutMillis: 5000, statement_timeout: 30000 });
   await client.connect();
   try {
