@@ -35,7 +35,7 @@
  *   --salida <ruta.json>        escribe el informe
  */
 import 'dotenv/config';
-import { readFileSync, writeFileSync } from 'node:fs';
+const { leerPrivado, reservarSalida } = require('./archivos-privados');
 import { parseArgs } from 'node:util';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -67,12 +67,13 @@ function dayKeyBogota(value: Date): string {
 function leerIds(bruto: string | undefined): string[] {
   if (!bruto) return [];
   let texto = bruto;
-  if (bruto.startsWith('@')) texto = readFileSync(bruto.slice(1), 'utf8');
+  if (bruto.startsWith('@')) texto = leerPrivado(bruto.slice(1), '.txt', 1024 * 1024).toString('utf8');
   const ids = texto
     .replace(/^\uFEFF/, '')
     .split(/[\s,;]+/)
     .map((t) => t.trim())
     .filter(Boolean);
+  if (!ids.length) throw new Error('La lista de créditos está vacía.');
   return [...new Set(ids)];
 }
 
@@ -82,6 +83,8 @@ function inicioDiaBogota(key: string): Date {
 function finDiaBogota(key: string): Date {
   return new Date(`${key}T23:59:59.999-05:00`);
 }
+
+let salida: { escribir: (texto: string) => void; cerrar: () => void } | undefined;
 
 async function main() {
   const { values } = parseArgs({
@@ -99,6 +102,8 @@ async function main() {
 
   const modo: Modo = values.aplicar ? 'aplicar' : 'diagnostico';
   const idsFiltro = leerIds(values.ids);
+  if (modo === 'aplicar' && !idsFiltro.length) throw new Error('--aplicar requiere --ids explícitos.');
+  if (values.salida) salida = reservarSalida(values.salida, '.json');
   const desde = values['creado-desde'] || hoyBogotaKey();
   const hasta = values['creado-hasta'] || desde;
   const motivo =
@@ -223,16 +228,10 @@ async function main() {
         ),
     };
     console.log(JSON.stringify({ resumen, items: informe }, null, 2));
-    if (values.salida) {
-      writeFileSync(values.salida, JSON.stringify({ resumen, items: informe }, null, 2));
-    }
+    salida?.escribir(JSON.stringify({ resumen, items: informe }, null, 2));
     await prisma.$disconnect();
     await pool.end();
     return;
-  }
-
-  if (idsFiltro.length === 0) {
-    throw new Error('--aplicar requiere --ids explícitos (revisados en --diagnostico).');
   }
 
   const aplicados: any[] = [];
@@ -349,12 +348,12 @@ async function main() {
 
   const resultado = { modo, creadoDesde: desde, creadoHasta: hasta, motivo, aplicados };
   console.log(JSON.stringify(resultado, null, 2));
-  if (values.salida) writeFileSync(values.salida, JSON.stringify(resultado, null, 2));
+  salida?.escribir(JSON.stringify(resultado, null, 2));
   await prisma.$disconnect();
   await pool.end();
 }
 
-main().catch(async (e) => {
+main().finally(() => salida?.cerrar()).catch(async (e) => {
   console.error(e);
   await prisma.$disconnect();
   await pool.end();

@@ -61,7 +61,7 @@ function consolidar({ filas }) {
 async function main() {
   const { values } = parseArgs({ options: { diagnostico: { type: 'string' }, salida: { type: 'string' } } });
   if (!values.diagnostico || !values.salida) throw new Error('Indique --diagnostico archivo.json --salida ruta-privada.json.');
-  const reporte = JSON.parse(await leerArchivo(values.diagnostico, 8 * 1024 * 1024));
+  const reporte = JSON.parse(await leerArchivo(values.diagnostico, 8 * 1024 * 1024, '.json'));
   const consolidado = consolidar(reporte);
   await guardarFueraDeGit(values.salida, '.json', JSON.stringify(consolidado, null, 2) + '\n');
   console.log(JSON.stringify({

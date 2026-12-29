@@ -552,7 +552,7 @@ export class PaymentsService {
     prestamoId?: string;
     montoTotal: number;
     cobradorId?: string;
-  }): string | undefined {
+  }): { actual: string; ventanaAnterior?: Prisma.DateTimeFilter } | undefined {
     const ventanaMs = this.ventanaDePagoRepetidoEnMs();
     // Ventana cero: se apaga la protección a propósito, por configuración.
     if (ventanaMs <= 0) return undefined;
@@ -571,9 +571,24 @@ export class PaymentsService {
     // con un resumen, que conserva la propiedad que importa: igual entrada,
     // igual llave. Sin esto, dos pagos distintos de un mismo crédito con ids
     // largos podrían recortarse al mismo texto y fundirse.
-    if (partes.length <= 100) return partes;
-    const resumen = createHash('sha1').update(partes).digest('hex');
-    return `auto:${resumen}`;
+    if (partes.length <= 100) return { actual: partes };
+    return {
+      actual: `auto:${createHash('sha256').update(partes).digest('hex')}`,
+      ventanaAnterior: { gte: new Date(cubo * ventanaMs), lt: new Date((cubo + 1) * ventanaMs) },
+    };
+  }
+
+  // La llave antigua no permite recuperar el cobrador original. Ante una
+  // coincidencia ambigua nunca se debe atribuir el pago a alguien distinto.
+  private pagoAnterior<T extends { idempotencyKey: string | null; cobradorId: string }>(
+    candidatos: T[], cobradorId?: string,
+  ): T | undefined {
+    const anteriores = candidatos.filter(p => /^auto:[a-f0-9]{40}$/.test(p.idempotencyKey ?? ''));
+    if (!anteriores.length) return undefined;
+    if (anteriores.length !== 1 || anteriores[0].cobradorId !== cobradorId) {
+      throw new ConflictException('Hay un registro reciente por el mismo importe. Revise el historial antes de volver a cobrar.');
+    }
+    return anteriores[0];
   }
 
   /**
@@ -788,8 +803,8 @@ export class PaymentsService {
     //
     // A partir de aquí, TODO pago lleva llave: la que trajo quien lo manda, o
     // una derivada de su contenido. De ahí en adelante no hay dos caminos.
-    const idempotencyKey =
-      llaveRecibida ?? this.llaveDerivadaDelPago(paymentDto);
+    const derivada = llaveRecibida ? undefined : this.llaveDerivadaDelPago(paymentDto);
+    const idempotencyKey = llaveRecibida ?? derivada?.actual;
 
     // Con la llave derivada ya usada, el doble envío llegó: se devuelve el pago
     // que sí entró, igual que con una llave propia. Esto atrapa el doble clic
@@ -800,6 +815,19 @@ export class PaymentsService {
       const yaEntro = await this.findPagoByIdempotencyKey(idempotencyKey);
       if (yaEntro) {
         return this.buildIdempotentPaymentReplay(yaEntro);
+      }
+      if (derivada?.ventanaAnterior) {
+        const candidatos = await this.prisma.pago.findMany({
+          where: {
+            prestamoId: paymentDto.prestamoId,
+            montoTotal: paymentDto.montoTotal,
+            creadoEn: derivada.ventanaAnterior,
+            idempotencyKey: { startsWith: 'auto:' },
+          },
+          ...pagoParaReplay,
+        });
+        const anterior = this.pagoAnterior(candidatos, paymentDto.cobradorId);
+        if (anterior) return this.buildIdempotentPaymentReplay(anterior);
       }
     }
 
@@ -1106,12 +1134,29 @@ export class PaymentsService {
         }
       }
 
-      const aprobacionExistente = idempotencyKey
+      let aprobacionExistente = idempotencyKey
         ? await this.prisma.aprobacion.findFirst({
             where: { idempotencyKey },
             select: { id: true, estado: true },
           })
         : null;
+
+      if (!aprobacionExistente && derivada?.ventanaAnterior) {
+        const candidatos = await this.prisma.aprobacion.findMany({
+          where: {
+            tipoAprobacion: 'PAGO_TRANSFERENCIA',
+            referenciaId: prestamoIdVal,
+            montoSolicitud: montoTotal,
+            creadoEn: derivada.ventanaAnterior,
+            idempotencyKey: { startsWith: 'auto:' },
+          },
+          select: { id: true, estado: true, idempotencyKey: true, solicitadoPorId: true },
+        });
+        aprobacionExistente = this.pagoAnterior(
+          candidatos.map(a => ({ ...a, cobradorId: a.solicitadoPorId })),
+          paymentDto.cobradorId,
+        ) ?? null;
+      }
 
       if (aprobacionExistente) {
         return {

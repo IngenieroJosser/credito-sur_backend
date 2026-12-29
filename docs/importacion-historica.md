@@ -1,5 +1,11 @@
 # Preparación de cartera histórica
 
+Antes de ejecutar los scripts de preparación o reversión con archivos, configure
+`CREDISUR_DIRECTORIO_PRIVADO` con una carpeta existente, privada y fuera de Git
+(por ejemplo, `$env:CREDISUR_DIRECTORIO_PRIVADO = 'C:\Privado'` en PowerShell).
+Use nombres de archivo o rutas directas en esa carpeta, sin subcarpetas. Las listas de créditos son archivos `.txt` y los
+informes de reversión son `.json`. Cada salida debe tener un nombre nuevo.
+
 ## Alcance de la fase
 
 La preparación procesa libros de cartera e inventario en memoria. No abre una conexión a PostgreSQL, no confirma lotes y no registra movimientos ni pagos. El consolidado conserva las hojas de origen y el expediente de cambios. Sus hojas de trabajo tienen nombres distintos a los que reconoce el importador, para impedir su carga accidental.

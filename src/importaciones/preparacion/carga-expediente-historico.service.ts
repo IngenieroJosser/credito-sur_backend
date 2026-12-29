@@ -141,9 +141,11 @@ export class CargaExpedienteHistoricoService {
       );
     }
     const escenarioArticulos = validarHipotesis(solicitud.escenarioArticulos);
-    const referencias = [...seleccion].sort();
-    const refsInventario = [...inventario].sort();
-    const refsClientes = [...clientesSeleccionados].sort();
+    // La huella persistida depende del orden UTF-16 original, no del idioma.
+    const porReferencia = (a: string, b: string) => Number(a > b) - Number(a < b);
+    const referencias = [...seleccion].sort(porReferencia);
+    const refsInventario = [...inventario].sort(porReferencia);
+    const refsClientes = [...clientesSeleccionados].sort(porReferencia);
     const huella = huellaReferencia(
       JSON.stringify({
         revision,

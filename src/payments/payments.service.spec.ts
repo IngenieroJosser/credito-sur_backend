@@ -277,6 +277,7 @@ function buildMockPrisma(overrides: Record<string, unknown> = {}) {
     },
     aprobacion: {
       findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn().mockResolvedValue({ id: 'approval-1' }),
     },
     // `findOne`/`findAll` resuelven quien registro cada pago desde la
@@ -2477,6 +2478,46 @@ describe('PaymentsService', () => {
       expect(guardado.data.idempotencyKey).toMatch(/^auto:/);
       expect(guardado.data.idempotencyKey).toContain('prestamo-1');
       expect(guardado.data.idempotencyKey).toContain('110000');
+    });
+
+    it('las claves largas nuevas se guardan con SHA-256 y reconocen la anterior sin duplicar el pago', async () => {
+      const dto = { ...DTO, prestamoId: 'P'.repeat(90) };
+      const reloj = jest.spyOn(Date, 'now').mockReturnValue(0);
+      try {
+        await service.create(dto);
+        const guardada = prisma._txMock.pago.create.mock.calls[0][0].data.idempotencyKey;
+        expect(guardada).toMatch(/^auto:[a-f0-9]{64}$/);
+        const anterior = 'auto:957410aeebc98a07b2943e3433a8f68385322958';
+        jest.clearAllMocks();
+        prisma.pago.findMany.mockResolvedValue([{ ...PAGO_EXISTENTE, idempotencyKey: anterior, cobradorId: dto.cobradorId }]);
+        expect(pagoRegistrado(await service.create(dto)).idempotentReplay).toBe(true);
+        expect(prisma.pago.findMany).toHaveBeenCalledWith(expect.objectContaining({
+          where: expect.objectContaining({ prestamoId: dto.prestamoId, montoTotal: dto.montoTotal,
+            creadoEn: { gte: new Date(0), lt: new Date(60_000) } }),
+        }));
+        await expect(service.create({ ...dto, cobradorId: 'otro' })).rejects.toThrow(ConflictException);
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+      } finally {
+        reloj.mockRestore();
+      }
+    });
+
+    it('reconoce una transferencia pendiente con clave larga anterior sin duplicar la solicitud', async () => {
+      const reloj = jest.spyOn(Date, 'now').mockReturnValue(0);
+      try {
+        prisma.aprobacion.findMany.mockResolvedValue([{
+          id: 'pendiente-1', estado: 'PENDIENTE', solicitadoPorId: DTO.cobradorId,
+          idempotencyKey: 'auto:957410aeebc98a07b2943e3433a8f68385322958',
+        }]);
+        const resultado = await service.create(
+          { ...DTO, prestamoId: 'P'.repeat(90), metodoPago: MetodoPago.TRANSFERENCIA },
+          { originalname: 'comprobante.jpg', mimetype: 'image/jpeg' } as Express.Multer.File,
+        );
+        expect(resultado).toMatchObject({ aprobacionId: 'pendiente-1', idempotentReplay: true });
+        expect(prisma.aprobacion.create).not.toHaveBeenCalled();
+      } finally {
+        reloj.mockRestore();
+      }
     });
 
     it('dos pagos iguales seguidos producen la MISMA llave', async () => {

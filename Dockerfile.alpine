@@ -24,7 +24,7 @@ COPY . .
 RUN DATABASE_URL="postgresql://dummy:dummy@localhost:5432/dummy" node scripts/ensure-prisma-client.js
 # --incremental false evita que el estado del .tsbuildinfo previo produzca
 # un dist vacío al compilar en un entorno limpio sin historial de compilación.
-RUN npx tsc -p tsconfig.build.json --incremental false
+RUN node ./node_modules/typescript/bin/tsc -p tsconfig.build.json --incremental false
 
 # ── Etapa 2: producción ─────────────────────────────────────
 FROM node:22-alpine AS runner

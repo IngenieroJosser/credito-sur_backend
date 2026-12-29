@@ -112,7 +112,7 @@ export class PushService {
 
       // Filtrar por rol si se especifica — con caché por combinación de roles
       if (data.roleFilter && data.roleFilter.length > 0) {
-        const claveRol = [...data.roleFilter].sort().join(',');
+        const claveRol = [...data.roleFilter].sort((a, b) => a.localeCompare(b)).join(',');
         let usuarioIds: string[];
         const cache = this.cacheUsuariosRol.get(claveRol);
         if (cache && cache.expira > ahora) {
