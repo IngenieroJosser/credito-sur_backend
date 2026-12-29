@@ -282,6 +282,13 @@ export class UsersService {
     return nuevoUsuario;
   }
 
+  obtenerActividad() {
+    return this.prisma.usuario.findMany({
+      where: { eliminadoEn: null },
+      select: { id: true, ultimaActividad: true },
+    });
+  }
+
   async obtenerTodos(
     includeArchived = false,
     actor?: { rol?: RolUsuario } | null,
@@ -316,6 +323,7 @@ export class UsersService {
         telefono: true,
         creadoEn: true,
         ultimoIngreso: true,
+        ultimaActividad: rolActor === 'SUPER_ADMINISTRADOR' || rolActor === 'ADMIN',
         asignacionesRoles: {
           where: { rol: { eliminadoEn: null } },
           include: {
@@ -387,6 +395,10 @@ export class UsersService {
         };
       }
 
+      if (rolActor !== 'SUPER_ADMINISTRADOR' && rolActor !== 'ADMIN') {
+        const { ultimaActividad: _actividad, ...sinActividad } = userData;
+        return { ...sinActividad, permisos: [...new Set(permisosFinales)] };
+      }
       return {
         ...userData,
         permisos: [...new Set(permisosFinales)],

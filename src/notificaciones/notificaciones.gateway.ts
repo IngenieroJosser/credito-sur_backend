@@ -19,6 +19,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { codigoDeError, mensajeDeError } from '../common/error.util';
 import { getBogotaDayKey, getBogotaStartEndOfDay } from '../utils/date-utils';
 import { RoutesService } from '../routes/routes.service';
+import { ActividadDeConexion } from './actividad-de-conexion';
 
 @WebSocketGateway({
   cors: {
@@ -45,9 +46,14 @@ export class NotificacionesGateway
     private jwtService: JwtService,
     @Inject(forwardRef(() => RoutesService))
     private routesService: RoutesService,
-  ) {}
+  ) {
+    this.actividad = new ActividadDeConexion(prisma, () =>
+      this.logger.warn('No se pudo registrar la última actividad de la conexión.'),
+    );
+  }
 
   private logger: Logger = new Logger('NotificacionesGateway');
+  private readonly actividad: ActividadDeConexion;
   // Almacenar el mapeo de userId -> socketId(s)
   private userSockets = new Map<string, Set<string>>();
 
@@ -70,6 +76,7 @@ export class NotificacionesGateway
 
           const payload = await this.jwtService.verifyAsync<{
             sub?: string;
+            exp?: number;
           }>(token);
           if (!payload.sub) throw new WsException('Sesión inválida');
 
@@ -82,6 +89,7 @@ export class NotificacionesGateway
           }
 
           client.data.user = usuario;
+          client.data.expiraEn = (payload.exp ?? 0) * 1000;
           next();
         } catch {
           next(new WsException('Autenticación requerida'));
@@ -92,7 +100,10 @@ export class NotificacionesGateway
   }
 
   handleConnection(client: Socket, ..._args: unknown[]) {
-    // Al principio, no sabemos quién es. Esperamos a que el cliente lo diga.
+    const usuarioId = client.data.user?.id;
+    if (typeof usuarioId === 'string' && typeof client.data.expiraEn === 'number') {
+      this.actividad.observar(client, usuarioId, client.data.expiraEn);
+    }
     this.logger.log(`Cliente conectado: ${client.id}`);
   }
 
