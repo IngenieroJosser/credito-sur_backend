@@ -63,6 +63,12 @@ export class UsersController {
     );
   }
 
+  @Get('actividad')
+  @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.ADMIN)
+  actividad() {
+    return this.usersService.obtenerActividad();
+  }
+
   @Get(':id/operational-detail')
   @Roles(RolUsuario.SUPER_ADMINISTRADOR, RolUsuario.ADMIN)
   obtenerDetalleOperativo(@Param('id', ParseUUIDPipe) id: string) {

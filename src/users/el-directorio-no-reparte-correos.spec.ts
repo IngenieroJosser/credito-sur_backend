@@ -51,6 +51,7 @@ const FILA_CRUDA = {
   telefono: '3001234567',
   creadoEn: new Date('2026-01-01T00:00:00.000Z'),
   ultimoIngreso: new Date('2026-12-01T00:00:00.000Z'),
+  ultimaActividad: new Date('2026-12-02T00:00:00.000Z'),
   asignacionesRoles: [
     { rol: { permisos: [{ permiso: { accion: 'cobranzas' } }] } },
   ],
@@ -132,6 +133,13 @@ describe('el directorio de usuarios no reparte correos a quien no manda', () => 
     const ausentes = CAMPOS_SENSIBLES.filter((campo) => !(campo in usuario));
     expect({ rol, ausentes }).toEqual({ rol, ausentes: [] });
     expect(usuario).toMatchObject({ correo: 'ana@credisur.com' });
+  });
+
+  it.each([...MANDAN, ...NO_MANDAN])('solo administración recibe la actividad: %s', async (rol) => {
+    const { service } = servicio();
+    const [usuario] = await service.obtenerTodos(false, { rol });
+    const autorizado = rol === RolUsuario.ADMIN || rol === RolUsuario.SUPER_ADMINISTRADOR;
+    expect('ultimaActividad' in usuario).toBe(autorizado);
   });
 
   it('sin actor no se reparte nada: el recorte es el valor por defecto', async () => {
